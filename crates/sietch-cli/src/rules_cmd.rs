@@ -3,8 +3,10 @@
 use clap::{Args, Subcommand};
 use exn::{Exn, ResultExt};
 use serde::Serialize;
-use sietch_config::{Loaded, RuleOrigin};
-use sietch_rules::{Action, Attributes, RuleSpec};
+use std::process::ExitCode;
+
+use sietch_config::{Loaded, Origin, RuleOrigin};
+use sietch_rules::{Action, Attributes, RuleSpec, TestOutcome};
 use sietch_types::{PlanId, RuleName};
 
 use crate::files::{self, ConfigFiles};
@@ -31,6 +33,12 @@ pub enum RulesCommand {
         /// Position (`6` or `#6`) or name.
         rule: String,
     },
+    /// Run the `[[test]]` blocks against the rules.
+    Test {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -55,17 +63,90 @@ pub struct MvArgs {
     bottom: bool,
 }
 
-pub fn run(env: &Env, command: RulesCommand) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, command: RulesCommand) -> Result<ExitCode, Exn<CliError>> {
     let files = env.read_config()?;
+    let done = |result: Result<(), Exn<CliError>>| result.map(|()| ExitCode::SUCCESS);
     match command {
         RulesCommand::Ls { json } => {
             let loaded = files.load()?;
-            list(&loaded, json)
+            done(list(&loaded, json))
         }
-        RulesCommand::Mv(args) => mv(&files, &args),
-        RulesCommand::Enable { rule } => set_enabled(&files, &rule, true),
-        RulesCommand::Disable { rule } => set_enabled(&files, &rule, false),
+        RulesCommand::Mv(args) => done(mv(env, &files, &args)),
+        RulesCommand::Enable { rule } => done(set_enabled(env, &files, &rule, true)),
+        RulesCommand::Disable { rule } => done(set_enabled(env, &files, &rule, false)),
+        RulesCommand::Test { json } => {
+            let loaded = files.load()?;
+            test(env, &loaded, json)
+        }
     }
+}
+
+fn run_tests(env: &Env, loaded: &Loaded) -> Vec<TestOutcome> {
+    let ctx = env.eval_context();
+    loaded
+        .tests
+        .iter()
+        .map(|t| t.run(&loaded.engine, &ctx))
+        .collect()
+}
+
+fn test(env: &Env, loaded: &Loaded, json: bool) -> Result<ExitCode, Exn<CliError>> {
+    let outcomes = run_tests(env, loaded);
+    let failed = outcomes.iter().filter(|o| !o.passed).count();
+    let code = if failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    };
+    if json {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            position: usize,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            name: Option<&'a str>,
+            origin: &'a Origin,
+            #[serde(flatten)]
+            outcome: &'a TestOutcome,
+        }
+        let rows: Vec<Row<'_>> = outcomes
+            .iter()
+            .enumerate()
+            .map(|(idx, outcome)| Row {
+                position: idx + 1,
+                name: loaded.config.test[idx].name.as_deref(),
+                origin: &loaded.test_origins[idx],
+                outcome,
+            })
+            .collect();
+        crate::print_json(&rows)?;
+        return Ok(code);
+    }
+    if outcomes.is_empty() {
+        println!(
+            "No rule tests yet. Add `[[test]]` blocks (`path`, `expect`, optional `to`) to pin down what must stay in or out."
+        );
+        return Ok(code);
+    }
+    for (idx, outcome) in outcomes.iter().enumerate() {
+        let spec = &loaded.config.test[idx];
+        println!(
+            "{}  {}  {} ({})",
+            if outcome.passed { "pass" } else { "FAIL" },
+            sietch_config::test_label(idx, spec),
+            spec.path,
+            loaded.test_origins[idx],
+        );
+        for problem in &outcome.problems {
+            println!("        {problem}");
+        }
+    }
+    println!(
+        "\n{} {}: {} passed, {failed} failed.",
+        outcomes.len(),
+        if outcomes.len() == 1 { "test" } else { "tests" },
+        outcomes.len() - failed
+    );
+    Ok(code)
 }
 
 /// Finds a rule by position (`6`, `#6`) or name. Returns its index.
@@ -191,22 +272,49 @@ fn list(loaded: &Loaded, json: bool) -> Result<(), Exn<CliError>> {
 }
 
 /// Writes `new_text` over the file at `origin` if the whole config is still
-/// valid with it.
+/// valid with it, and no rule test that passed before fails after.
 fn write_checked(
+    env: &Env,
     files: &ConfigFiles,
+    before: &Loaded,
     origin: &RuleOrigin,
     new_text: &str,
 ) -> Result<(), Exn<CliError>> {
     let path = files
         .path_named(&origin.at.file)
         .ok_or_else(|| Exn::new(CliError::new("the rule's file has gone away")))?;
-    files
+    let after = files
         .load_with(Some((path, new_text)))
         .or_raise(|| CliError::new("not saved: the change would break the config"))?;
+
+    let was = run_tests(env, before);
+    let now = run_tests(env, &after);
+    let broken: Vec<String> = was
+        .iter()
+        .zip(&now)
+        .enumerate()
+        .filter(|(_, (was, now))| was.passed && !now.passed)
+        .map(|(idx, (_, now))| {
+            format!(
+                "{}: {} {}: {}",
+                // Lines from the files as they are, since nothing was written.
+                before.test_origins[idx],
+                sietch_config::test_label(idx, &after.config.test[idx]),
+                after.config.test[idx].path,
+                now.problems.join("; ")
+            )
+        })
+        .collect();
+    if !broken.is_empty() {
+        exn::bail!(CliError::new(format!(
+            "not saved: the change would make rule tests fail:\n{}",
+            files::indent(&broken.join("\n"))
+        )));
+    }
     files::write_atomic(path, new_text, &files.home)
 }
 
-fn mv(files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>> {
+fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>> {
     let loaded = files.load()?;
     let rules = &loaded.config.rule;
     let from = find_rule(rules, &args.rule)?;
@@ -270,12 +378,17 @@ fn mv(files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>> {
     let text = files.text_of(path).unwrap_or_default();
     let new_text = sietch_config::move_rule(text, origin.index_in_file, target.index_in_file)
         .or_raise(|| CliError::new(format!("can't edit {}", origin.at.file)))?;
-    write_checked(files, origin, &new_text)?;
+    write_checked(env, files, &loaded, origin, &new_text)?;
     println!("Moved {what} to #{}.", to + 1);
     Ok(())
 }
 
-fn set_enabled(files: &ConfigFiles, selector: &str, enabled: bool) -> Result<(), Exn<CliError>> {
+fn set_enabled(
+    env: &Env,
+    files: &ConfigFiles,
+    selector: &str,
+    enabled: bool,
+) -> Result<(), Exn<CliError>> {
     let loaded = files.load()?;
     let rules = &loaded.config.rule;
     let idx = find_rule(rules, selector)?;
@@ -292,7 +405,7 @@ fn set_enabled(files: &ConfigFiles, selector: &str, enabled: bool) -> Result<(),
     let text = files.text_of(path).unwrap_or_default();
     let new_text = sietch_config::set_rule_enabled(text, origin.index_in_file, enabled)
         .or_raise(|| CliError::new(format!("can't edit {}", origin.at.file)))?;
-    write_checked(files, origin, &new_text)?;
+    write_checked(env, files, &loaded, origin, &new_text)?;
     println!("{what} is now {state}.");
     Ok(())
 }

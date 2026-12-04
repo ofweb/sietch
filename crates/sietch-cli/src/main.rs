@@ -100,7 +100,7 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
     match command {
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
-        Command::Rules(command) => rules_cmd::run(&env, command).map(|()| ExitCode::SUCCESS),
+        Command::Rules(command) => rules_cmd::run(&env, command),
     }
 }
 

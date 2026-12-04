@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use sietch_rules::{Engine, RuleSpec};
+use sietch_rules::{Engine, RuleSpec, RuleTest, TestSpec};
 use sietch_types::{DestinationId, PlanId, RepoUrl, SecretRef};
 
 pub use edit::{EditError, move_rule, set_rule_enabled};
@@ -26,6 +26,8 @@ pub struct Config {
     pub plan: BTreeMap<PlanId, PlanConfig>,
     #[serde(default)]
     pub rule: Vec<RuleSpec>,
+    #[serde(default)]
+    pub test: Vec<TestSpec>,
 }
 
 /// Storage destination configuration.
@@ -122,6 +124,10 @@ pub struct Loaded {
     /// Where each rule of `config.rule` is written, by index.
     pub rule_origins: Vec<RuleOrigin>,
     pub engine: Engine,
+    /// The `[[test]]` entries, checked and ready to run.
+    pub tests: Vec<RuleTest>,
+    /// Where each test is written, by index.
+    pub test_origins: Vec<Origin>,
 }
 
 fn line_of(text: &str, offset: usize) -> usize {
@@ -144,6 +150,14 @@ fn array_lines(text: &str, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// How messages name a test: `test #2` or ``test #2 `name` ``.
+pub fn test_label(idx: usize, spec: &TestSpec) -> String {
+    match &spec.name {
+        Some(name) => format!("test #{} `{name}`", idx + 1),
+        None => format!("test #{}", idx + 1),
+    }
+}
+
 impl Config {
     /// Parses and validates config from `sources`, in order, and compiles its
     /// rules with `~` meaning `home`.
@@ -151,6 +165,7 @@ impl Config {
         let mut problems = Vec::new();
         let mut config = Config::default();
         let mut rule_origins = Vec::new();
+        let mut test_origins = Vec::new();
         let mut defined_in: BTreeMap<String, &str> = BTreeMap::new();
 
         for source in sources {
@@ -201,6 +216,14 @@ impl Config {
                 });
                 config.rule.push(rule);
             }
+            let lines = array_lines(source.text, "test");
+            for (index_in_file, test) in part.test.into_iter().enumerate() {
+                test_origins.push(Origin {
+                    file: source.name.to_owned(),
+                    line: lines.get(index_in_file).copied().unwrap_or(1),
+                });
+                config.test.push(test);
+            }
         }
 
         for (id, plan) in &config.plan {
@@ -234,11 +257,29 @@ impl Config {
             }
         };
 
+        let mut tests = Vec::with_capacity(config.test.len());
+        for (idx, spec) in config.test.iter().enumerate() {
+            match RuleTest::new(spec.clone(), &plans, home) {
+                Ok(test) => tests.push(test),
+                Err(test_problems) => {
+                    let label = test_label(idx, spec);
+                    for message in test_problems {
+                        problems.push(Diagnostic {
+                            origin: test_origins.get(idx).cloned(),
+                            message: format!("{label}: {message}"),
+                        });
+                    }
+                }
+            }
+        }
+
         match engine {
             Some(engine) if problems.is_empty() => Ok(Loaded {
                 config,
                 rule_origins,
                 engine,
+                tests,
+                test_origins,
             }),
             _ => Err(Diagnostics(problems)),
         }
@@ -344,6 +385,22 @@ action = "exclude"
 
         let err = Config::from_toml("[[rule]\n", HOME).unwrap_err();
         assert!(messages(&err)[0].starts_with("sietch.toml:1:"));
+    }
+
+    #[test]
+    fn loads_tests_with_their_lines() {
+        let input = format!(
+            "{BASE}\n[[test]]\npath = \"~/Documents/a.txt\"\nexpect = \"include\"\nto = [\"drive-hourly\"]\n\n[[test]]\nname = \"bad\"\npath = \"relative\"\nexpect = \"exclude\"\n"
+        );
+        let err = Config::from_toml(&input, HOME).unwrap_err();
+        assert_eq!(
+            messages(&err),
+            ["sietch.toml:21: test #2 `bad`: path `relative` must start with `/` or `~/`"]
+        );
+        let input = input.replace("\"relative\"", "\"/tmp/x\"");
+        let loaded = Config::from_toml(&input, HOME).unwrap();
+        assert_eq!(loaded.tests.len(), 2);
+        assert_eq!(loaded.test_origins[0].line, 16);
     }
 
     #[test]

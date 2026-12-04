@@ -11,6 +11,7 @@ mod matcher;
 mod meta;
 mod preview;
 mod rule;
+mod testing;
 
 pub use engine::{
     Coverage, Decided, Engine, Explanation, MAX_PLANS, Outcome, PlanMask, PlanRoute, Roots,
@@ -25,3 +26,4 @@ pub use preview::{
     NodeView, PlanTotals, Preview, PreviewBuilder, PreviewNode, PreviewView, State, Totals,
 };
 pub use rule::{Action, Attributes, Hooks, RuleSpec};
+pub use testing::{Expect, RuleTest, TestOutcome, TestSpec};
