@@ -764,10 +764,9 @@ to a **person** (me, my wife). Only I use the UI.
 
 ## Open questions
 
-- Is "plan" the right word, or would "schedule" or "routine" read better?
 - In the queue, can a job be dragged into another priority?
-- Rules page: list and preview side by side (A) or as tabs (B)?
-- Overview: plans as cards, or a table once there are many?
+- Overview with many plans: is a three-column grid of cards enough, or a table
+  past some number?
 - Other providers beyond Drive and B2?
 - Photo ingest: should the phone-app photo buckets in B2 be an ingest
   source (read-only), and which apps write them?
@@ -794,5 +793,8 @@ to a **person** (me, my wife). Only I use the UI.
 | 2026-12-04 | One plugin model: shipped plugins are WASM like everyone else's. A `command` capability exists for CLI-only tools. The plugin host comes in M2, before the fleet (M3). |
 | 2026-12-04 | A vocabulary ("The words") is the source for terms in the UI, CLI, docs and code. restic's terms stay internal. |
 | 2026-12-04 | Named versions become items: registered first in a namespace (`namespace/item`); each push makes a numbered version; pushing an unregistered item fails. |
+| 2026-12-04 | "Plan" stays as the word for a recurring backup to one destination. |
+| 2026-12-04 | Rules page: the list and the preview tree side by side; selecting a rule highlights the paths it decides. |
+| 2026-12-04 | Overview shows plans as cards, in a grid sorted by needs attention, then running, then next run. |
 | 2026-12-04 | Several machines deferred until it has had more thought; build for one machine, keep `HostId` in the protocol. |
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
