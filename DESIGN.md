@@ -1,0 +1,534 @@
+# sietch — design
+
+> Status: draft. Nothing is built yet. This document is updated as decisions
+> are made; see [Decision log](#decision-log).
+
+sietch backs up files and folders from my machines (laptop now, a NixOS home
+lab later) to Google Drive, Backblaze B2 and other providers. It uses
+[restic](https://restic.net) for encrypted, deduplicated, versioned snapshots
+and [rclone](https://rclone.org) to talk to storage providers. It runs as a
+systemd service on each machine, and every machine serves the same small web UI,
+reachable over Tailscale.
+
+## Goals
+
+1. **Status at a glance**: per machine and per plan: last good backup, failures,
+   stale plans, what is running.
+2. **Restore**: browse snapshots, see the version history of a file, download a
+   specific version (a file, or a folder as zip/tar), or restore to a path on any
+   machine.
+3. **A rule engine drives everything**: which files are backed up (globs,
+   regexes, size, age, ...; include then deselect), and *where and how*
+   (destination, schedule, retention, priority, hooks).
+4. **Named versions on demand**: scripts can say "I just made a new version of
+   X" (e.g. `mc-up` → `minecraft/modded2`), optionally pinned so retention never
+   removes it.
+5. **A queue you can see and change**: reorder, prioritise, cancel and retry.
+6. **Several machines, home or away**: works from anywhere through Tailscale;
+   no dependence on being at home.
+7. **Secrets in password managers**: 1Password first; more providers as
+   plugins.
+8. **Plugins**: written in Rust, compiled to WASM, run in a sandbox.
+9. **Notifications**: failures, stale backups, and anything that needs me to act.
+10. **Photo ingest** (later): mirror iCloud Photos and Google Photos for two
+    people. Only I use the UI.
+
+## Non-goals (for now)
+
+- Being a photo gallery. Ingest puts photos in a folder; viewing is another
+  tool's job (e.g. Immich).
+- Windows or macOS agents.
+- Several UI users or roles. One admin (me); other people only own ingest
+  accounts.
+- Backing up live databases directly. Use hooks to dump or quiesce first.
+
+## Current situation
+
+- **Laptop** (CachyOS/Arch): the first and, for now, only machine.
+- **Home lab**: down for migration to NixOS. When it's back it gets a NixOS
+  module and may become the storage gateway (see below).
+- **Existing backups**: something already backs up to B2 (*tool to confirm,
+  and whether to import it*).
+- **Password manager**: 1Password.
+- **Network**: Tailscale tailnet.
+
+---
+
+## Architecture
+
+```
+            browser (any machine on the tailnet, or localhost)
+                 │  https://<host>.<tailnet>.ts.net   (tailscale serve)
+                 ▼
+ ┌──────────── sietchd (laptop) ─────────────┐        ┌──── sietchd (homelab) ────┐
+ │ UI + API ◄──── peer API over tailnet ─────┼───────►│ UI + API                  │
+ │ rule engine → planner → queue → runner    │        │ ... same ...              │
+ │ scheduler · hooks · notifier · index      │        │ [gateway role, optional]  │
+ │ plugin host (wasmtime)                    │        │  append-only restic REST  │
+ │ secrets (1Password, ...)                  │        │  maintenance (prune/check)│
+ └──────┬─────────────────────────────▲──────┘        └────────────┬──────────────┘
+        │ restic → rclone (direct)    │ unix socket                │ rclone
+        ▼                             │                            ▼
+  Google Drive · B2 · ...      sietch CLI / mc-up            Google Drive · B2
+```
+
+One binary, `sietch`:
+
+| Command | What it is |
+|---|---|
+| `sietch daemon` | Runs on every machine (systemd). Scheduler, queue, rule engine, runner, file index, notifications, plugin host, API and **UI**. |
+| `sietch daemon --gateway` | Also acts as the storage gateway (later, home lab). |
+| `sietch <cmd>` | CLI: `status`, `push`, `queue`, `explain`, `restore`, ... Talks to the local daemon over a unix socket. |
+
+### No central server needed (peers over Tailscale)
+
+Every daemon serves the full UI. The UI shows **the whole fleet**: the local
+daemon finds peers on the tailnet (machines tagged `tag:sietch`, via the
+tailscaled LocalAPI) and asks for their status over their API. Peers that are
+offline are shown with their last known state.
+
+- Nothing depends on the home lab being up, and being away from home is fine:
+  Tailscale connects the machines from anywhere.
+- Each machine's state (queue, history, index) lives on that machine. The UI
+  can act on any machine: reorder its queue, restore onto it, and so on.
+
+### Access and auth
+
+- The API and UI listen on `127.0.0.1` and a unix socket. Tailnet exposure
+  goes through **`tailscale serve`** (HTTPS with a real certificate, at
+  `https://<host>.<tailnet>.ts.net`).
+- **Authorisation uses Tailscale identity**: the daemon asks tailscaled who is
+  calling (LocalAPI `whois`) and checks it against an allow-list (my tailnet
+  user for the UI, `tag:sietch` for peer-to-peer calls). No passwords to
+  manage.
+- The CLI uses the local unix socket (file permissions = auth).
+
+### Storage: direct mode now, gateway later
+
+- **Direct mode (M0)**: the daemon runs restic with an rclone backend straight
+  to Drive and B2. This works anywhere with internet.
+- **Gateway mode (later)**: the home lab runs an append-only restic REST
+  server (`rclone serve restic --append-only --private-repos` or built in).
+  Machines push through it over the tailnet, so a compromised laptop can't
+  delete backups and only the gateway holds the provider credentials. Per-host
+  policy when the gateway can't be reached: `wait` (queue until it is back) or
+  `direct` (fall back).
+- **Append-only without the gateway, on B2**: give the laptop a B2 application
+  key **without the `deleteFiles` capability**, plus a bucket lifecycle rule
+  that keeps hidden versions for N days. Deletes become "hide", which can be
+  undone. Google Drive has no equivalent, so Drive copies are only as safe as
+  the laptop.
+- Both modes point at the **same underlying repository**, so switching between
+  them doesn't need a migration.
+
+### Maintenance ownership
+
+`forget`, `prune` and `check` need exclusive repository locks. Each repository
+has one **maintainer**: the owning machine in direct mode, the gateway when
+there is one. This avoids two machines pruning at once.
+
+### Being away from home
+
+- Conditions on plans: `ac_power`, `metered` (NetworkManager's metered flag
+  over D-Bus), `on_network` (SSID / tailnet reachability), time windows.
+- Bandwidth limits per destination and per network (e.g. tight on a phone
+  hotspot, unlimited at home).
+- Catch-up: if a run is missed (asleep, offline, conditions not met), it runs
+  as soon as conditions allow. Long gaps raise a "stale" notification.
+- `systemd-inhibit` stops the machine sleeping while a backup runs (lid close
+  is configurable).
+
+---
+
+## Domain model
+
+```
+Rule* ──evaluates──> FileSet ──routed to──> Plan ──> Destination
+                                              │
+                                              └──< Job ──> Snapshot ──< FileVersion
+```
+
+- **Destination**: *where*. A restic repository (`rclone:drive:sietch/laptop`,
+  `rclone:b2:bucket/laptop`, later `rest:gateway/...`) or a plain rclone mirror
+  target.
+- **Plan**: *how*. Destination + schedule + retention + conditions + priority
+  + hooks + bandwidth.
+- **Rule**: matches files; includes/excludes them and routes them to plans.
+- **Job**: a unit of work in the queue: `backup`, `forget`, `prune`, `check`,
+  `restore`, `dump`, `mirror`, `ingest`.
+- **Snapshot**: a restic snapshot plus sietch metadata: plan, optional
+  **label** and **note**, **pinned** flag, trigger (`schedule` / `manual` /
+  `api`).
+- **FileVersion**: index row path → (snapshot, mtime, size, change kind).
+  Powers file history.
+
+```toml
+[destination.drive]
+repo     = "rclone:drive:sietch/laptop"
+password = "op://sietch/restic-laptop-drive/password"
+
+[destination.b2]
+repo     = "rclone:b2:my-bucket/laptop"
+password = "op://sietch/restic-laptop-b2/password"
+bwlimit  = { default = "0", metered = "500k" }
+
+[plan.drive-hourly]
+destination = "drive"
+schedule    = "hourly"
+retention   = { hourly = 24, daily = 7, weekly = 4, monthly = 12 }
+when        = { metered = false }
+
+[plan.b2-nightly]
+destination = "b2"
+schedule    = "daily 03:00"
+retention   = { daily = 14, weekly = 8, monthly = 24, yearly = 5 }
+when        = { ac_power = true, metered = false }
+```
+
+---
+
+## Rule engine
+
+Selection *and* routing are rules. There are no separate include/exclude
+lists. Rules are evaluated in order.
+
+```toml
+# 1. pick things
+[[rule]]
+match  = "glob:~/Documents/**"
+action = "include"
+to     = ["drive-hourly", "b2-nightly"]
+
+[[rule]]
+match  = "glob:~/Pictures/**/*.{jpg,jpeg,heic,raw,cr3}"
+action = "include"
+to     = ["b2-nightly"]                    # big stuff only to B2
+
+[[rule]]
+match  = "glob:~/mc/worlds/*/**"
+action = "include"
+to     = ["drive-hourly", "b2-nightly"]
+set    = { hooks = "minecraft-rcon", priority = "high" }
+
+# 2. then deselect
+[[rule]]
+match  = 're:/(node_modules|target|\.venv|__pycache__)(/|$)'
+action = "exclude"
+
+[[rule]]
+match  = { all = ["glob:~/Downloads/**", "older:30d"] }
+action = "exclude"
+
+[[rule]]
+match  = { any = ["size>4G", "marker:.nobackup", "marker:CACHEDIR.TAG"] }
+action = "exclude"
+```
+
+### Semantics
+
+- **Default exclude**: nothing is backed up unless a rule includes it.
+- **The last matching rule wins** for include/exclude (like `.gitignore`).
+- **Attributes** (`to`, `hooks`, `priority`, `retention` override, ...) also
+  use last-match-wins, per attribute. `to_add` / `to_remove` adjust the list
+  instead of replacing it.
+- **Excluded directories prune their subtree** (gitignore semantics). This is
+  fast, and it's documented clearly: you can't re-include something under an
+  excluded directory.
+- Matchers:
+  - `glob:`: absolute path; `~` expands; `**`, `{a,b}`.
+  - `re:`: Rust `regex` on the absolute path.
+  - `name:`: glob on the file name.
+  - `size>`, `size<`, `older:`, `newer:`, `type:file|dir|symlink`.
+  - `marker:<file>`: the directory contains that file.
+  - `gitignored`: respects `.gitignore` files.
+  - `plugin:<name>/<matcher>`: matchers provided by plugins.
+  - Combinators: `all`, `any`, `not`.
+
+### Tooling
+
+- `sietch explain <path>`: prints every rule that matched, the final verdict,
+  and where the file is routed.
+- `sietch preview [plan]`: a dry run listing what would be included, with
+  totals. The UI shows a tree view with the verdict and the reason on each
+  node.
+- `[[test]]` blocks in config (`path = ..., expect = "exclude"`) checked by
+  `sietch rules check`, so rule refactors don't silently drop files.
+
+### Compiling rules to restic
+
+restic can't decide per file, so for each plan sietch walks the roots in
+parallel, evaluates the rules, and compiles the result into:
+
+- **Targets**: the few root directories/files (this keeps restic's snapshot
+  `paths` short and stable, so parent snapshot lookup works).
+- **An exclude file**: literal, escaped paths of the excluded subtrees,
+  collapsed to the highest-level excluded directory.
+- **Native restic excludes** for rules that can be expressed in restic (globs,
+  `--exclude-larger-than`, `--exclude-if-present`). These are a safety net for
+  files created between the walk and the backup.
+- **`--parent <last snapshot of this plan>`**, set explicitly.
+
+Known gap: a file created between the walk and the backup that only a
+regex/age rule would exclude can slip in. That's acceptable; the next run's
+`forget` doesn't remove it, but `explain` shows why.
+
+---
+
+## Named versions ("I just made a new version of a thing")
+
+```sh
+# snapshot paths now, labelled, pinned; block until uploaded
+sietch push ~/mc/worlds/modded2 --name minecraft/modded2 --label v3 \
+    --note "before 1.21 upgrade" --pin --wait
+
+# route explicitly instead of by rules
+sietch push ./thing --to b2-nightly --wait
+```
+
+- Rules still apply to `push`: they decide what's excluded and where it goes,
+  unless `--to` is given. Hooks from the matching rules run.
+- The job is `urgent` and goes to the front of the queue. `--wait` exits
+  non-zero on failure, so `mc-up` can do `sietch push ... --wait && next-step`.
+- The label goes into restic tags as `sietch:name=minecraft/modded2` and
+  `sietch:label=v3`. Notes and rich metadata are stored in sietch's DB.
+- Pinned snapshots carry `sietch:pinned`, and `forget` always runs with
+  `--keep-tag sietch:pinned`.
+- The same thing is available over the HTTP API, for scripts on other
+  machines.
+
+### Hooks
+
+Hooks run before and after a backup, e.g. to make sure an application's data
+on disk is consistent while it is copied.
+
+```toml
+[hooks.minecraft-rcon]
+# RCON = Minecraft's remote console protocol; tells the server to flush and pause saving
+pre     = ["rcon -a localhost:25575 -p {{secret:op://sietch/minecraft/rcon}} save-off",
+           "rcon ... save-all flush"]
+post    = ["rcon ... save-on"]   # always runs, even if the backup failed
+timeout = "2m"
+```
+
+A hook can also be a plugin, instead of a shell command.
+
+---
+
+## Queue
+
+- One queue per machine (jobs run where the data is). The UI shows them all
+  together.
+- Ordering: **priority class** (`urgent` push/restore > `high` > `normal`
+  scheduled > `background` check/mirror), then **manual position** inside a
+  class. Dragging in the UI changes the position.
+- Concurrency: by default one restic job per repository at a time, with a
+  configurable global limit.
+- Operations: run now, move up/down/top, change priority, cancel (SIGINT so
+  restic shuts down cleanly; uploaded data is reused next time), retry, pause
+  or resume the queue.
+- Coalescing: a new trigger for a plan that is already queued doesn't add a
+  duplicate.
+- Pipelines: jobs can have follow-ups (backup → forget, ingest → backup →
+  mirror).
+
+---
+
+## Restore and download
+
+- **Browse**: machine → plan/destination → snapshot → tree (`restic ls
+  --json`, cached).
+- **File history**: the timeline of versions of one path, from the local
+  index. The index is built incrementally with `restic diff --json <parent>
+  <new>` after each backup.
+- **Download**: one file → `restic dump`, streamed to the browser.
+  Folder → `restic dump --archive zip|tar`. Nothing is staged on disk.
+- **Restore to path**: on any machine. By default it restores to a new
+  directory; overwriting in place needs explicit confirmation. Restores are
+  `urgent` jobs.
+
+---
+
+## Secrets
+
+Config only holds **secret references**. They are resolved at job time, kept
+in memory only (with a short TTL cache to respect provider rate limits), and
+passed to restic/rclone via `--password-command`, env vars, or stdin. They
+are never written to disk.
+
+```
+op://vault/item/field        1Password            (built in, first)
+env://VAR · file:///path     escape hatches       (built in)
+systemd-creds://name         systemd credential   (built in)
+<scheme>://...               anything else        (plugin)
+```
+
+### 1Password
+
+- A dedicated **`sietch` vault** and a **1Password service account** with
+  read access to that vault only. This works headless at 3 a.m.; desktop-app
+  unlock doesn't.
+- The service account token is the one bootstrap secret. It is stored with
+  `systemd-creds encrypt` (TPM-bound where available) and loaded through
+  `LoadCredentialEncrypted=` / `ImportCredential=` in the unit.
+- Implementation: `op read` with `OP_SERVICE_ACCOUNT_TOKEN`. Later, possibly the
+  1Password SDK.
+- Setup wizard: generate repository passwords and **write them into the vault**
+  (`op item create`). Then the recovery kit is simply "it's in 1Password,
+  vault `sietch`" plus a printable copy of the repository locations.
+
+---
+
+## Plugins (WASM)
+
+Plugins are Rust crates compiled to **WASM components** (`wasm32-wasip2`) and
+run with **wasmtime**. The interfaces are defined in **WIT**
+(`wit/sietch.wit`), so plugins in other languages are possible but Rust is the
+first-class option.
+
+Plugin kinds (WIT worlds):
+
+| World | Exports |
+|---|---|
+| `secret-provider` | `resolve(ref) -> secret`, `store(ref, secret)?`, `health()` |
+| `notifier` | `send(event) -> result` |
+| `matcher` | `matches(file-meta) -> bool` (rule engine) |
+| `hook` | `pre(ctx)`, `post(ctx, outcome)` |
+| `ingest` | `sync(account, dest-dir, progress)` (photos etc.) |
+
+**Capabilities are explicit.** A plugin's manifest declares what it needs, and
+the config grants it. Nothing is allowed by default.
+
+```toml
+[plugin.bitwarden]
+path   = "~/.local/share/sietch/plugins/bitwarden.wasm"
+grants = { http = ["vault.bitwarden.com"], exec = ["bw"], secrets = ["op://sietch/bw-api-key/*"] }
+```
+
+The host provides these interfaces, each one filtered by the plugin's grants:
+- `wasi:http/outgoing-handler`, restricted to the granted hosts.
+- `sietch:host/exec`, which runs only the granted binaries, because many tools
+  are CLIs.
+- `sietch:host/secrets`, scoped to the granted secret references.
+- `sietch:host/log` and `sietch:host/kv` (per-plugin state).
+
+The built-in providers (1Password, env, file, systemd-creds, desktop/ntfy
+notifiers) are **native Rust implementing the same traits** that the WASM
+adapter implements. So the core works without the plugin host, and any
+built-in could be moved out into a plugin later.
+
+---
+
+## Notifications
+
+Events → routing rules → channels.
+
+- **Events**:
+  - `job.failed`, `job.succeeded` (opt-in), `plan.stale` (no success in N ×
+    the interval)
+  - `secret.unavailable`, `ingest.needs_auth` (e.g. an iCloud 2FA code)
+  - `repo.check_failed`, `quota.low`, `peer.offline`
+- **Channels**:
+  - Built in: desktop (freedesktop D-Bus), **ntfy** (push to my phone, self-hostable).
+  - As plugins: email/SMTP, Pushover, Gotify, Matrix, Discord/Slack webhooks.
+- **Routing**: match on event, severity, machine or plan → channels.
+  Includes a dedupe window, "recovered" follow-ups, quiet hours, and an
+  optional daily digest.
+- **Dead-man's switch**: a machine can't report that it's been off. Every plan
+  can ping a **healthchecks.io**-style URL after each success, so silence
+  raises an alert from outside the fleet. Peers also flag each other as
+  `peer.offline` / `plan.stale`.
+
+---
+
+## Destinations and mirroring
+
+Two kinds of destination:
+
+1. **Backup (restic repository)**: encrypted, deduplicated, versioned. This is
+   the default.
+2. **Mirror (rclone sync/copy)**: plain browsable files on the provider,
+   optionally wrapped in rclone `crypt`, with `--backup-dir` so deletions are
+   kept for a while.
+
+Getting the same data to several restic destinations:
+
+| Approach | When |
+|---|---|
+| A separate plan per destination | Default. Independent repositories, so one corrupt repository doesn't affect the other. |
+| `restic copy` primary → secondary | The source isn't available any more, or to avoid reading local disks twice. Needs `init --copy-chunker-params`. |
+| rclone sync of the raw repository | Cheapest, but copies corruption and deletions; only with `--backup-dir`. |
+
+Provider notes:
+- **Google Drive**: use our own OAuth client ID (rclone's shared one is
+  heavily rate-limited), the `drive.file` scope, ~16 MiB+ pack size, and a
+  750 GB/day upload cap.
+- **B2**: a scoped application key per machine without `deleteFiles`, plus a
+  lifecycle rule keeping hidden versions (see append-only above).
+
+---
+
+## Photo ingest (later)
+
+An **ingest** job pulls media from a cloud photo service into a local folder,
+which the rules then route like any other files. Each ingest account belongs
+to a **person** (me, my wife). Only I use the UI.
+
+| Service | Mechanism | Caveats |
+|---|---|---|
+| iCloud Photos | [`icloudpd`](https://github.com/icloud-photos-downloader/icloud_photos_downloader) | Needs a 2FA re-auth about every 2 months → `ingest.needs_auth` notification and a code prompt in the UI. Needs "Access iCloud Data on the Web" turned on. |
+| Google Photos | Scheduled **Google Takeout** export to Drive, which sietch downloads, unpacks and dedups | Since March 2025 the Photos Library API only exposes media the app created itself, so rclone `googlephotos` can't mirror a library. |
+
+---
+
+## Tech stack
+
+- **Rust**:
+  - tokio, axum (HTTP and server-sent events), rusqlite, serde + toml,
+    tracing → journald.
+  - `globset` and `regex` for rules, `ignore`/`jwalk` for parallel walks.
+  - `wasmtime` (component model) for plugins, `zbus` for D-Bus (desktop
+    notifications, NetworkManager, logind).
+- **UI**: server-rendered (askama) + **htmx**, server-sent events for live
+  progress, SortableJS for drag-to-reorder. It ships inside the binary, with
+  no Node build step.
+- **restic and rclone**: run as subprocesses; `--json` output is parsed into
+  typed events. Minimum versions are checked at startup.
+- **systemd**:
+  - Laptop: a user unit with lingering enabled. Servers: a system unit.
+  - `Type=notify` with a watchdog, ordered after `network-online.target`.
+- **Config**: `~/.config/sietch/sietch.toml` + `conf.d/*.toml`. The UI writes
+  to `conf.d/ui/`.
+- **Nix**: `flake.nix` with the package, a NixOS module and a home-manager
+  module, so the home lab can declare its config in Nix (the UI then shows
+  Nix-managed config read-only).
+
+## Milestones
+
+| | Scope |
+|---|---|
+| **M0** | Laptop, direct mode. Daemon (user unit), config, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets, queue, SQLite history, CLI (`status`, `push`, `queue`, `explain`), desktop + ntfy notifications, healthchecks pings. WIT interfaces written down (not yet hosted). |
+| **M1** | Web UI on localhost + `tailscale serve`: status, queue (reorder/cancel), snapshot browser, file history, download, restore, rule preview tree. |
+| **M2** | Fleet: peer discovery over the tailnet, Tailscale-identity auth, NixOS module, maintainer ownership per repository. |
+| **M3** | WASM plugin host + the first external plugins. Mirror destinations, `restic copy`. |
+| **M4** | Gateway (append-only REST over the tailnet, fallback policy). |
+| **M5** | Photo ingest (iCloud, Google Takeout), people. |
+
+## Open questions
+
+1. What currently backs up to B2: restic, rclone, or something else? Import
+   it, or start fresh?
+2. Other providers beyond Drive and B2?
+3. Rule config: is TOML enough, or do we want a small rule DSL later?
+
+## Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-12-04 | restic + rclone as the engine; Rust; one binary. |
+| 2026-12-04 | No central server: every machine serves the UI and finds peers over Tailscale. Auth = Tailscale identity. |
+| 2026-12-04 | Start laptop-only in direct mode (home lab is being migrated to NixOS). Gateway later. |
+| 2026-12-04 | A rule engine drives selection *and* routing to plans; last match wins; excluded directories prune their subtree. |
+| 2026-12-04 | Secrets: 1Password service account first; the bootstrap token in systemd-creds. |
+| 2026-12-04 | Plugins: WASM components (wasmtime, WIT); built-ins are native and implement the same traits. |
+| 2026-12-04 | Destinations: Google Drive + B2. |
+| 2026-12-04 | A single admin uses the UI; other people only own ingest accounts. |
