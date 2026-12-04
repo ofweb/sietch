@@ -351,7 +351,8 @@ when        = { ac_power = true, metered = false }
 Selection *and* routing are rules. There are no separate include/exclude
 lists. Rules are evaluated in list order; when several rules match a file,
 the last match wins. Each rule also has a **name** for display in the UI and
-`explain`.
+`explain`. The reference for people writing rules, with an example of every
+part, is [docs/rules.md](docs/rules.md).
 
 ```toml
 # 1. broad picks

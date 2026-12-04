@@ -45,7 +45,8 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   hand-copied.
 - **Keep docs current.** When a design decision changes or settles something,
   update [DESIGN.md](DESIGN.md) (including its decision log) and add or amend an
-  ADR in `docs/adr/`.
+  ADR in `docs/adr/`. When rules change, update [docs/rules.md](docs/rules.md):
+  its TOML examples and their `[[test]]` blocks run as a test.
 
 ## Working agreement
 
