@@ -1,7 +1,9 @@
 # Roadmap
 
 Where sietch is going, in milestones. Each milestone ends with something I
-can use on my laptop, and says when it's done. The design behind it is in
+can use on my laptop, and says when it's done. Open milestones have their
+issues on GitHub, under
+[milestones](https://github.com/ofweb/sietch/milestones). The design behind it is in
 [DESIGN.md](DESIGN.md); the words are defined in
 [The words](DESIGN.md#the-words).
 
