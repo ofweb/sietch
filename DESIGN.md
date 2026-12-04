@@ -87,14 +87,13 @@ One binary, `sietch`:
 I'll mostly use the **UI**, but **everything the UI can do, the CLI can do
 too**.
 
-- **API first**: the daemon has one typed API. The UI, the CLI and peers are
-  all clients of it. The UI never has its own private logic or endpoints, so
-  the CLI is never missing anything.
-- **CLI parity is enforced**: every API operation has a CLI command, and a test
-  checks that the API operation list and the CLI command list match.
-- **"Show CLI" on every UI action**: each form and button can show the
-  equivalent `sietch ...` command, which is handy for scripts and for learning
-  the CLI.
+- **One protocol**: `sietch-proto` defines a typed `Request`/`Response` enum,
+  plus the views and events. The CLI sends it over the unix socket; the web
+  UI uses the same types over HTTP. The UI has no private logic, so the CLI is
+  never missing anything.
+- **CLI parity is enforced**: every `Request` variant has a CLI command, and a
+  test checks this. The CLI reference (`docs/reference/cli.md`) is generated
+  and also checked by a test.
 - **Machine-readable output**: `--json` on every CLI command; `--host <name>`
   targets a peer through the local daemon.
 - Rough CLI shape:
@@ -107,12 +106,94 @@ too**.
   - `sietch secrets check`, `sietch notify test`
   - `sietch plugins ...`, `sietch peers ...`, `sietch config [diff|history|revert]`
 
+### How it's built (borrowed from silt)
+
+The code is structured the way [silt](https://github.com/Urcra/silt) is:
+
+**A Cargo workspace with three kinds of crates.**
+
+- **Pure crates**: no I/O. They hold the logic, are unit-tested without
+  mocks, and also build for `wasm32`; the gate checks that.
+- **Shell crates**: do the I/O around the pure crates ("functional core,
+  imperative shell").
+- **Wiring crates**: put everything together into the daemon, the CLI and
+  the binary.
+
+| Crate | Kind | Job |
+|---|---|---|
+| `sietch-types` | pure | Ids and newtypes: `HostId`, `PlanId`, `JobId`, `SnapshotId`, `SecretRef`, `RepoUrl`, `ByteSize`, ... |
+| `sietch-config` | pure | Config schema, validation, and edits through `toml_edit` that keep comments |
+| `sietch-rules` | pure | The rule engine: parse, evaluate on file metadata, explain, compile a plan's verdicts to restic arguments. **Also built for the browser**, so the rule editor previews changes instantly. |
+| `sietch-sched` | pure | Schedules, conditions, catch-up, retention → `forget` flags, and queue ordering as a state machine (`Queue::push/move/next/...`) |
+| `sietch-restic` | pure (Sans-I/O) | Builds restic/rclone command lines and parses their `--json` output into typed events. No processes. |
+| `sietch-proto` | pure | `Request`/`Response`, views, bus events, `PROTOCOL` version |
+| `sietch-plugin` | pure | Plugin manifests, capabilities, grants |
+| `sietch-plugin-api` | SDK | WIT world `sietch:plugin@1` and the Rust SDK for plugins (`wasm32-wasip2`) |
+| `sietch-store` | shell | SQLite (jobs, snapshots, file index, inbox) and its migrations |
+| `sietch-walk` | shell | Parallel filesystem walk feeding `sietch-rules`, pruning subtrees as it goes |
+| `sietch-runner` | shell | Runs restic/rclone subprocesses, streams events, handles cancel/SIGINT |
+| `sietch-secrets` | shell | Resolves secret refs (1Password first), in-memory TTL cache |
+| `sietch-os` | shell | D-Bus (power, metered, sleep inhibit, desktop notifications), systemd notify/credentials, Tailscale LocalAPI. The only crate where platform-specific code goes. |
+| `sietch-plugin-host` | shell | wasmtime host, granting only what each plugin was given |
+| `sietch-web` | wiring | The embedded web UI (`web/dist`) |
+| `sietch-daemon` | wiring | Core, API, bus, peers, notifications |
+| `sietch-cli` | wiring | The `sietch` binary: CLI + daemon |
+
+**The daemon core is a single owner.** One `Core` task owns the state: the
+queue, running jobs and plan status. Everything reaches it as an `Event`:
+API requests, timer ticks, job progress, peer updates, a finished walk. Long
+work (restic runs, walks, index updates) runs **off the core** and sends its
+result back as an event. Read-only "view" requests go in their own priority
+queue, so the UI stays fast while a backup runs. There are no locks around the
+queue, and its rules live in `sietch-sched` and are tested there.
+
+**The daemon starts on demand.** A `sietch.socket` systemd unit (socket
+activation) means `sietch push --wait` from a script starts the daemon if it
+isn't running. Jobs live in the store, so a restart picks up the queue where
+it left off.
+
+**Live updates use one WebSocket per browser tab.** At `GET /api/events` the
+browser subscribes to topics (`status`, `queue`, `jobs:<id>`, `rules`,
+`inbox`, `peers`). Events **say what changed**, and the browser re-fetches.
+The exception is small, frequent ones like job progress, which carry their
+data. After a `lagged` event, the browser re-fetches everything. Commands stay
+plain HTTP routes.
+
+**Types are generated, not copied.** `web/src/api.generated.ts` is generated
+from `sietch-proto`, and a test fails when it's out of date.
+
+**Engineering conventions:**
+- `thiserror` in libraries, `exn` in binaries; newtypes; `#[expect]` over
+  `#[allow]`.
+- `unsafe` is denied everywhere.
+- Conventional Commits; changelog entries as files in `changes/`.
+- One `scripts/gate.sh` (fmt, clippy, tests, the wasm build of the pure
+  crates, generated-file checks), run by CI on every PR.
+- Tests run **real restic and rclone** against a local repository and
+  rclone's `:memory:`/`local` remotes. Failures are injected with a fake
+  rclone remote. Tests with several machines use a separate `SIETCH_HOME` per
+  machine.
+- Once code exists, this file is split into `docs/architecture.md` (how it's
+  built) and **ADRs** in `docs/adr/` for significant decisions. The decision
+  log below becomes their index.
+
 ### No central server needed (peers over Tailscale)
 
 Every daemon serves the full UI. The UI shows **the whole fleet**: the local
 daemon finds peers on the tailnet (machines tagged `tag:sietch`, via the
 tailscaled LocalAPI) and asks for their status over their API. Peers that are
 offline are shown with their last known state.
+
+- **Gathering status**: the local daemon polls each peer's status listing
+  every few seconds while a UI is open, and right after it passes a command
+  on. It doesn't subscribe to every peer's event socket.
+- **"All machines" or one machine**: the default view merges every machine's
+  plans, queue and inbox into one list, each item marked with its machine's
+  colour. Picking a machine filters to it. Acting on an item sends the command
+  to its machine.
+- **Mixed versions**: peers may run different builds. The client reads the
+  fields it knows and ignores the rest, and a missing field reads as absent.
+  A change to the wire format bumps `PROTOCOL`.
 
 - Nothing depends on the home lab being up, and being away from home is fine:
   Tailscale connects the machines from anywhere.
@@ -426,8 +507,24 @@ systemd-creds://name         systemd credential   (built in)
 
 Plugins are Rust crates compiled to **WASM components** (`wasm32-wasip2`) and
 run with **wasmtime**. The interfaces are defined in **WIT**
-(`wit/sietch.wit`), so plugins in other languages are possible but Rust is the
-first-class option.
+(`sietch:plugin@1`, in `sietch-plugin-api`), so plugins in other languages are
+possible but Rust is the first-class option.
+
+**One plugin model** (as in silt's ADR 0104): sietch's own plugins (1Password,
+ntfy, ...) are built exactly like anyone else's and are **embedded in the
+binary**. They get no exceptions; if one needs something the API lacks, the
+API grows. Shipped plugins can be turned off but not removed.
+
+- **Each call runs in a fresh instance**, with its own data folder, limits on
+  memory and time (wasmtime epochs), and nothing else.
+- **A manifest** (`sietch-plugin.toml`) names the plugin's identity, its
+  kinds, settings (a JSON Schema subset, with `secret` fields), and
+  capabilities, each with a reason shown when you install it.
+- **Sources**: shipped; a git URL pinned to a commit (built offline); a local
+  folder for development (`sietch plugin dev ./x`, rebuilt on change).
+  Updates are never automatic, and new capabilities need consent again.
+- **Testing**: a stand-in host crate (`sietch-plugin-test`) lets plugins be
+  tested with recorded HTTP; there's also a plugin template.
 
 Plugin kinds (WIT worlds):
 
@@ -444,36 +541,55 @@ the config grants it. Nothing is allowed by default.
 
 ```toml
 [plugin.bitwarden]
-path   = "~/.local/share/sietch/plugins/bitwarden.wasm"
-grants = { http = ["vault.bitwarden.com"], exec = ["bw"], secrets = ["op://sietch/bw-api-key/*"] }
+source = "git+https://github.com/someone/sietch-bitwarden#v1.2.0"
+grants = { http = ["vault.bitwarden.com"], command = ["bw"], secrets = ["op://sietch/bw-api-key/*"] }
 ```
 
 The host provides these interfaces, each one filtered by the plugin's grants:
-- `wasi:http/outgoing-handler`, restricted to the granted hosts.
-- `sietch:host/exec`, which runs only the granted binaries, because many tools
-  are CLIs.
-- `sietch:host/secrets`, scoped to the granted secret references.
-- `sietch:host/log` and `sietch:host/kv` (per-plugin state).
 
-The built-in providers (1Password, env, file, systemd-creds, desktop/ntfy
-notifiers) are **native Rust implementing the same traits** that the WASM
-adapter implements. So the core works without the plugin host, and any
-built-in could be moved out into a plugin later.
+| Capability | What the host does |
+|---|---|
+| `http` | Outgoing requests to the granted hosts only. |
+| `command` | Runs a program **named in the manifest** (e.g. `op`, `bw`, `icloudpd`) with arguments the plugin gives, and returns its output. The plugin itself never starts processes; the host does it for it. Its effect is opaque, and this is said at install. Many password managers and photo tools are only CLIs, which is why this exists. |
+| `secrets` | Resolves only the granted secret refs. |
+| `files` | Read or write only a granted folder (e.g. an ingest's destination). |
+| `log`, `kv` | Logging and per-plugin state; always available. |
+
+Pure, native parts stay native: the `env://`, `file://` and `systemd-creds://`
+secret refs, and desktop notifications over D-Bus.
+
+**Until the plugin host lands (M2)**, 1Password and ntfy are compiled in behind
+the same Rust interface the WASM adapter implements. In M2 they move into
+shipped plugins, without config changes.
 
 ---
 
 ## Notifications
 
-Events → routing rules → channels.
+Events → **inbox** → routing rules → channels.
 
+- **An inbox in the UI** is where everything lands first: one item per
+  (kind, subject). A new event of the same kind for the same plan **updates
+  the unread item instead of adding another**. Items carry **inline
+  actions**: retry a job, open the log, enter an iCloud 2FA code, unlock
+  secrets. A `recovered` event marks the item resolved.
+- **Per kind**: show only in the inbox, or also notify. Failures, `stale`,
+  `needs_auth` and `secret.unavailable` notify by default.
 - **Events**:
   - `job.failed`, `job.succeeded` (opt-in), `plan.stale` (no success in N ×
     the interval)
   - `secret.unavailable`, `ingest.needs_auth` (e.g. an iCloud 2FA code)
   - `repo.check_failed`, `quota.low`, `peer.offline`
 - **Channels**:
-  - Built in: desktop (freedesktop D-Bus), **ntfy** (push to my phone, self-hostable).
-  - As plugins: email/SMTP, Pushover, Gotify, Matrix, Discord/Slack webhooks.
+  - Desktop notifications (freedesktop D-Bus) on the machine where it
+    happened.
+  - **The phone as a PWA with Web Push**: the UI is installable from
+    `https://<host>.<tailnet>.ts.net` (service workers need HTTPS, which
+    `tailscale serve` provides). The daemon has its own VAPID key and pushes
+    through the phone's push service, so no extra app is needed. Inline
+    actions work from the phone too.
+  - Plugins: ntfy (shipped), email/SMTP, Pushover, Gotify, Matrix,
+    Discord/Slack webhooks.
 - **Routing**: match on event, severity, machine or plan → channels.
   Includes a dedupe window, "recovered" follow-ups, quiet hours, and an
   optional daily digest.
@@ -526,20 +642,26 @@ to a **person** (me, my wife). Only I use the UI.
 
 ## Tech stack
 
-- **Rust**:
-  - tokio, axum (HTTP and server-sent events), rusqlite, serde + toml,
+- **Rust** (edition 2024):
+  - tokio, axum (HTTP and WebSocket), sqlx/SQLite, serde + toml/toml_edit,
     tracing → journald.
   - `globset` and `regex` for rules, `ignore`/`jwalk` for parallel walks.
   - `wasmtime` (component model) for plugins, `zbus` for D-Bus (desktop
     notifications, NetworkManager, logind).
-- **UI**: server-rendered (askama) + **htmx**, server-sent events for live
-  progress, SortableJS for drag-to-reorder. It ships inside the binary, with
-  no Node build step.
+- **UI**: **React + Vite + TypeScript**, as in silt.
+  - TanStack Query for data; invalidated by the `/api/events` WebSocket.
+  - `sietch-rules` compiled to WASM for instant rule previews in the editor.
+  - Embedded in the binary from `web/dist`; `sietch-web`'s `build.rs` builds
+    it when missing. Needs Node 22 + pnpm to build.
+  - A PWA manifest + service worker for the phone.
+  - UI work starts with mockups (empty, loading, error and full states; light
+    and dark; phone width).
 - **restic and rclone**: run as subprocesses; `--json` output is parsed into
   typed events. Minimum versions are checked at startup.
 - **systemd**:
   - Laptop: a user unit with lingering enabled. Servers: a system unit.
-  - `Type=notify` with a watchdog, ordered after `network-online.target`.
+  - `sietch.socket` (socket activation) + `sietch.service` with
+    `Type=notify` and a watchdog, ordered after `network-online.target`.
 - **Config**:
   - The files are `~/.config/sietch/sietch.toml` + `conf.d/*.toml`, and they
     are the source of truth.
@@ -558,12 +680,12 @@ to a **person** (me, my wife). Only I use the UI.
 
 | | Scope |
 |---|---|
-| **M0** | Laptop, direct mode. Daemon (user unit), **API** + **CLI** with full coverage of it, config editing with history, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets, queue, SQLite history, desktop + ntfy notifications, healthchecks pings. WIT interfaces written down (not yet hosted). |
-| **M1** | Web UI on localhost + `tailscale serve`: status, queue (reorder/cancel), **rules page** (list, editor, preview tree, explain, tests, diff-before-save), plan/destination editors, snapshot browser, file history, download, restore, "show CLI". |
-| **M2** | Fleet: peer discovery over the tailnet, Tailscale-identity auth, NixOS module, maintainer ownership per repository. |
-| **M3** | WASM plugin host + the first external plugins. Mirror destinations, `restic copy`. |
-| **M4** | Gateway (append-only REST over the tailnet, fallback policy). |
-| **M5** | Photo ingest (iCloud, Google Takeout), people. |
+| **M0** | Workspace skeleton, gate and CI. Laptop, direct mode. Daemon core (socket activation, user unit), `sietch-proto` + **CLI** covering all of it, config editing with history, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets (compiled in), queue, store, inbox, desktop notifications, healthchecks pings. |
+| **M1** | Web UI on localhost + `tailscale serve`: status, inbox, queue (reorder/cancel), **rules page** (list, editor with WASM preview, preview tree, explain, tests, diff-before-save), plan/destination editors, snapshot browser, file history, download, restore. PWA + Web Push. |
+| **M2** | WASM plugin host, SDK, template, `sietch-plugin-test`. 1Password and ntfy move to shipped plugins. |
+| **M3** | Fleet: peer discovery over the tailnet, Tailscale-identity auth, "All machines" view, NixOS module, maintainer ownership per repository. |
+| **M4** | Mirror destinations, `restic copy`. Gateway (append-only REST over the tailnet, fallback policy). |
+| **M5** | Photo ingest (iCloud, Google Takeout) as plugins, people. |
 
 ## Open questions
 
@@ -587,3 +709,8 @@ to a **person** (me, my wife). Only I use the UI.
 | 2026-12-04 | The UI is the main interface; the rules page (list, editor, preview tree, explain) is its centre. |
 | 2026-12-04 | API first; the CLI covers 100% of the API (enforced by a test); UI actions show their CLI equivalent. |
 | 2026-12-04 | Rules are stored as TOML and edited through the UI/CLI (`toml_edit`, config history in git). No separate DSL. |
+| 2026-12-04 | No "show CLI" in the UI. CLI parity comes from one shared protocol, checked by a test. |
+| 2026-12-04 | Architecture modelled on silt: pure/shell/wiring crates, a single-owner daemon core with off-core jobs, one event WebSocket, generated TS types, socket activation, ADRs once code exists. |
+| 2026-12-04 | UI is React + Vite + TS (not htmx), so the rule engine can run in the browser as WASM. |
+| 2026-12-04 | One plugin model: shipped plugins are WASM like everyone else's. A `command` capability exists for CLI-only tools. The plugin host comes in M2, before the fleet (M3). |
+| 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
