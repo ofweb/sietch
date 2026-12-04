@@ -22,11 +22,6 @@ protocol.
 
 ## Now
 
-- **M0: Foundations.** The Cargo workspace with its first crates
-  (`sietch-types`, `sietch-config`, `sietch-rules`, `sietch-cli`), the gate
-  script, CI on every pull request, conventions (`CLAUDE.md`), a changelog
-  folder, and `docs/adr/` with a template.
-  *Done when:* `scripts/gate.sh` passes in CI on an empty `sietch --help`.
 - **M1: The rule engine.** Rules in TOML (glob, regex, name, size, age, type,
   marker, all/any/not), in list order (last match wins),
   excluded folders aren't looked into unless a later rule could re-include,
@@ -96,4 +91,6 @@ protocol.
 
 ## Done
 
-Nothing yet.
+- **M0: Foundations.** Cargo workspace (`sietch-types`, `sietch-config`,
+  `sietch-rules`, `sietch-cli`), `scripts/gate.sh`, GitHub Actions CI,
+  `CLAUDE.md`, PR template, `changes/`, and `docs/adr/` with ADRs 0001–0003.
