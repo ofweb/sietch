@@ -1,0 +1,21 @@
+[package]
+name = "sietch-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "sietch"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+exn.workspace = true
+sietch-config.workspace = true
+sietch-rules.workspace = true
+sietch-types.workspace = true
+thiserror.workspace = true
