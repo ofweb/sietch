@@ -1,7 +1,7 @@
 # sietch — design
 
-> Status: draft. Nothing is built yet. This document is updated as decisions
-> are made; see [Decision log](#decision-log).
+> Status: draft. The rule engine (M1) is built; the rest isn't yet. This
+> document is updated as decisions are made; see [Decision log](#decision-log).
 
 sietch backs up files and folders from my machines (laptop now, a NixOS home
 lab later) to Google Drive, Backblaze B2 and other providers. It uses
@@ -399,21 +399,57 @@ action = "exclude"
 - **Attributes** (`to`, `hooks`, `retention` override, ...) also use
   last-match-wins, per attribute. `to_add` / `to_remove` adjust the list
   instead of replacing it.
+- **A rule that matches a folder covers everything inside it.** A path's
+  rules are those matching it or any folder above it, and the last of them
+  wins. So `name:target` excludes everything in `target/`, and a later rule
+  can still re-include one file in there.
+- **Rules without an `action`** only change routing (`to`, `to_add`,
+  `to_remove`) or attributes (`set`). Exclude rules can't route or set
+  attributes. An included path whose rules name no plan goes nowhere, and
+  preview and explain say so.
 - **Excluded folders aren't looked into**, unless a *later* include rule
   could match something inside. The walk checks that from each rule's glob
   prefix; a regex or plugin matcher is assumed to possibly match, so it keeps
   the walk going. Re-including a file under an excluded folder therefore
   works, at the cost of walking that folder.
+- **Where the walk starts**: the literal folder before the first wildcard of
+  each include rule's glob (`~/Pictures` for `glob:~/Pictures/**/*.jpg`).
+  Include rules that can match anywhere (`name:*.pdf`) only apply inside
+  those folders, or inside a path given to `sietch preview`.
 - **Rules don't set job priority.** That comes from the plan.
 - Matchers:
-  - `glob:`: absolute path; `~` expands; `**`, `{a,b}`.
+  - `glob:`: absolute path; starts with `/`, `~/` or `**`; `~` expands;
+    `*` stays within one folder, `**` crosses folders; `{a,b}`.
   - `re:`: Rust `regex` on the absolute path.
   - `name:`: glob on the file name.
-  - `size>`, `size<`, `older:`, `newer:`, `type:file|dir|symlink`.
-  - `marker:<file>`: the directory contains that file.
-  - `gitignored`: respects `.gitignore` files.
-  - `plugin:<name>/<matcher>`: matchers provided by plugins.
+  - `size>`, `size<`: binary units (`4G` = 4 GiB), as restic uses.
+  - `older:`, `newer:`: `s`, `m`, `h`, `d`, `w`, `y` (`30d`).
+  - `type:file|dir|symlink`.
+  - `marker:<file>`: the folder contains that file.
+  - `gitignored`: a `.gitignore` in the folder or above ignores it.
+  - `plugin:<name>/<matcher>`: matchers provided by plugins (later).
   - Combinators: `all`, `any`, `not`.
+  - Size and age only match files and symlinks, and `not` never matches a
+    folder. Since a folder's rules cover its contents, these would otherwise
+    sweep whole trees in by accident: `{ all = ["glob:~/Downloads/**", { not
+    = "name:*.pdf" }] }` must not exclude a subfolder full of PDFs.
+
+```toml
+# Rule tests: run by `sietch rules test`, and before every rule edit.
+[[test]]
+name   = "documents go everywhere"
+path   = "~/Documents/letters/a.odt"
+expect = "include"                   # or "exclude": out or not selected
+to     = ["drive-hourly", "b2-nightly"]
+
+[[test]]
+path    = "~/Documents/vm/"          # a trailing / makes it a folder
+markers = [".nobackup"]              # also: kind, size, age, gitignored
+expect  = "exclude"
+```
+
+Tests describe their path instead of reading it from disk, so they run the
+same in the browser. An edit that makes a passing test fail isn't saved.
 
 ### Rules in the UI
 
@@ -443,8 +479,10 @@ them.
 - **Save = review a diff**: edits are staged; you see what changes (files
   added/removed per plan, size delta) and the config diff before saving.
 
-CLI equivalents: `sietch rules ls|add|edit|mv|rm`, `sietch explain <path>`,
-`sietch preview [--plan p] [path]`, `sietch rules test`.
+CLI equivalents: `sietch rules ls|add|edit|mv|enable|disable|rm`, `sietch
+explain <path>`, `sietch preview [--plan p] [path]`, `sietch rules test`.
+Rules move only within the file they're written in (`sietch.toml` or a
+`conf.d/` file); their positions count across all files, in file order.
 
 ### Compiling rules to restic
 
@@ -822,3 +860,5 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | Several machines deferred until it has had more thought; build for one machine, keep `HostId` in the protocol. |
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
 | 2026-12-04 | Rules use list order (last match wins, no priority numbers, no ties), reordered with up/down arrows and a position menu like the queue. No dragging. |
+| 2026-12-04 | A rule that matches a folder covers everything inside it. Size and age only match files and symlinks, and `not` never matches a folder. See [ADR 0004](docs/adr/0004-folders-cover-their-contents.md). |
+| 2026-12-04 | Rules without an `action` only route or set attributes; exclude rules can't. Rule tests describe their path rather than reading the disk, and edits that break a passing test aren't saved. |

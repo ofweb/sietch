@@ -12,12 +12,13 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 | Layer | Crates | Rules |
 |---|---|---|
 | **Pure** | `sietch-types`, `sietch-config`, `sietch-rules` (later `sietch-sched`, `sietch-restic`, `sietch-proto`, `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
-| **Shell** | (later: `sietch-walk`, `sietch-store`, `sietch-runner`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
+| **Shell** | `sietch-walk` (later `sietch-store`, `sietch-runner`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
 | **Wiring** | `sietch-cli` (later `sietch-daemon`, `sietch-web`) | Composes pure + shell crates into the CLI, daemon, HTTP/WebSocket API, and embedded web UI. |
 
 ## Where state lives
 
-- **Config (source of truth):** `~/.config/sietch/sietch.toml` and `conf.d/*.toml`,
+- **Config (source of truth):** `~/.config/sietch/sietch.toml` and `conf.d/*.toml`
+  (`--config <dir>` or `SIETCH_CONFIG_DIR` to point elsewhere),
   tracked in a local git repo for config history and undo. All programmatic edits
   go through `toml_edit` so hand-written comments and formatting survive.
 - **Runtime state:** SQLite database (jobs, snapshots, file index, inbox) under
