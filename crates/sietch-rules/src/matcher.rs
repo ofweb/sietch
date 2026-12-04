@@ -239,9 +239,13 @@ impl Matcher {
                 let glob = build_glob(expr, &pattern)?;
                 Ok(Self::Glob(PathGlob { prefix, glob }))
             }
-            "re" => Regex::new(arg)
-                .map(Self::Regex)
-                .map_err(|e| err(&e.to_string())),
+            "re" => Regex::new(arg).map(Self::Regex).map_err(|e| {
+                // The regex crate draws a caret diagram over several lines;
+                // its last line is the reason.
+                let text = e.to_string();
+                let reason = text.lines().last().unwrap_or_default();
+                err(reason.trim_start_matches("error: "))
+            }),
             "name" => {
                 if arg.is_empty() || arg.contains('/') {
                     return Err(err("a name glob is one path component, without `/`"));
