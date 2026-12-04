@@ -47,8 +47,10 @@ reachable over Tailscale.
 - **Laptop** (CachyOS/Arch): the first and, for now, only machine.
 - **Home lab**: down for migration to NixOS. When it's back it gets a NixOS
   module and may become the storage gateway (see below).
-- **Existing backups**: something already backs up to B2 (*tool to confirm,
-  and whether to import it*).
+- **Existing backups**: the only thing in B2 today is phone apps backing up
+  photos. sietch starts fresh, with its **own bucket(s)**, and never touches
+  the phone-app buckets. Later, photo ingest may read from them (see
+  [Photo ingest](#photo-ingest-later)).
 - **Password manager**: 1Password.
 - **Network**: Tailscale tailnet.
 
@@ -79,6 +81,31 @@ One binary, `sietch`:
 | `sietch daemon` | Runs on every machine (systemd). Scheduler, queue, rule engine, runner, file index, notifications, plugin host, API and **UI**. |
 | `sietch daemon --gateway` | Also acts as the storage gateway (later, home lab). |
 | `sietch <cmd>` | CLI: `status`, `push`, `queue`, `explain`, `restore`, ... Talks to the local daemon over a unix socket. |
+
+### Interfaces: UI first, CLI for everything
+
+I'll mostly use the **UI**, but **everything the UI can do, the CLI can do
+too**.
+
+- **API first**: the daemon has one typed API. The UI, the CLI and peers are
+  all clients of it. The UI never has its own private logic or endpoints, so
+  the CLI is never missing anything.
+- **CLI parity is enforced**: every API operation has a CLI command, and a test
+  checks that the API operation list and the CLI command list match.
+- **"Show CLI" on every UI action**: each form and button can show the
+  equivalent `sietch ...` command, which is handy for scripts and for learning
+  the CLI.
+- **Machine-readable output**: `--json` on every CLI command; `--host <name>`
+  targets a peer through the local daemon.
+- Rough CLI shape:
+  - `sietch status`, `sietch queue [ls|move|prio|cancel|retry|pause]`
+  - `sietch push`, `sietch run <plan>`
+  - `sietch rules [ls|add|edit|mv|rm|explain|preview|test]`
+  - `sietch plans ...`, `sietch dest ...`
+  - `sietch snapshots ...`, `sietch history <path>`, `sietch restore ...`,
+    `sietch dump ...`
+  - `sietch secrets check`, `sietch notify test`
+  - `sietch plugins ...`, `sietch peers ...`, `sietch config [diff|history|revert]`
 
 ### No central server needed (peers over Tailscale)
 
@@ -244,15 +271,32 @@ action = "exclude"
   - `plugin:<name>/<matcher>`: matchers provided by plugins.
   - Combinators: `all`, `any`, `not`.
 
-### Tooling
+### Rules in the UI
 
-- `sietch explain <path>`: prints every rule that matched, the final verdict,
-  and where the file is routed.
-- `sietch preview [plan]`: a dry run listing what would be included, with
-  totals. The UI shows a tree view with the verdict and the reason on each
-  node.
-- `[[test]]` blocks in config (`path = ..., expect = "exclude"`) checked by
-  `sietch rules check`, so rule refactors don't silently drop files.
+The rules page is the centre of the UI. It shows the rules and lets you edit
+them.
+
+- **Rule list**: an ordered list in evaluation order. Each row shows the
+  matcher, the action, routing and attributes, plus live stats ("matches
+  12,345 files / 8.2 GB"). Drag to reorder, enable/disable, duplicate, delete.
+- **Rule editor**: a matcher builder (glob / regex / size / age / marker /
+  combinators) with validation as you type (bad regex, glob that matches
+  nothing) and a small "matches here" sample list.
+- **Preview tree**: the file tree with the verdict on every node
+  (✓ included / ✗ excluded / – not selected), which plans it goes to, and **which
+  rule decided it**. Clicking a node jumps to that rule. Folders show
+  included/excluded totals. This is where "glob, then deselect" is easy to
+  check.
+- **Explain**: a search box: type a path and see every rule that matched, in
+  order, the final verdict and the routing.
+- **Plan view**: the same tree filtered to one plan, i.e. "what goes to B2?".
+- **Tests**: path → expected verdict/routing; shown green or red, and run on
+  every save.
+- **Save = review a diff**: edits are staged; you see what changes (files
+  added/removed per plan, size delta) and the config diff before saving.
+
+CLI equivalents: `sietch rules ls|add|edit|mv|rm`, `sietch explain <path>`,
+`sietch preview [--plan p] [path]`, `sietch rules test`.
 
 ### Compiling rules to restic
 
@@ -496,8 +540,16 @@ to a **person** (me, my wife). Only I use the UI.
 - **systemd**:
   - Laptop: a user unit with lingering enabled. Servers: a system unit.
   - `Type=notify` with a watchdog, ordered after `network-online.target`.
-- **Config**: `~/.config/sietch/sietch.toml` + `conf.d/*.toml`. The UI writes
-  to `conf.d/ui/`.
+- **Config**:
+  - The files are `~/.config/sietch/sietch.toml` + `conf.d/*.toml`, and they
+    are the source of truth.
+  - The UI and CLI edit them through the API with `toml_edit`, so comments
+    and formatting survive hand edits.
+  - Every change is validated (rule tests included) before it's written, and
+    recorded in **config history** (the config dir is a local git repo that
+    sietch commits to). `sietch config history|diff|revert` / UI "undo".
+  - sietch **backs up its own config** with every plan, so a new machine can
+    be restored from it.
 - **Nix**: `flake.nix` with the package, a NixOS module and a home-manager
   module, so the home lab can declare its config in Nix (the UI then shows
   Nix-managed config read-only).
@@ -506,8 +558,8 @@ to a **person** (me, my wife). Only I use the UI.
 
 | | Scope |
 |---|---|
-| **M0** | Laptop, direct mode. Daemon (user unit), config, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets, queue, SQLite history, CLI (`status`, `push`, `queue`, `explain`), desktop + ntfy notifications, healthchecks pings. WIT interfaces written down (not yet hosted). |
-| **M1** | Web UI on localhost + `tailscale serve`: status, queue (reorder/cancel), snapshot browser, file history, download, restore, rule preview tree. |
+| **M0** | Laptop, direct mode. Daemon (user unit), **API** + **CLI** with full coverage of it, config editing with history, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets, queue, SQLite history, desktop + ntfy notifications, healthchecks pings. WIT interfaces written down (not yet hosted). |
+| **M1** | Web UI on localhost + `tailscale serve`: status, queue (reorder/cancel), **rules page** (list, editor, preview tree, explain, tests, diff-before-save), plan/destination editors, snapshot browser, file history, download, restore, "show CLI". |
 | **M2** | Fleet: peer discovery over the tailnet, Tailscale-identity auth, NixOS module, maintainer ownership per repository. |
 | **M3** | WASM plugin host + the first external plugins. Mirror destinations, `restic copy`. |
 | **M4** | Gateway (append-only REST over the tailnet, fallback policy). |
@@ -515,10 +567,9 @@ to a **person** (me, my wife). Only I use the UI.
 
 ## Open questions
 
-1. What currently backs up to B2: restic, rclone, or something else? Import
-   it, or start fresh?
-2. Other providers beyond Drive and B2?
-3. Rule config: is TOML enough, or do we want a small rule DSL later?
+1. Other providers beyond Drive and B2?
+2. Photo ingest: should the phone-app photo buckets in B2 be an ingest
+   source (read-only), and which apps write them?
 
 ## Decision log
 
@@ -532,3 +583,7 @@ to a **person** (me, my wife). Only I use the UI.
 | 2026-12-04 | Plugins: WASM components (wasmtime, WIT); built-ins are native and implement the same traits. |
 | 2026-12-04 | Destinations: Google Drive + B2. |
 | 2026-12-04 | A single admin uses the UI; other people only own ingest accounts. |
+| 2026-12-04 | B2 today only holds phone-app photo backups. sietch starts fresh in its own bucket(s) and never writes to those. |
+| 2026-12-04 | The UI is the main interface; the rules page (list, editor, preview tree, explain) is its centre. |
+| 2026-12-04 | API first; the CLI covers 100% of the API (enforced by a test); UI actions show their CLI equivalent. |
+| 2026-12-04 | Rules are stored as TOML and edited through the UI/CLI (`toml_edit`, config history in git). No separate DSL. |
