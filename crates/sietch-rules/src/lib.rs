@@ -9,6 +9,7 @@
 mod engine;
 mod matcher;
 mod meta;
+mod preview;
 mod rule;
 
 pub use engine::{
@@ -19,5 +20,8 @@ pub use matcher::{MAX_MARKERS, Matcher, MatcherError, MatcherSpec};
 pub use meta::{
     EvalContext, FileKind, FileMeta, MarkerSet, ancestry, expand_home, file_name, is_within,
     normalize, tilde,
+};
+pub use preview::{
+    NodeView, PlanTotals, Preview, PreviewBuilder, PreviewNode, PreviewView, State, Totals,
 };
 pub use rule::{Action, Attributes, Hooks, RuleSpec};

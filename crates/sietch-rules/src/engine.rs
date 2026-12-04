@@ -42,6 +42,11 @@ impl Verdict {
 pub struct RuleIdx(u32);
 
 impl RuleIdx {
+    #[cfg(test)]
+    pub(crate) const fn new(idx: u32) -> Self {
+        Self(idx)
+    }
+
     pub const fn get(self) -> usize {
         self.0 as usize
     }
