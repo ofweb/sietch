@@ -1,6 +1,8 @@
 //! The `sietch` CLI and daemon entry point.
 
+mod explain_cmd;
 mod files;
+mod preview_cmd;
 mod rules_cmd;
 mod table;
 
@@ -9,6 +11,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use exn::{Exn, Frame};
+use sietch_rules::EvalContext;
+use sietch_types::UnixTime;
 use thiserror::Error;
 
 use crate::files::ConfigFiles;
@@ -28,6 +32,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Show every rule that matches a path, the one that decides, and the
+    /// plans it goes to.
+    Explain(explain_cmd::ExplainArgs),
+    /// Apply the rules to your files and show the result as a tree.
+    Preview(preview_cmd::PreviewArgs),
     /// List and change rules.
     #[command(subcommand)]
     Rules(rules_cmd::RulesCommand),
@@ -48,11 +57,17 @@ impl CliError {
 pub struct Env {
     config_dir: PathBuf,
     home: String,
+    now: UnixTime,
 }
 
 impl Env {
     pub fn read_config(&self) -> Result<ConfigFiles, Exn<CliError>> {
         ConfigFiles::read(&self.config_dir, self.home.clone())
+    }
+
+    /// The clock, read once so every path in a command sees the same time.
+    pub const fn eval_context(&self) -> EvalContext {
+        EvalContext { now: self.now }
     }
 }
 
@@ -76,8 +91,15 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
     let env = Env {
         config_dir: files::config_dir(cli.config.as_deref(), &home),
         home,
+        now: UnixTime::from_secs(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64),
+        ),
     };
     match command {
+        Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command).map(|()| ExitCode::SUCCESS),
     }
 }
