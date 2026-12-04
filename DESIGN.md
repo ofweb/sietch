@@ -24,7 +24,7 @@ reachable over Tailscale.
    X" (e.g. `mc-up` → `minecraft/modded2`), optionally pinned so retention never
    removes it.
 5. **A queue you can see and change**: reorder, prioritise, cancel and retry.
-6. **Several machines, home or away**: works from anywhere through Tailscale;
+6. **Several machines, home or away** (deferred, see below): works from anywhere through Tailscale;
    no dependence on being at home.
 7. **Secrets in password managers**: 1Password first; more providers as
    plugins.
@@ -177,7 +177,14 @@ from `sietch-proto`, and a test fails when it's out of date.
   built) and **ADRs** in `docs/adr/` for significant decisions. The decision
   log below becomes their index.
 
-### No central server needed (peers over Tailscale)
+### Several machines (deferred: needs more thought)
+
+> **Deferred.** Running sietch across several machines is postponed until it
+> has had more thought. Until then, sietch is designed and built for **one
+> machine**. The notes below are a starting point, not decisions. What *is*
+> kept now: ids and the protocol carry a `HostId`, so adding machines later
+> doesn't mean changing the wire format.
+
 
 Every daemon serves the full UI. The UI shows **the whole fleet**: the local
 daemon finds peers on the tailnet (machines tagged `tag:sietch`, via the
@@ -683,7 +690,7 @@ to a **person** (me, my wife). Only I use the UI.
 | **M0** | Workspace skeleton, gate and CI. Laptop, direct mode. Daemon core (socket activation, user unit), `sietch-proto` + **CLI** covering all of it, config editing with history, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets (compiled in), queue, store, inbox, desktop notifications, healthchecks pings. |
 | **M1** | Web UI on localhost + `tailscale serve`: status, inbox, queue (reorder/cancel), **rules page** (list, editor with WASM preview, preview tree, explain, tests, diff-before-save), plan/destination editors, snapshot browser, file history, download, restore. PWA + Web Push. |
 | **M2** | WASM plugin host, SDK, template, `sietch-plugin-test`. 1Password and ntfy move to shipped plugins. |
-| **M3** | Fleet: peer discovery over the tailnet, Tailscale-identity auth, "All machines" view, NixOS module, maintainer ownership per repository. |
+| **M3** | Tailscale access to the UI (`tailscale serve` + identity check), NixOS module. *Several machines: deferred, design first.* |
 | **M4** | Mirror destinations, `restic copy`. Gateway (append-only REST over the tailnet, fallback policy). |
 | **M5** | Photo ingest (iCloud, Google Takeout) as plugins, people. |
 
@@ -713,4 +720,5 @@ to a **person** (me, my wife). Only I use the UI.
 | 2026-12-04 | Architecture modelled on silt: pure/shell/wiring crates, a single-owner daemon core with off-core jobs, one event WebSocket, generated TS types, socket activation, ADRs once code exists. |
 | 2026-12-04 | UI is React + Vite + TS (not htmx), so the rule engine can run in the browser as WASM. |
 | 2026-12-04 | One plugin model: shipped plugins are WASM like everyone else's. A `command` capability exists for CLI-only tools. The plugin host comes in M2, before the fleet (M3). |
+| 2026-12-04 | Several machines deferred until it has had more thought; build for one machine, keep `HostId` in the protocol. |
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
