@@ -28,8 +28,8 @@ protocol.
   folder, and `docs/adr/` with a template.
   *Done when:* `scripts/gate.sh` passes in CI on an empty `sietch --help`.
 - **M1: The rule engine.** Rules in TOML (glob, regex, name, size, age, type,
-  marker, all/any/not), names and priorities (highest wins, ties exclude),
-  excluded folders aren't looked into unless a higher rule could re-include,
+  marker, all/any/not), in list order (last match wins),
+  excluded folders aren't looked into unless a later rule could re-include,
   routing to plans. A parallel walk of the files. `sietch explain
   <path>`, `sietch preview [--plan]`, and rule tests (`sietch rules test`).
   Runs without a daemon.
