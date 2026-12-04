@@ -26,8 +26,9 @@ protocol.
   folder, and `docs/adr/` with a template.
   *Done when:* `scripts/gate.sh` passes in CI on an empty `sietch --help`.
 - **M1: The rule engine.** Rules in TOML (glob, regex, name, size, age, type,
-  marker, all/any/not), last match wins, excluded folders aren't looked
-  into, routing to plans. A parallel walk of the files. `sietch explain
+  marker, all/any/not), names and priorities (highest wins, ties exclude),
+  excluded folders aren't looked into unless a higher rule could re-include,
+  routing to plans. A parallel walk of the files. `sietch explain
   <path>`, `sietch preview [--plan]`, and rule tests (`sietch rules test`).
   Runs without a daemon.
   *Done when:* my real rules preview my home folder in a few seconds and
@@ -46,7 +47,8 @@ protocol.
 - **M3: The daemon and the queue.** `sietch daemon` as a systemd user service
   with socket activation. A core that owns all state, schedules, conditions
   (AC power, metered network), catch-up after sleep, and a queue with
-  priorities and positions that can be changed. A store for jobs and
+  priorities (from the plan, changeable per job) and positions that can be
+  changed. A store for jobs and
   history. Every CLI command goes through the daemon.
   *Done when:* plans run on their own for a week, and `sietch queue` shows
   and reorders what's waiting.

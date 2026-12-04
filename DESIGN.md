@@ -24,7 +24,7 @@ new **versions** of, when you decide.
 | **Machine** | A computer running sietch. One for now. | the laptop |
 | **Destination** | Where backups are stored. Holds one encrypted restic repository per machine. | Google Drive, Backblaze B2 |
 | **Snapshot** | One saved state of some files in a destination. Every restore and download comes from a snapshot. A plan run makes one; a push makes one, and that snapshot *is* the version. | `3e7a55d0` |
-| **Rule** | Matches files (glob, regex, size, age, marker file, ...) and includes or excludes them. For included files it says which plans they go to. Rules are in order; the last match wins. | rule 6: exclude `re:/(node_modules\|target)/` |
+| **Rule** | Matches files (glob, regex, size, age, marker file, ...) and includes or excludes them. For included files it says which plans they go to. Each rule has a **priority** number; when several rules match a file, the highest priority decides. | `build output` (priority 50): exclude `re:/(node_modules\|target)/` |
 | **Plan** | A recurring backup to one destination: how often (schedule), how long snapshots are kept (retention), and when to wait (conditions). Each run of a plan makes a snapshot. | `drive-hourly`, `b2-nightly` |
 | **Namespace** | A group of items, with defaults for them: hooks, destinations, how many versions to keep. | `minecraft` |
 | **Item** | A thing you registered and push versions of: one or more paths, optionally with globs to leave out. Belongs to a namespace. | `minecraft/adventure` |
@@ -32,7 +32,8 @@ new **versions** of, when you decide.
 | **Push** | Saving a new version of an item now, from the UI, the CLI or a script. | `sietch push minecraft/adventure` |
 | **Job** | One piece of work: a plan run, a push, a restore, a cleanup or a check. | |
 | **Queue** | The jobs running and waiting, in order. | |
-| **Priority** | Decides the order of jobs: **urgent** (pushes, restores), then **normal** (plan runs and their cleanups), then **background** (checks). Within a priority, jobs run in the order you set. | |
+| **Rule priority** | A rule's number. Higher wins when rules disagree about a file. | 10 for broad includes, 50 for deselections |
+| **Priority** | Decides the order of jobs: **urgent** (pushes, restores), then **normal** (plan runs and their cleanups), then **background** (checks). A job gets its priority from its plan (or item), and it can be changed for that one job. Within a priority, jobs run in the order you set. | |
 | **Retention** | Which snapshots a plan keeps. A **cleanup** job removes the rest. | 24 hourly, 7 daily, 4 weekly, 12 monthly |
 | **Pin** | Marks a snapshot that retention never removes. | |
 | **Hook** | A command run before and after a backup or push. | tell Minecraft to save and pause (RCON) |
@@ -307,8 +308,8 @@ is how they're modelled.
 - **Destination**: *where*. A restic repository (`rclone:drive:sietch/laptop`,
   `rclone:b2:bucket/laptop`, later `rest:gateway/...`) or a plain rclone mirror
   target.
-- **Plan**: *how*. Destination + schedule + retention + conditions + priority
-  + hooks + bandwidth.
+- **Plan**: *how*. Destination + schedule + retention + conditions + job
+  priority + hooks + bandwidth.
 - **Rule**: matches files; includes/excludes them and routes them to plans.
 - **Namespace / Item / Version**: see [Items](#items-namespaces-and-versions-i-just-made-a-new-version-of-a-thing).
 - **Job**: a unit of work in the queue. Kinds in the UI: plan run, push,
@@ -335,6 +336,7 @@ destination = "drive"
 schedule    = "hourly"
 retention   = { hourly = 24, daily = 7, weekly = 4, monthly = 12 }
 when        = { metered = false }
+priority    = "normal"                 # default; jobs from this plan start here
 
 [plan.b2-nightly]
 destination = "b2"
@@ -348,36 +350,49 @@ when        = { ac_power = true, metered = false }
 ## Rule engine
 
 Selection *and* routing are rules. There are no separate include/exclude
-lists. Rules are evaluated in order.
+lists. Each rule has a **name** and a **priority**; when rules disagree about
+a file, the higher priority wins. Nothing is dragged into an order.
 
 ```toml
-# 1. pick things
+# broad picks: low priority
 [[rule]]
+name     = "documents"
+priority = 10
 match  = "glob:~/Documents/**"
 action = "include"
 to     = ["drive-hourly", "b2-nightly"]
 
 [[rule]]
+name     = "pictures"
+priority = 10
 match  = "glob:~/Pictures/**/*.{jpg,jpeg,heic,raw,cr3}"
 action = "include"
 to     = ["b2-nightly"]                    # big stuff only to B2
 
 [[rule]]
-match  = "glob:~/mc/worlds/*/**"
+name     = "minecraft worlds"
+priority = 20
+match  = "glob:~/mc-server/instances/*/**"
 action = "include"
 to     = ["drive-hourly", "b2-nightly"]
-set    = { hooks = "minecraft-rcon", priority = "high" }
+set    = { hooks = "minecraft-rcon" }
 
-# 2. then deselect
+# deselections: higher priority
 [[rule]]
+name     = "build output"
+priority = 50
 match  = 're:/(node_modules|target|\.venv|__pycache__)(/|$)'
 action = "exclude"
 
 [[rule]]
+name     = "old downloads"
+priority = 50
 match  = { all = ["glob:~/Downloads/**", "older:30d"] }
 action = "exclude"
 
 [[rule]]
+name     = "huge or marked"
+priority = 90
 match  = { any = ["size>4G", "marker:.nobackup", "marker:CACHEDIR.TAG"] }
 action = "exclude"
 ```
@@ -385,13 +400,20 @@ action = "exclude"
 ### Semantics
 
 - **Default exclude**: nothing is backed up unless a rule includes it.
-- **The last matching rule wins** for include/exclude (like `.gitignore`).
-- **Attributes** (`to`, `hooks`, `priority`, `retention` override, ...) also
-  use last-match-wins, per attribute. `to_add` / `to_remove` adjust the list
-  instead of replacing it.
-- **Excluded directories prune their subtree** (gitignore semantics). This is
-  fast, and it's documented clearly: you can't re-include something under an
-  excluded directory.
+- **The highest priority wins** for include/exclude. Priorities are whole
+  numbers; a convention (not a rule) is 10 for broad includes, 50 for
+  deselections, 90 for safety excludes.
+- **Ties**: if matching rules with the same priority disagree, **exclude
+  wins**, and the preview and `explain` flag the tie so it can be fixed.
+- **Attributes** (`to`, `hooks`, `retention` override, ...) are decided per
+  attribute by the highest-priority matching rule that sets it. `to_add` /
+  `to_remove` adjust the list instead of replacing it.
+- **Excluded folders aren't looked into**, unless an include rule with a
+  *higher* priority could match something inside. The walk checks that from
+  each rule's glob prefix; a regex or plugin matcher is assumed to possibly
+  match, so it keeps the walk going. Re-including a file under an excluded
+  folder therefore works, at the cost of walking that folder.
+- **Rules don't set job priority.** That comes from the plan.
 - Matchers:
   - `glob:`: absolute path; `~` expands; `**`, `{a,b}`.
   - `re:`: Rust `regex` on the absolute path.
@@ -407,26 +429,28 @@ action = "exclude"
 The rules page is the centre of the UI. It shows the rules and lets you edit
 them.
 
-- **Rule list**: an ordered list in evaluation order. Each row shows the
-  matcher, the action, routing and attributes, plus live stats ("matches
-  12,345 files / 8.2 GB"). Drag to reorder, enable/disable, duplicate, delete.
+- **Rule list**: sorted by priority, lowest first, so the rules that win sit
+  lower down. Each row shows a **priority badge**, the name, the matcher,
+  the action, routing and attributes, plus live stats ("matches 12,345
+  files / 8.2 GB"). Click the badge to change the priority; enable/disable,
+  duplicate, delete. No dragging anywhere in the UI.
 - **Rule editor**: a matcher builder (glob / regex / size / age / marker /
   combinators) with validation as you type (bad regex, glob that matches
   nothing) and a small "matches here" sample list.
 - **Preview tree**: the file tree with the verdict on every node
-  (✓ included / ✗ excluded / – not selected), which plans it goes to, and **which
-  rule decided it**. Clicking a node jumps to that rule. Folders show
+  (in / out / partly / not selected), which plans it goes to, and **which
+  rule decided it**, by name and priority. Clicking a node jumps to that rule. Folders show
   included/excluded totals. This is where "glob, then deselect" is easy to
   check.
-- **Explain**: a search box: type a path and see every rule that matched, in
-  order, the final verdict and the routing.
+- **Explain**: a search box: type a path and see every rule that matched, by
+  priority, the final verdict and the routing.
 - **Plan view**: the same tree filtered to one plan, i.e. "what goes to B2?".
 - **Tests**: path → expected verdict/routing; shown green or red, and run on
   every save.
 - **Save = review a diff**: edits are staged; you see what changes (files
   added/removed per plan, size delta) and the config diff before saving.
 
-CLI equivalents: `sietch rules ls|add|edit|mv|rm`, `sietch explain <path>`,
+CLI equivalents: `sietch rules ls|add|edit|priority|rm`, `sietch explain <path>`,
 `sietch preview [--plan p] [path]`, `sietch rules test`.
 
 ### Compiling rules to restic
@@ -520,11 +544,16 @@ A hook can also be a plugin, instead of a shell command.
 - Ordering: by **priority** (urgent: pushes, restores; normal: plan runs and
   their cleanups; background: checks), then by **position** within a
   priority.
+- **Where a job's priority comes from**: its plan (`priority = "normal"` by
+  default), its item or namespace for pushes (`urgent` by default), restores
+  are `urgent`, checks `background`. A cleanup gets its plan's priority.
+- **Changing it for one job**: the position menu has "Priority for this job",
+  which moves the job into that priority without changing its plan. The job
+  shows "raised from normal" (or "lowered") until it has run.
 - **Positions are shown and changed, not dragged.** Every waiting job shows
   its queue position (the order jobs will run in). It changes with move
   up/down, or from the position's menu: run next in its priority, move to
-  the end. Positions move within a priority.
-  (*Open: can a job's priority be changed, or is it fixed by its kind?*)
+  the end, priority for this job. Positions move within a priority.
 - Concurrency: by default one restic job per repository at a time, with a
   configurable global limit.
 - Operations: move up/down, run next in its priority, move to the end, cancel (SIGINT so
@@ -761,7 +790,6 @@ See [ROADMAP.md](ROADMAP.md).
 
 ## Open questions
 
-- In the queue, can a job's priority be changed, or is it fixed by its kind?
 - Overview with many plans: is a three-column grid of cards enough, or a table
   past some number?
 - Other providers beyond Drive and B2?
@@ -775,7 +803,7 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | restic + rclone as the engine; Rust; one binary. |
 | 2026-12-04 | No central server: every machine serves the UI and finds peers over Tailscale. Auth = Tailscale identity. |
 | 2026-12-04 | Start laptop-only in direct mode (home lab is being migrated to NixOS). Gateway later. |
-| 2026-12-04 | A rule engine drives selection *and* routing to plans; last match wins; excluded directories prune their subtree. |
+| 2026-12-04 | A rule engine drives selection *and* routing to plans. (Ordering superseded below.) |
 | 2026-12-04 | Secrets: 1Password service account first; the bootstrap token in systemd-creds. |
 | 2026-12-04 | Plugins: WASM components (wasmtime, WIT); built-ins are native and implement the same traits. |
 | 2026-12-04 | Destinations: Google Drive + B2. |
@@ -795,5 +823,8 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | Overview shows plans as cards, in a grid sorted by needs attention, then running, then next run. |
 | 2026-12-04 | Queue: no dragging. Each waiting job shows its position, changed with move up/down and a position menu. |
 | 2026-12-04 | Roadmap in `ROADMAP.md`: small milestones, each ending with something usable on the laptop; CLI before UI. |
+| 2026-12-04 | No dragging anywhere in the UI. |
+| 2026-12-04 | Rules have a name and a priority number; the highest matching priority wins, ties go to exclude. Replaces "last match wins" and list order. |
+| 2026-12-04 | A job's priority comes from its plan (or item); it can be changed for one job without changing the plan. |
 | 2026-12-04 | Several machines deferred until it has had more thought; build for one machine, keep `HostId` in the protocol. |
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
