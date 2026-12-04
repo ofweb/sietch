@@ -74,7 +74,6 @@ action = "include"
 name = "not to drive"
 match = "glob:~/Documents/big/**"
 to_remove = ["drive"]
-set = { hooks = "flush" }
 "#;
 
 #[test]
@@ -144,9 +143,6 @@ fn explain_lists_matches_in_order_with_ancestors() {
         .map(|r| (r.plan.as_str(), r.by.position))
         .collect();
     assert_eq!(routes, [("b2", 1)]);
-    let hooks = x.hooks.unwrap();
-    assert_eq!(hooks.value.0, ["flush"]);
-    assert_eq!(hooks.by.position, 5);
 }
 
 #[test]
@@ -158,7 +154,6 @@ fn explain_drops_routing_when_not_included() {
     );
     assert_eq!(x.verdict, Verdict::Excluded);
     assert!(x.plans.is_empty());
-    assert!(x.hooks.is_none());
 }
 
 #[test]

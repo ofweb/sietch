@@ -130,16 +130,6 @@ pub fn render(x: &Explanation, exists: bool, home: &str) -> String {
                 .collect();
             out.push_str(&format!("Plans:   {}\n", plans.join(", ")));
         }
-        if let Some(hooks) = &x.hooks {
-            out.push_str(&format!("Hooks:   {} ({})\n", hooks.value, rule(&hooks.by)));
-        }
-        if let Some(retention) = &x.retention {
-            out.push_str(&format!(
-                "Keeps:   {} ({})\n",
-                retention.value,
-                rule(&retention.by)
-            ));
-        }
     }
     out
 }

@@ -14,8 +14,8 @@ mod rule;
 mod testing;
 
 pub use engine::{
-    Coverage, Decided, Engine, Explanation, MAX_PLANS, Outcome, PlanMask, PlanRoute, Roots,
-    RuleDiagnostic, RuleIdx, RuleMatch, RuleRef, Verdict,
+    Coverage, Engine, Explanation, MAX_PLANS, Outcome, PlanMask, PlanRoute, Roots, RuleDiagnostic,
+    RuleIdx, RuleMatch, RuleRef, Verdict,
 };
 pub use matcher::{MAX_MARKERS, Matcher, MatcherError, MatcherSpec};
 pub use meta::{
@@ -25,5 +25,5 @@ pub use meta::{
 pub use preview::{
     NodeView, PlanTotals, Preview, PreviewBuilder, PreviewNode, PreviewView, State, Totals,
 };
-pub use rule::{Action, Attributes, Hooks, RuleSpec};
+pub use rule::{Action, RuleSpec};
 pub use testing::{Expect, RuleTest, TestOutcome, TestSpec};

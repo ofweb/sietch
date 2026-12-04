@@ -371,8 +371,7 @@ to     = ["b2-nightly"]                    # big stuff only to B2
 name   = "minecraft worlds"
 match  = "glob:~/mc-server/instances/*/**"
 action = "include"
-to     = ["drive-hourly", "b2-nightly"]
-set    = { hooks = "minecraft-rcon" }
+to     = ["drive-hourly", "b2-nightly"]     # the save-and-pause hook is on the item
 
 # 2. then deselect
 [[rule]]
@@ -396,16 +395,17 @@ action = "exclude"
 - **Default exclude**: nothing is backed up unless a rule includes it.
 - **The last matching rule wins** for include/exclude (like `.gitignore`).
   Every rule has a distinct position in the list, so there are no ties.
-- **Attributes** (`to`, `hooks`, `retention` override, ...) also use
-  last-match-wins, per attribute. `to_add` / `to_remove` adjust the list
-  instead of replacing it.
+- **Plans** also use last-match-wins: the last matching rule with `to` sets
+  the list, and `to_add` / `to_remove` adjust it instead of replacing it.
+- **Rules only select and route.** Hooks belong to plans and items, and
+  retention to plans: restic keeps or removes whole snapshots, so a rule
+  can't give part of a plan its own retention.
 - **A rule that matches a folder covers everything inside it.** A path's
   rules are those matching it or any folder above it, and the last of them
   wins. So `name:target` excludes everything in `target/`, and a later rule
   can still re-include one file in there.
 - **Rules without an `action`** only change routing (`to`, `to_add`,
-  `to_remove`) or attributes (`set`). Exclude rules can't route or set
-  attributes. An included path whose rules name no plan goes nowhere, and
+  `to_remove`). Exclude rules can't route. An included path whose rules name no plan goes nowhere, and
   preview and explain say so.
 - **Excluded folders aren't looked into**, unless a *later* include rule
   could match something inside. The walk checks that from each rule's glob
@@ -459,7 +459,7 @@ them.
 - **Rule list**: an ordered list in evaluation order (1, 2, 3, ...), so rules
   lower down win over earlier ones. Each row shows its **position** (a button
   opening the position menu: move to top, move up/down, move to bottom),
-  up/down arrows, the name, the matcher, the action, routing and attributes,
+  up/down arrows, the name, the matcher, the action, routing,
   plus live stats ("matches 12,345 files / 8.2 GB"). Reordering works the same
   way as the queue; no dragging anywhere in the UI. Enable/disable,
   duplicate, delete.
@@ -845,10 +845,6 @@ See [ROADMAP.md](ROADMAP.md).
 - Drive sign-in from the Destinations page: rclone's OAuth flow redirects to
   `localhost`, which works on the laptop but not from the phone over
   Tailscale. Laptop-only, or our own redirect?
-- `set = { retention }` on a rule can't work as written: restic applies
-  retention to whole snapshots, and one plan run makes one snapshot. Split a
-  plan's run into one snapshot per retention group, or drop the attribute?
-  Settle before M2 compiles rules to restic.
 - Photo ingest: should the phone-app photo buckets in B2 be an ingest
   source (read-only), and which apps write them?
 
@@ -886,5 +882,6 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
 | 2026-12-04 | Rules use list order (last match wins, no priority numbers, no ties), reordered with up/down arrows and a position menu like the queue. No dragging. |
 | 2026-12-04 | A rule that matches a folder covers everything inside it. Size and age only match files and symlinks, and `not` never matches a folder. See [ADR 0004](docs/adr/0004-folders-cover-their-contents.md). |
-| 2026-12-04 | Rules without an `action` only route or set attributes; exclude rules can't. Rule tests describe their path rather than reading the disk, and edits that break a passing test aren't saved. |
+| 2026-12-04 | Rules without an `action` only route; exclude rules can't. Rule tests describe their path rather than reading the disk, and edits that break a passing test aren't saved. |
 | 2026-12-04 | A Destinations page lists and configures destinations, in M7; first-run setup reuses its "add a destination" flow. |
+| 2026-12-04 | Rules have no `set`: hooks belong to plans and items, retention to plans. restic applies retention to whole snapshots, so per-rule retention couldn't work. See [ADR 0002](docs/adr/0002-rule-engine-semantics.md). |

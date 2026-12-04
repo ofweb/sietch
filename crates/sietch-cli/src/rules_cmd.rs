@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::process::ExitCode;
 
 use sietch_config::{Loaded, Origin, RuleOrigin};
-use sietch_rules::{Action, Attributes, RuleSpec, TestOutcome};
+use sietch_rules::{Action, RuleSpec, TestOutcome};
 use sietch_types::{PlanId, RuleName};
 
 use crate::files::{self, ConfigFiles};
@@ -208,8 +208,6 @@ struct RuleRow<'a> {
     to_add: &'a [PlanId],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     to_remove: &'a [PlanId],
-    #[serde(skip_serializing_if = "Attributes::is_empty")]
-    set: &'a Attributes,
     origin: &'a RuleOrigin,
 }
 
@@ -229,7 +227,6 @@ fn list(loaded: &Loaded, json: bool) -> Result<(), Exn<CliError>> {
                 to: rule.to.as_ref(),
                 to_add: &rule.to_add,
                 to_remove: &rule.to_remove,
-                set: &rule.set,
                 origin,
             })
             .collect();
@@ -239,7 +236,7 @@ fn list(loaded: &Loaded, json: bool) -> Result<(), Exn<CliError>> {
         println!("No rules yet, so nothing is selected. Add `[[rule]]` entries to sietch.toml.");
         return Ok(());
     }
-    let mut table = Table::new(["#", "NAME", "ACTION", "MATCH", "PLANS", "SETS", "WHERE"]);
+    let mut table = Table::new(["#", "NAME", "ACTION", "MATCH", "PLANS", "WHERE"]);
     for (idx, (rule, origin)) in rules.iter().zip(&loaded.rule_origins).enumerate() {
         let action = rule.action.map_or("-", Action::as_str);
         let action = if rule.enabled {
@@ -247,13 +244,6 @@ fn list(loaded: &Loaded, json: bool) -> Result<(), Exn<CliError>> {
         } else {
             format!("{action} (off)")
         };
-        let mut sets = Vec::new();
-        if let Some(hooks) = &rule.set.hooks {
-            sets.push(format!("hooks={hooks}"));
-        }
-        if let Some(retention) = &rule.set.retention {
-            sets.push(format!("retention={retention}"));
-        }
         table.row([
             (idx + 1).to_string(),
             rule.name
@@ -263,7 +253,6 @@ fn list(loaded: &Loaded, json: bool) -> Result<(), Exn<CliError>> {
             action,
             rule.matcher.to_string(),
             routing(rule),
-            sets.join(" "),
             origin.at.to_string(),
         ]);
     }

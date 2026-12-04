@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use sietch_types::{PlanId, Retention, RuleName};
+use sietch_types::{PlanId, RuleName};
 
 use crate::matcher::{CompileCtx, Matcher};
 use crate::meta::{EvalContext, FileKind, FileMeta, is_within};
-use crate::rule::{Action, Hooks, RuleSpec};
+use crate::rule::{Action, RuleSpec};
 
 /// At most this many plans, so a path's plans fit a [`PlanMask`].
 pub const MAX_PLANS: usize = 64;
@@ -220,11 +220,8 @@ impl Engine {
             if spec.action == Some(Action::Exclude) && spec.routes() {
                 fail("an exclude rule can't route to plans (`to`, `to_add`, `to_remove`)".into());
             }
-            if spec.action == Some(Action::Exclude) && !spec.set.is_empty() {
-                fail("an exclude rule can't set attributes".into());
-            }
-            if spec.action.is_none() && !spec.routes() && spec.set.is_empty() {
-                fail("the rule does nothing: give it an `action`, plans or attributes".into());
+            if spec.action.is_none() && !spec.routes() {
+                fail("the rule does nothing: give it an `action` or plans".into());
             }
 
             let mut mask = |list: &[PlanId]| {
@@ -411,13 +408,6 @@ impl Engine {
         }
     }
 
-    fn decided<T>(&self, value: Option<(T, RuleIdx)>) -> Option<Decided<T>> {
-        value.map(|(value, by)| Decided {
-            value,
-            by: self.rule_ref(by),
-        })
-    }
-
     /// The full story for the last path of `chain`. `chain` holds the path's
     /// ancestors, root first, then the path itself.
     pub fn explain(&self, chain: &[FileMeta<'_>], ctx: &EvalContext) -> Explanation {
@@ -449,8 +439,6 @@ impl Engine {
 
         let outcome = self.fold(|idx| covered[idx]);
         let mut plans: Vec<(usize, RuleIdx)> = Vec::new();
-        let mut hooks = None;
-        let mut retention = None;
         for (idx, rule) in self.rules.iter().enumerate().filter(|(i, _)| covered[*i]) {
             let by = RuleIdx(idx as u32);
             if let Some(to) = rule.to {
@@ -461,12 +449,6 @@ impl Engine {
                 plans.push((p, by));
             }
             plans.retain(|(p, _)| !rule.to_remove.contains(*p));
-            if let Some(value) = &rule.spec.set.hooks {
-                hooks = Some((value.clone(), by));
-            }
-            if let Some(value) = rule.spec.set.retention {
-                retention = Some((value, by));
-            }
         }
 
         let included = outcome.verdict == Verdict::Included;
@@ -488,8 +470,6 @@ impl Engine {
             } else {
                 Vec::new()
             },
-            hooks: self.decided(hooks.filter(|_| included)),
-            retention: self.decided(retention.filter(|_| included)),
         }
     }
 }
@@ -513,13 +493,6 @@ pub struct PlanRoute {
     pub by: RuleRef,
 }
 
-/// An attribute value and the rule that set it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Decided<T> {
-    pub value: T,
-    pub by: RuleRef,
-}
-
 /// Every rule that matched a path, in order, and what they decided.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Explanation {
@@ -531,10 +504,6 @@ pub struct Explanation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decided_by: Option<RuleRef>,
     pub plans: Vec<PlanRoute>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hooks: Option<Decided<Hooks>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retention: Option<Decided<Retention>>,
 }
 
 impl Default for Explanation {
@@ -546,8 +515,6 @@ impl Default for Explanation {
             verdict: Verdict::NotSelected,
             decided_by: None,
             plans: Vec::new(),
-            hooks: None,
-            retention: None,
         }
     }
 }

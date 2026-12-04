@@ -24,8 +24,8 @@ true of almost every folder, so `{ all = ["glob:~/Downloads/**", { not =
 ## Decision
 
 1. **A path's rules are those that match it or any folder above it.** The
-   last of them with an action decides the verdict; routing and attributes
-   fold over them in order.
+   last of them with an action decides the verdict; the plan list is
+   folded over them in order.
 2. **Size and age matchers only match files and symlinks, and `not` never
    matches a folder.** A folder's contents are then judged one by one.
 3. **The walk evaluates each folder before reading it** and keeps the set of

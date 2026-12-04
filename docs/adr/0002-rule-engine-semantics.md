@@ -1,13 +1,12 @@
 # 0002: Rule engine semantics: list order and subtree pruning
 
-- Status: accepted
+- Status: accepted (amended 2026-12-04: rules no longer set hooks or retention)
 - Date: 2026-12-04
 
 ## Context
 
 sietch uses a single ordered rule system to decide both *which* files are backed
-up and *which plans* and attributes (`hooks`, `retention` overrides) apply to
-them. Two ordering models were considered: numeric priorities per rule vs.
+up and *which plans* they go to. Two ordering models were considered: numeric priorities per rule vs.
 explicit list order. Numeric priorities avoided moving other rules when adding
 one, but forced users to invent and manage numbers and introduced conflict ties
 when two rules shared a priority. Meanwhile, the UI forbids drag-and-drop
@@ -18,7 +17,7 @@ everywhere.
 1. **Default exclude:** nothing is backed up unless an enabled rule includes it.
 2. **List order, last match wins:** rules are stored in order in TOML
    (`[[rule]]`) and evaluated top to bottom. For include/exclude verdicts and
-   for each attribute (`to`, `hooks`, `retention`), the last matching rule wins.
+   for the plan list (`to`), the last matching rule wins.
    `to_add` and `to_remove` adjust the plan list rather than replacing it.
    Because every rule occupies a distinct position, there are no ties.
 3. **Rule names:** each rule has an optional unique `name` used in the UI,
@@ -30,8 +29,16 @@ everywhere.
    walker skips descending into it *unless* a later include rule could match a
    path inside it. Glob prefixes determine reachability statically; regex and
    plugin matchers conservatively keep the walk going.
-6. **Job priority is not a rule attribute:** job priority belongs to plans and
-   items, not file-selection rules.
+6. **Rules only select and route:** job priority, hooks and retention belong
+   to plans and items, not to rules.
+
+## Amendment: no hooks or retention on rules
+
+Rules first also set hooks and a retention override per path (`set = { ...
+}`). Retention can't work that way: restic keeps or removes whole snapshots,
+and one plan run makes one snapshot, so part of a plan can't have its own
+retention. Hooks per path duplicated items, which already carry hooks (the
+Minecraft world is an item). Both now live on plans and items only.
 
 ## Consequences
 
