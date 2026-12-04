@@ -10,6 +10,44 @@ and [rclone](https://rclone.org) to talk to storage providers. It runs as a
 systemd service on each machine, and every machine serves the same small web UI,
 reachable over Tailscale.
 
+## The words
+
+These are the terms the UI, the CLI, the docs and the code all use. When a
+term changes, it changes here first.
+
+Files reach a destination in two ways: **plans** back up whatever the
+**rules** pick, on a schedule; **items** are registered things you **push**
+new **versions** of, when you decide.
+
+| Term | Meaning | Example |
+|---|---|---|
+| **Machine** | A computer running sietch. One for now. | the laptop |
+| **Destination** | Where backups are stored. Holds one encrypted restic repository per machine. | Google Drive, Backblaze B2 |
+| **Snapshot** | One saved state of some files in a destination. Every restore and download comes from a snapshot. A plan run makes one; a push makes one, and that snapshot *is* the version. | `3e7a55d0` |
+| **Rule** | Matches files (glob, regex, size, age, marker file, ...) and includes or excludes them. For included files it says which plans they go to. Rules are in order; the last match wins. | rule 6: exclude `re:/(node_modules\|target)/` |
+| **Plan** | A recurring backup to one destination: how often (schedule), how long snapshots are kept (retention), and when to wait (conditions). Each run of a plan makes a snapshot. | `drive-hourly`, `b2-nightly` |
+| **Namespace** | A group of items, with defaults for them: hooks, destinations, how many versions to keep. | `minecraft` |
+| **Item** | A thing you registered and push versions of: one or more paths, optionally with globs to leave out. Belongs to a namespace. | `minecraft/adventure` |
+| **Version** | One push of an item. Numbered (v1, v2, ...) by sietch, with an optional label and note. | `minecraft/adventure` v4 "pre-update" |
+| **Push** | Saving a new version of an item now, from the UI, the CLI or a script. | `sietch push minecraft/adventure` |
+| **Job** | One piece of work: a plan run, a push, a restore, a cleanup or a check. | |
+| **Queue** | The jobs running and waiting, in order. | |
+| **Priority** | Decides the order of jobs: **urgent** (pushes, restores), then **normal** (plan runs and their cleanups), then **background** (checks). Within a priority, jobs run in the order you set. | |
+| **Retention** | Which snapshots a plan keeps. A **cleanup** job removes the rest. | 24 hourly, 7 daily, 4 weekly, 12 monthly |
+| **Pin** | Marks a snapshot that retention never removes. | |
+| **Hook** | A command run before and after a backup or push. | tell Minecraft to save and pause (RCON) |
+| **Condition** | When a plan waits instead of running. | on battery, metered network |
+| **Stale** | A plan with no successful run for longer than it should have. | |
+| **Inbox** | Where sietch tells you what happened, with buttons to act on it. | "b2-nightly failed" |
+| **Secret reference** | Where a password lives. sietch never stores the password itself. | `op://sietch/restic-laptop-b2/password` |
+| **Restore** | Putting files from a snapshot back on disk: to a new folder, or where they came from. | |
+| **Download** | Getting files from a snapshot in the browser: one file, or a folder as a zip. | |
+| **Preview** | The rules applied to your files, shown as a tree: each path is *in*, *out*, *partly* in, or *not selected*, with the rule that decided it. | |
+
+restic's own words (`forget`, `prune`, `check`, `tag`, repository) stay
+inside sietch's code and logs; the UI says cleanup, check, label and
+destination.
+
 ## Goals
 
 1. **Status at a glance**: per machine and per plan: last good backup, failures,
@@ -258,10 +296,13 @@ there is one. This avoids two machines pruning at once.
 ## Domain model
 
 ```
-Rule* ──evaluates──> FileSet ──routed to──> Plan ──> Destination
-                                              │
-                                              └──< Job ──> Snapshot ──< FileVersion
+Rule* ──picks──> files ──routed to──> Plan ──runs──> Job ──> Snapshot ──in──> Destination
+Namespace ──< Item ──push──> Job ──> Version (= Snapshot) ──in──> Destination(s)
+Snapshot ──< FileVersion (index)
 ```
+
+See [The words](#the-words) for what each term means to a user; this section
+is how they're modelled.
 
 - **Destination**: *where*. A restic repository (`rclone:drive:sietch/laptop`,
   `rclone:b2:bucket/laptop`, later `rest:gateway/...`) or a plain rclone mirror
@@ -269,8 +310,10 @@ Rule* ──evaluates──> FileSet ──routed to──> Plan ──> Destina
 - **Plan**: *how*. Destination + schedule + retention + conditions + priority
   + hooks + bandwidth.
 - **Rule**: matches files; includes/excludes them and routes them to plans.
-- **Job**: a unit of work in the queue: `backup`, `forget`, `prune`, `check`,
-  `restore`, `dump`, `mirror`, `ingest`.
+- **Namespace / Item / Version**: see [Items](#items-namespaces-and-versions-i-just-made-a-new-version-of-a-thing).
+- **Job**: a unit of work in the queue. Kinds in the UI: plan run, push,
+  restore, download, cleanup (restic `forget` + `prune`), check; later mirror
+  and ingest.
 - **Snapshot**: a restic snapshot plus sietch metadata: plan, optional
   **label** and **note**, **pinned** flag, trigger (`schedule` / `manual` /
   `api`).
@@ -406,27 +449,51 @@ regex/age rule would exclude can slip in. That's acceptable; the next run's
 
 ---
 
-## Named versions ("I just made a new version of a thing")
+## Items, namespaces and versions ("I just made a new version of a thing")
 
-```sh
-# snapshot paths now, labelled, pinned; block until uploaded
-sietch push ~/mc/worlds/modded2 --name minecraft/modded2 --label v3 \
-    --note "before 1.21 upgrade" --pin --wait
+Things you want explicit versions of (a Minecraft world, a board's production
+files) are **registered first** as an **item** in a **namespace**. After that,
+each **push** of the item makes a new **version**.
 
-# route explicitly instead of by rules
-sietch push ./thing --to b2-nightly --wait
+```toml
+[namespace.minecraft]
+hooks       = ["minecraft-rcon"]
+to          = ["drive", "b2"]          # destinations
+keep        = "all"                    # or { last = 10 }
+
+[item."minecraft/adventure"]
+paths      = ["~/mc-server/instances/adventure"]
+leave_out  = ["logs/**"]
+# hooks, to and keep come from the namespace unless set here
 ```
 
-- Rules still apply to `push`: they decide what's excluded and where it goes,
-  unless `--to` is given. Hooks from the matching rules run.
-- The job is `urgent` and goes to the front of the queue. `--wait` exits
-  non-zero on failure, so `mc-up` can do `sietch push ... --wait && next-step`.
-- The label goes into restic tags as `sietch:name=minecraft/modded2` and
-  `sietch:label=v3`. Notes and rich metadata are stored in sietch's DB.
-- Pinned snapshots carry `sietch:pinned`, and `forget` always runs with
-  `--keep-tag sietch:pinned`.
-- The same thing is available over the HTTP API, for scripts on other
-  machines.
+```sh
+sietch item add minecraft/adventure ~/mc-server/instances/adventure --leave-out 'logs/**'
+sietch push minecraft/adventure --label pre-update --note "before adventure-26.2" --wait
+sietch item versions minecraft/adventure
+```
+
+- **Registration is required.** `sietch push minecraft/advneture` (typo) fails
+  with "not a registered item", so a script can't create stray items.
+- **Versions number themselves** per item (v1, v2, ...). The label and note
+  are optional and can be edited afterwards.
+- **Items are separate from rules.** An item's paths, leave-out globs, hooks
+  and destinations are its own. Plans may also back up the same files
+  through rules; restic deduplicates, so that costs no extra space.
+- **Retention**: an item keeps every version by default (`keep = "all"`), or
+  the last N. Plan retention never removes item versions.
+- **Storage**: a version is a restic snapshot in each of the item's
+  destinations, tagged `sietch:item=minecraft/adventure` and
+  `sietch:version=4`. Labels, notes and the version counter are in sietch's
+  store, and are also written as tags so a destination alone can be restored
+  from.
+- A push is an **urgent** job. `--wait` returns once the version is uploaded
+  everywhere and exits non-zero on failure, so `mc-up` can do
+  `sietch push ... --wait && next-step`.
+- Namespaces are one level deep (`namespace/item`). Nested namespaces can be
+  added later if needed.
+- UI: an **Items** page lists namespaces and their items; an item's page lists
+  its versions with download and restore.
 
 ### Hooks
 
@@ -450,9 +517,10 @@ A hook can also be a plugin, instead of a shell command.
 
 - One queue per machine (jobs run where the data is). The UI shows them all
   together.
-- Ordering: **priority class** (`urgent` push/restore > `high` > `normal`
-  scheduled > `background` check/mirror), then **manual position** inside a
-  class. Dragging in the UI changes the position.
+- Ordering: by **priority** (urgent: pushes, restores; normal: plan runs and
+  their cleanups; background: checks), then by **position** within a
+  priority. Dragging in the UI changes the position. (*Open: may a job be
+  dragged into another priority?*)
 - Concurrency: by default one restic job per repository at a time, with a
   configurable global limit.
 - Operations: run now, move up/down/top, change priority, cancel (SIGINT so
@@ -460,8 +528,8 @@ A hook can also be a plugin, instead of a shell command.
   or resume the queue.
 - Coalescing: a new trigger for a plan that is already queued doesn't add a
   duplicate.
-- Pipelines: jobs can have follow-ups (backup → forget, ingest → backup →
-  mirror).
+- Pipelines: jobs can have follow-ups (plan run → cleanup; later ingest →
+  plan run → mirror).
 
 ---
 
@@ -696,9 +764,13 @@ to a **person** (me, my wife). Only I use the UI.
 
 ## Open questions
 
-1. Other providers beyond Drive and B2?
-2. Photo ingest: should the phone-app photo buckets in B2 be an ingest
-   source (read-only), and which apps write them?
+- Is "plan" the right word, or would "schedule" or "routine" read better?
+- In the queue, can a job be dragged into another priority?
+- Rules page: list and preview side by side (A) or as tabs (B)?
+- Overview: plans as cards, or a table once there are many?
+- Other providers beyond Drive and B2?
+- Photo ingest: should the phone-app photo buckets in B2 be an ingest
+  source (read-only), and which apps write them?
 
 ## Decision log
 
@@ -720,5 +792,7 @@ to a **person** (me, my wife). Only I use the UI.
 | 2026-12-04 | Architecture modelled on silt: pure/shell/wiring crates, a single-owner daemon core with off-core jobs, one event WebSocket, generated TS types, socket activation, ADRs once code exists. |
 | 2026-12-04 | UI is React + Vite + TS (not htmx), so the rule engine can run in the browser as WASM. |
 | 2026-12-04 | One plugin model: shipped plugins are WASM like everyone else's. A `command` capability exists for CLI-only tools. The plugin host comes in M2, before the fleet (M3). |
+| 2026-12-04 | A vocabulary ("The words") is the source for terms in the UI, CLI, docs and code. restic's terms stay internal. |
+| 2026-12-04 | Named versions become items: registered first in a namespace (`namespace/item`); each push makes a numbered version; pushing an unregistered item fails. |
 | 2026-12-04 | Several machines deferred until it has had more thought; build for one machine, keep `HostId` in the protocol. |
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
