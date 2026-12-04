@@ -764,6 +764,24 @@ Provider notes:
 - **B2**: a scoped application key per machine without `deleteFiles`, plus a
   lifecycle rule keeping hidden versions (see append-only above).
 
+### Destinations in the UI
+
+A Destinations page lists and configures destinations (M7). First-run setup
+uses the same "add a destination" flow.
+
+- **List**: a card per destination with the provider, where the repository
+  lives, whether it's reachable and its last check, space used, the plans and
+  namespaces that use it, and whether its password reference can be read.
+- **Add**: pick a provider (Drive, B2), set up the rclone remote (Drive with
+  our own OAuth client ID; B2 with a scoped key without `deleteFiles`), create
+  the repository, generate its password into 1Password, and show the recovery
+  kit.
+- **Edit**: name and bandwidth limits, written through `toml_edit` and config
+  history like rules.
+- **Actions**: check now, remove a stale lock, and remove the destination,
+  which is refused while a plan or namespace uses it.
+- CLI equivalents: `sietch dest ls|add|init|check|rm`.
+
 ---
 
 ## Photo ingest (later)
@@ -824,6 +842,13 @@ See [ROADMAP.md](ROADMAP.md).
 - Overview with many plans: is a three-column grid of cards enough, or a table
   past some number?
 - Other providers beyond Drive and B2?
+- Drive sign-in from the Destinations page: rclone's OAuth flow redirects to
+  `localhost`, which works on the laptop but not from the phone over
+  Tailscale. Laptop-only, or our own redirect?
+- `set = { retention }` on a rule can't work as written: restic applies
+  retention to whole snapshots, and one plan run makes one snapshot. Split a
+  plan's run into one snapshot per retention group, or drop the attribute?
+  Settle before M2 compiles rules to restic.
 - Photo ingest: should the phone-app photo buckets in B2 be an ingest
   source (read-only), and which apps write them?
 
@@ -862,3 +887,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | Rules use list order (last match wins, no priority numbers, no ties), reordered with up/down arrows and a position menu like the queue. No dragging. |
 | 2026-12-04 | A rule that matches a folder covers everything inside it. Size and age only match files and symlinks, and `not` never matches a folder. See [ADR 0004](docs/adr/0004-folders-cover-their-contents.md). |
 | 2026-12-04 | Rules without an `action` only route or set attributes; exclude rules can't. Rule tests describe their path rather than reading the disk, and edits that break a passing test aren't saved. |
+| 2026-12-04 | A Destinations page lists and configures destinations, in M7; first-run setup reuses its "add a destination" flow. |

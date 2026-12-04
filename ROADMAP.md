@@ -63,7 +63,8 @@ protocol.
   *Done when:* a failure on the laptop reaches me without opening anything.
 - **M7: The web UI: status.** The React app embedded in the binary, the
   event socket, generated API types, the Overview with plan cards, the Queue
-  with positions, the Inbox, and first-run setup. Mockups first.
+  with positions, the Inbox, the Destinations page, and first-run setup
+  (which reuses the page's "add a destination" flow). Mockups first.
   *Done when:* I'd rather look at the UI than run `sietch status`.
 - **M8: The web UI: rules, items and restore.** The Rules page (list and
   preview side by side, the editor with a WASM preview, explain, tests,
