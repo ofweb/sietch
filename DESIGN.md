@@ -519,11 +519,15 @@ A hook can also be a plugin, instead of a shell command.
   together.
 - Ordering: by **priority** (urgent: pushes, restores; normal: plan runs and
   their cleanups; background: checks), then by **position** within a
-  priority. Dragging in the UI changes the position. (*Open: may a job be
-  dragged into another priority?*)
+  priority.
+- **Positions are shown and changed, not dragged.** Every waiting job shows
+  its queue position (the order jobs will run in). It changes with move
+  up/down, or from the position's menu: run next in its priority, move to
+  the end. Positions move within a priority.
+  (*Open: can a job's priority be changed, or is it fixed by its kind?*)
 - Concurrency: by default one restic job per repository at a time, with a
   configurable global limit.
-- Operations: run now, move up/down/top, change priority, cancel (SIGINT so
+- Operations: move up/down, run next in its priority, move to the end, cancel (SIGINT so
   restic shuts down cleanly; uploaded data is reused next time), retry, pause
   or resume the queue.
 - Coalescing: a new trigger for a plan that is already queued doesn't add a
@@ -753,18 +757,11 @@ to a **person** (me, my wife). Only I use the UI.
 
 ## Milestones
 
-| | Scope |
-|---|---|
-| **M0** | Workspace skeleton, gate and CI. Laptop, direct mode. Daemon core (socket activation, user unit), `sietch-proto` + **CLI** covering all of it, config editing with history, **rule engine** (selection + routing, `explain`, `preview`, rule tests), plans to **Drive + B2**, 1Password secrets (compiled in), queue, store, inbox, desktop notifications, healthchecks pings. |
-| **M1** | Web UI on localhost + `tailscale serve`: status, inbox, queue (reorder/cancel), **rules page** (list, editor with WASM preview, preview tree, explain, tests, diff-before-save), plan/destination editors, snapshot browser, file history, download, restore. PWA + Web Push. |
-| **M2** | WASM plugin host, SDK, template, `sietch-plugin-test`. 1Password and ntfy move to shipped plugins. |
-| **M3** | Tailscale access to the UI (`tailscale serve` + identity check), NixOS module. *Several machines: deferred, design first.* |
-| **M4** | Mirror destinations, `restic copy`. Gateway (append-only REST over the tailnet, fallback policy). |
-| **M5** | Photo ingest (iCloud, Google Takeout) as plugins, people. |
+See [ROADMAP.md](ROADMAP.md).
 
 ## Open questions
 
-- In the queue, can a job be dragged into another priority?
+- In the queue, can a job's priority be changed, or is it fixed by its kind?
 - Overview with many plans: is a three-column grid of cards enough, or a table
   past some number?
 - Other providers beyond Drive and B2?
@@ -796,5 +793,7 @@ to a **person** (me, my wife). Only I use the UI.
 | 2026-12-04 | "Plan" stays as the word for a recurring backup to one destination. |
 | 2026-12-04 | Rules page: the list and the preview tree side by side; selecting a rule highlights the paths it decides. |
 | 2026-12-04 | Overview shows plans as cards, in a grid sorted by needs attention, then running, then next run. |
+| 2026-12-04 | Queue: no dragging. Each waiting job shows its position, changed with move up/down and a position menu. |
+| 2026-12-04 | Roadmap in `ROADMAP.md`: small milestones, each ending with something usable on the laptop; CLI before UI. |
 | 2026-12-04 | Several machines deferred until it has had more thought; build for one machine, keep `HostId` in the protocol. |
 | 2026-12-04 | Notifications go to an inbox first (deduplicated, with inline actions); the phone gets Web Push via the PWA over the tailnet. |
