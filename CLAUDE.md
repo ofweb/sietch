@@ -38,6 +38,10 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 - **Keep pure crates pure.** Never pull `tokio`, `std::fs`, `std::process`, or
   OS-specific crates into pure crates; they compile to `wasm32-unknown-unknown`
   so `sietch-rules` can run directly in the browser.
+- **Linux first, not Linux only.** macOS and Windows follow
+  ([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)): paths
+  above the OS are portable (`/`-separated, `/C/...` for Windows drives),
+  and anything platform-specific goes in `sietch-os`.
 - **Keep restic's vocabulary internal.** User-facing UI, CLI, and docs use
   [The words](DESIGN.md#the-words): *cleanup*, *check*, *label*, *destination*
   (not `forget`, `prune`, `tag`, `repository`).

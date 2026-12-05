@@ -14,5 +14,7 @@ four-digit number and add a row to the index below.
 | [0002](0002-rule-engine-semantics.md) | Rule engine semantics: list order and subtree pruning | accepted | 2026-12-04 |
 | [0003](0003-restic-and-rclone-engine.md) | Use restic and rclone as the backup and storage engine | partly superseded by 0005 | 2026-12-04 |
 | [0004](0004-folders-cover-their-contents.md) | Folders cover their contents | accepted | 2026-12-04 |
-| [0005](0005-storage-through-rustic.md) | Storage through rustic_core | accepted | 2026-12-05 |
+| [0005](0005-storage-through-rustic.md) | Storage through rustic_core | accepted; decision 4 superseded by 0008 | 2026-12-05 |
 | [0006](0006-shared-state-as-sqlite-records.md) | Shared state as SQLite session records | accepted | 2026-12-05 |
+| [0007](0007-linux-first-then-macos-and-windows.md) | Linux first, then macOS and Windows | accepted | 2026-12-05 |
+| [0008](0008-storage-providers-as-plugins.md) | Storage providers as plugins | accepted | 2026-12-05 |

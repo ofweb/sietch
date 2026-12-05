@@ -37,10 +37,11 @@ accounts that can lock them out. What they want:
 5. **Safe from ransomware and mistakes.** A device can add to the backups but
    can't destroy them. Mass changes are noticed before they become the only
    copy.
-6. **No lock-in.** Storage is ordinary providers (B2, a disk at home, later
-   Google Drive and others) in an open format (restic's). Several destinations
-   at once, so losing one account loses nothing.
-7. **Works from any single computer.** No server has to be up. The home lab
+6. **No lock-in.** Storage is ordinary disks and providers (a USB disk, a NAS
+   share, and through plugins B2, Google Drive and others) in an open format
+   (restic's). Several destinations at once, so losing one loses nothing.
+7. **Every family computer.** Linux, macOS and Windows, Linux first.
+8. **Works from any single computer.** No server has to be up. The home lab
    helps when it is on but is never required.
 
 ## Non-goals
@@ -108,9 +109,10 @@ weekly, monthly and yearly versions per plan.
 
 ### Ransomware and mistakes
 
-- **Devices only add.** Each device's storage keys can write new data but
-  can't delete or overwrite (B2 keys without `deleteFiles` plus a lifecycle
-  rule; later an append-only gateway on the home lab).
+- **Devices only add**, where the storage can enforce it: each device's keys
+  can write new data but can't delete or overwrite (B2 keys without
+  `deleteFiles` plus a lifecycle rule; later an append-only gateway on the
+  home lab). A local disk can't enforce it, so it is safest detached.
 - **Cleanup is the administrator's.** Removing old versions needs keys only
   the administrator's device holds.
 - **Mass changes are held.** A backup where a large share of files changed or
@@ -144,4 +146,3 @@ settings too; if two edits meet, the newer one wins.
   contents, renamed extensions) and how a held backup is released.
 - **Receive conflicts**: what a receive does when its target folder already
   holds a local file.
-- **Other operating systems**: the family's computers may not all run Linux.

@@ -6,10 +6,11 @@
 sietch keeps a family's computers backed up off-site and lets any of them see,
 and get back, every device's files and versions. Each computer runs sietch: it
 backs up what its rules select, in restic's format through
-[rustic](https://github.com/rustic-rs/rustic), to providers such as Backblaze
-B2 and a local disk, and publishes what it backed up as encrypted records next
-to the backups. Every computer reads every other computer's records, so any one
-of them shows the whole family without a server.
+[rustic](https://github.com/rustic-rs/rustic), to local disks and network
+shares (and, through storage plugins, to providers such as Backblaze B2), and
+publishes what it backed up as encrypted records next to the backups. Every computer reads every other computer's records, so any one
+of them shows the whole family without a server. Linux first, then macOS and
+Windows.
 
 Why, and what's in and out of scope: [docs/vision.md](docs/vision.md). The
 order things get built in: [ROADMAP.md](ROADMAP.md).
@@ -30,7 +31,7 @@ new **versions** of, when you decide. Other computers get copies through
 | **Person** | Someone in the family whose devices sietch looks after. | Anna |
 | **Administrator** | The person who sets sietch up, and whose device alone may clean up. | |
 | **Setup** | The devices, people and destinations that share one sietch: everyone in it can see all of its files. | the family |
-| **Destination** | Where backups are stored. Holds one encrypted restic repository shared by all devices of the setup. | Backblaze B2, a USB disk |
+| **Destination** | Where backups are stored. Holds one encrypted restic repository shared by all devices of the setup. | a USB disk, a NAS share, Backblaze B2 (plugin) |
 | **Snapshot** | One saved state of some files in a destination. Every restore and download comes from a snapshot. A plan run makes one; a push makes one, and that snapshot *is* the version. | `3e7a55d0` |
 | **Rule** | Matches files (glob, regex, size, age, marker file, ...) and includes or excludes them. For included files it says which plans they go to. Rules are in order; the last match wins. | `#6` (`build output`): exclude `re:/(node_modules\|target)/` |
 | **Plan** | A recurring backup of one device to one destination: how often (schedule), how long snapshots are kept (retention), and when to wait (conditions). Each run of a plan makes a snapshot. | `b2-hourly`, `usb-daily` |
@@ -53,6 +54,7 @@ new **versions** of, when you decide. Other computers get copies through
 | **Condition** | When a plan waits instead of running. | on battery, metered network |
 | **Stale** | A plan or device with no successful run for longer than it should have. | |
 | **Inbox** | Where sietch tells you what happened, with buttons to act on it. | "b2-hourly failed on the laptop" |
+| **Plugin** | A WASM add-on that adds a storage provider, a password manager, a notification channel, ... Shipped plugins are built the same way as anyone else's. | `b2`, `1password` |
 | **Secret reference** | Where a password lives. sietch never stores the password itself. | `op://sietch/b2/password` |
 | **Restore** | Putting files from a snapshot on disk, on any computer: to a new folder, or where they came from. | |
 | **Download** | Getting files from a snapshot in the browser: one file, or a folder as a zip. | |
@@ -66,6 +68,10 @@ destination.
 
 - **Laptop** (CachyOS/Arch): the first device, and the administrator's.
 - **The family's other computers**: next, once one computer works end to end.
+  They run Linux, macOS and Windows; Linux comes first
+  ([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)).
+- **Storage**: local disks and network shares first; B2 and Google Drive later,
+  as storage plugins ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)).
 - **Home lab**: down for migration to NixOS. When it's back it gets a NixOS
   module and may run the administrator's cleanup and an append-only gateway.
 - **Existing backups**: the only thing in B2 today is phone apps backing up
@@ -87,7 +93,7 @@ destination.
  └───────┬─────────────────────▲─────────┘      └──────────▲────────────────┬───────────┘
          │ snapshots, records  │ records of every device   │                │
          ▼                     │                           │                ▼
- ┌─────────────────────── destinations (B2, USB disk, ...) ────────────────────────────┐
+ ┌──────────── destinations (USB disk, NAS share; B2 and more through plugins) ────────┐
  │ one restic repository each: snapshots of every device + sietch/<device>/*.rec       │
  └─────────────────────────────────────────────────────────────────────────────────────┘
        live link over Tailscale (later, optional): live progress, commands, copies at home
@@ -107,7 +113,7 @@ One binary, `sietch`:
 
 | Command | What it is |
 |---|---|
-| `sietch daemon` | Runs on every computer (systemd). Scheduler, queue, rule engine, backups, receives, record sync, notifications, API and **UI**. |
+| `sietch daemon` | Runs on every computer (a systemd user service on Linux; launchd and a Windows service later). Scheduler, queue, rule engine, backups, receives, record sync, notifications, API and **UI**. |
 | `sietch <cmd>` | CLI: `status`, `run`, `queue`, `explain`, `restore`, ... Talks to the local daemon over a unix socket. |
 
 ### Interfaces: UI first, CLI for everything
@@ -158,9 +164,9 @@ The code is structured the way [silt](https://github.com/Urcra/silt) is:
 | `sietch-plugin-api` | SDK | WIT world `sietch:plugin@1` and the Rust SDK for plugins (`wasm32-wasip2`) |
 | `sietch-store` | shell | SQLite: `shared.db` (records in and out, [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)) and `local.db` (jobs, queue, caches), and their migrations |
 | `sietch-walk` | shell | Parallel filesystem walk feeding `sietch-rules`, pruning subtrees as it goes |
-| `sietch-repo` | shell | Owns `rustic_core`: backup from the walk's list, list, read, restore, cleanup, check; progress and cancel ([ADR 0005](docs/adr/0005-storage-through-rustic.md)) |
+| `sietch-repo` | shell | Owns `rustic_core`: backup from the walk's list, list, read, restore, cleanup, check; progress and cancel; local folders built in, storage plugins adapted to rustic's backend ([ADR 0005](docs/adr/0005-storage-through-rustic.md), [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)) |
 | `sietch-secrets` | shell | Resolves secret refs (1Password first), in-memory TTL cache |
-| `sietch-os` | shell | D-Bus (power, metered, sleep inhibit, desktop notifications), systemd notify/credentials, Tailscale LocalAPI. The only crate where platform-specific code goes. |
+| `sietch-os` | shell | Everything that differs per platform: running as a service, power and metered state, sleep inhibition, desktop notifications, the OS keychain, native paths, the local socket or pipe, Tailscale LocalAPI. Linux first (D-Bus, systemd); macOS and Windows later. The only crate where platform-specific code goes. |
 | `sietch-plugin-host` | shell | wasmtime host, granting only what each plugin was given |
 | `sietch-web` | wiring | The embedded web UI (`web/dist`) |
 | `sietch-daemon` | wiring | Core, API, bus, record sync, notifications |
@@ -233,7 +239,8 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
 ### Joining and keys
 
 - The administrator creates an **invite** for a new computer (`sietch invite`),
-  carrying: the destinations, storage keys for that device (add-only), the
+  carrying: the destinations, storage keys for that device (add-only where
+  the provider supports it), the
   repository password references or values, and the administrator's public
   key. The new computer runs `sietch join` with it, makes its own signing key,
   and the administrator's device adds it to the member list.
@@ -261,10 +268,13 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   for the whole setup; every device's snapshots go into it, so identical files
   on two computers are stored once. rustic needs no locks, so devices back up
   at the same time.
-- **Devices only add.** On B2, each device gets an application key **without
-  the `deleteFiles` capability**, plus a bucket lifecycle rule that keeps
-  hidden versions for N days: deletes become "hide", which can be undone.
-  rustic backups write only new files, so they work with such keys.
+- **Devices only add**, where the provider can enforce it. With the B2
+  storage plugin, each device gets an application key **without the
+  `deleteFiles` capability**, plus a bucket lifecycle rule that keeps hidden
+  versions for N days: deletes become "hide", which can be undone. rustic
+  backups write only new files, so they work with such keys. Local folders
+  can't enforce it: a device that can write a disk can delete from it, so a
+  local destination is safest detached between backups.
 - **Cleanup and check are the administrator's.** Only the administrator's
   device (later also the home lab) holds keys that can delete. It runs
   cleanup (rustic's two-phase prune: mark, then delete on a later run, so
@@ -279,8 +289,10 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
 - **Gateway (later)**: the home lab runs an append-only REST server; devices
   back up through it over the tailnet, and only it holds provider keys. It
   points at the same repositories, so adding it needs no migration.
-- **Destinations without add-only keys** (Google Drive, later) are only as
-  safe as the least safe device; use them as an extra copy, not the only one.
+- **Destinations without add-only keys** (local folders, Google Drive) are
+  only as safe as the least safe device that writes them; held runs still
+  protect the versions before a mass change, but keep at least one add-only
+  destination once storage plugins exist.
 
 ### Being away from home
 
@@ -292,6 +304,29 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   as soon as conditions allow. Long gaps make the plan stale.
 - `systemd-inhibit` stops the computer sleeping while a backup runs (lid close
   is configurable).
+
+### Platforms
+
+Linux first, then macOS and Windows
+([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)). A platform
+is supported once it runs the whole product.
+
+- **Portable paths above the OS**: rules, the catalog, records, receives and
+  the protocol use `/`-separated absolute paths, with a Windows drive as the
+  first component (`/C/Users/anna/Documents`); `~` is the home folder
+  everywhere. Only shell crates convert to native paths.
+- **Case** is a property of the device: matching is case-insensitive on
+  Windows and (by default) macOS, and receiving onto such a device reports
+  paths that would collide.
+- **Names a platform can't hold** (`:` on Windows, `CON`, ...) are reported
+  when receiving or restoring, not renamed silently.
+- **Per-platform parts** live in `sietch-os`: the service (systemd, launchd, a
+  Windows service), power and network state, notifications, the keychain,
+  sleep inhibition, config and data folders, and the local API transport (a
+  unix socket; a named pipe on Windows).
+- **Hooks** have a form per platform (shell; PowerShell on Windows).
+- **CI** builds and tests the pure crates and the walk on all three from M2
+  on, so Linux-only assumptions are caught when they're written.
 
 ---
 
@@ -307,8 +342,9 @@ Device ──publishes──> Records ──applied into──> shared.db (catal
 See [The words](#the-words) for what each term means to a user; this section
 is how they're modelled.
 
-- **Destination**: *where*. A restic repository shared by the setup
-  (`b2:my-bucket/sietch`, `/run/media/me/usb/sietch`).
+- **Destination**: *where*. A restic repository shared by the setup: a local
+  folder (`/run/media/me/usb/sietch`, `/mnt/nas/sietch`) or a storage
+  plugin's location (`b2` plugin, bucket `my-bucket`, path `sietch`).
 - **Plan**: *how*. One device's backup to one destination: schedule,
   retention, conditions, job priority, hooks, bandwidth.
 - **Rule**: matches files; includes/excludes them and routes them to plans.
@@ -324,14 +360,16 @@ is how they're modelled.
 
 ```toml
 # shared: the same on every device
-[destination.b2]
-repo     = "b2:my-bucket/sietch"
-password = "op://sietch/b2/password"
-bwlimit  = { default = "0", metered = "500k" }
-
 [destination.usb]
-repo     = "/run/media/me/usb/sietch"
+repo     = "/run/media/me/usb/sietch"      # a local folder: built in
 password = "op://sietch/usb/password"
+
+[destination.b2]                         # later: through a storage plugin
+plugin   = "b2"
+repo     = "my-bucket/sietch"
+password = "op://sietch/b2/password"
+keys     = "op://sietch/b2-{device}/key" # each device's own add-only key
+bwlimit  = { default = "0", metered = "500k" }
 
 # this device's plans
 [plan.b2-hourly]
@@ -674,7 +712,8 @@ handed to rustic in memory. They are never written to disk.
 ```
 op://vault/item/field        1Password            (built in, first)
 env://VAR · file:///path     escape hatches       (built in)
-systemd-creds://name         systemd credential   (built in)
+systemd-creds://name         systemd credential   (built in, Linux)
+keychain://name              the OS keychain      (built in, with each platform)
 <scheme>://...               anything else        (plugin)
 ```
 
@@ -696,7 +735,7 @@ keys that can delete.
   (`op item create`). Then the recovery kit is simply "it's in 1Password,
   vault `sietch`" plus a printable copy of the destinations.
 - Family computers without 1Password get their secrets through the invite,
-  stored with `systemd-creds`.
+  stored in the OS keychain (`systemd-creds` on Linux servers).
 
 ---
 
@@ -731,6 +770,7 @@ Plugin kinds (WIT worlds):
 | `notifier` | `send(event) -> result` |
 | `matcher` | `matches(file-meta) -> bool` (rule engine) |
 | `hook` | `pre(ctx)`, `post(ctx, outcome)` |
+| `storage` | `list(prefix)`, `read(path, range?)`, `write(path, stream)`, `remove(path)` (may refuse: add-only), `create()`, `info()` ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)) |
 | `ingest` | `sync(account, dest-dir, progress)` (photos etc.) |
 
 **Capabilities are explicit.** A plugin's manifest declares what it needs, and
@@ -750,14 +790,17 @@ The host provides these interfaces, each one filtered by the plugin's grants:
 | `command` | Runs a program **named in the manifest** (e.g. `op`, `bw`, `icloudpd`) with arguments the plugin gives, and returns its output. The plugin itself never starts processes; the host does it for it. Its effect is opaque, and this is said at install. Many password managers and photo tools are only CLIs, which is why this exists. |
 | `secrets` | Resolves only the granted secret refs. |
 | `files` | Read or write only a granted folder (e.g. an ingest's destination). |
+| `sign-in` | Runs an interactive sign-in (e.g. Google's OAuth) in the browser for the plugin and stores the resulting token as a secret. |
 | `log`, `kv` | Logging and per-plugin state; always available. |
 
-Pure, native parts stay native: the `env://`, `file://` and `systemd-creds://`
-secret refs, and desktop notifications over D-Bus.
+Pure, native parts stay native: local folder destinations, the `env://`,
+`file://`, `systemd-creds://` and OS keychain secret refs, and desktop
+notifications.
 
-**Until the plugin host lands (later)**, 1Password and ntfy are compiled in
+**Until the plugin host lands (M11)**, 1Password and ntfy are compiled in
 behind the same Rust interface the WASM adapter implements. Then they move
-into shipped plugins, without config changes.
+into shipped plugins, without config changes. No storage provider is compiled
+in meanwhile: until then, destinations are local folders.
 
 ---
 
@@ -801,15 +844,17 @@ destination: independent repositories, so a corrupt or lost one doesn't
 affect the other. Copying snapshots between destinations (rustic `copy`)
 works too, because every destination shares chunker parameters.
 
-Providers:
-- **Backblaze B2** (first): a scoped application key per device without
-  `deleteFiles`, plus a lifecycle rule keeping hidden versions; the
-  administrator holds a key that can delete.
-- **Local disks and network shares** (first): a folder on a USB disk or NAS.
-- **Google Drive** (later): needs our own OAuth client ID and a sign-in flow;
-  no add-only keys, so only an extra copy.
-- **Others** through `rustic_backend` (S3, SFTP, WebDAV, ...), or rclone for
-  anything else (rclone then has to be installed).
+Providers ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)):
+- **Local disks and network shares** (built in, first): a folder on a USB
+  disk, or a NAS share mounted on each computer. Two computers share a
+  destination through a share, or a disk moved between them.
+- **Backblaze B2** (the first storage plugin, M11): a scoped application key
+  per device without `deleteFiles`, plus a lifecycle rule keeping hidden
+  versions; the administrator holds a key that can delete.
+- **Google Drive** (a plugin, later): our own OAuth client ID through the
+  `sign-in` capability; no add-only keys, so only an extra copy.
+- **Others** as plugins (S3, SFTP, WebDAV, ...); an rclone plugin, with the
+  `command` capability, reaches anything rclone supports.
 - **Mirrors** (plain browsable files, later) may come back as a destination
   kind.
 
@@ -821,9 +866,9 @@ the same "add a destination" flow.
 - **List**: a card per destination with the provider, where the repository
   lives, whether it's reachable and its last check, space used, the plans and
   namespaces that use it, and whether its password reference can be read.
-- **Add**: pick a provider, enter or create its keys (B2: a key per device
-  without `deleteFiles`), create the repository, generate its password into
-  1Password, and show the recovery kit.
+- **Add**: pick a folder or a storage plugin, enter or create its keys (B2: a
+  key per device without `deleteFiles`), create the repository, generate its
+  password into 1Password, and show the recovery kit.
 - **Edit**: name and bandwidth limits, written through `toml_edit` and config
   history like rules.
 - **Actions**: check now, and remove the destination, which is refused while
@@ -850,9 +895,9 @@ to a **person**.
 - **Rust** (edition 2024):
   - tokio, axum (HTTP and WebSocket), `rusqlite` with the session extension
     (bundled SQLite), serde + toml/toml_edit, tracing → journald.
-  - `rustic_core` and `rustic_backend` for repositories
-    ([ADR 0005](docs/adr/0005-storage-through-rustic.md)), zstd, Ed25519
-    signatures and HKDF for records.
+  - `rustic_core` (with `rustic_backend`'s local backend only) for
+    repositories ([ADR 0005](docs/adr/0005-storage-through-rustic.md)), zstd,
+    Ed25519 signatures and HKDF for records.
   - `globset` and `regex` for rules, `ignore` and `rayon` for parallel walks.
   - `wasmtime` (component model) for plugins, `zbus` for D-Bus (desktop
     notifications, NetworkManager, logind).
@@ -863,13 +908,14 @@ to a **person**.
     it when missing. Needs Node 22 + pnpm to build.
   - UI work starts with mockups (empty, loading, error and full states; light
     and dark; phone width).
-- **No external programs at runtime**: no `restic` to install, and no `rclone`
-  unless a destination needs it.
-  `restic` is a test dependency, to prove repositories stay readable.
-- **systemd**:
-  - Computers: a user unit with lingering enabled. Servers: a system unit.
-  - `sietch.socket` (socket activation) + `sietch.service` with
+- **No external programs at runtime**: no `restic` or `rclone` to install
+  (the rclone plugin is the exception). `restic` is a test dependency, to
+  prove repositories stay readable.
+- **Running as a service**:
+  - Linux (first): a systemd user unit with lingering enabled; servers a
+    system unit. `sietch.socket` (socket activation) + `sietch.service` with
     `Type=notify` and a watchdog, ordered after `network-online.target`.
+  - macOS: a launchd agent. Windows: a Windows service. (M12)
 - **Config**:
   - The files are `~/.config/sietch/sietch.toml` + `conf.d/*.toml`, and they
     are the source of truth on each computer.
@@ -895,10 +941,12 @@ See [ROADMAP.md](ROADMAP.md).
   run is released.
 - **Receive clashes**: what happens when a copy's path holds a local file, or
   someone edits a copy.
-- **Other operating systems**: if a family computer runs Windows or macOS,
-  sietch needs to run there too (today: Linux only).
-- **Google Drive**: sign-in from the Destinations page (OAuth redirects to
-  `localhost`), and its lack of add-only keys.
+- **Google Drive**: how the `sign-in` capability works from another
+  computer's UI (OAuth redirects to `localhost`), and its lack of add-only
+  keys.
+- **Storage plugin throughput**: pack files stream through WASM; measure it
+  when the plugin host is built.
+- **Windows paths in practice**: UNC paths, other drives, and long paths.
 - **Overview with many devices and plans**: a grid of cards, or a table past
   some number?
 - **Photo ingest**: should the phone-app photo buckets in B2 be an ingest
@@ -948,3 +996,5 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-05 | Computers first; phones move to Later. |
 | 2026-12-05 | A plan still backs up one device to one destination; several destinations mean several plans. Every destination of a setup shares chunker parameters, so content hashes compare across destinations and snapshots can be copied. |
 | 2026-12-05 | Roadmap re-cut for the family direction: first backup (rustic), daemon, catalog, several computers, getting things back, receiving, safety, UI, items. Google Drive, the live link, the gateway, plugins, phones and photo ingest come later. |
+| 2026-12-05 | Linux first, then macOS and Windows; portable paths above the OS, case as a property of the device. See [ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md). |
+| 2026-12-05 | Remote storage providers are WASM storage plugins, like password managers; local folders are built in. B2 and Google Drive wait until the plugin host (M11); until then, destinations are disks and network shares. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |

@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-05
 - Supersedes: decisions 1–3 of [ADR 0003](0003-restic-and-rclone-engine.md)
+- Amended: decision 4 is superseded by [ADR 0008](0008-storage-providers-as-plugins.md) (storage providers as plugins)
 
 ## Context
 
