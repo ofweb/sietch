@@ -37,3 +37,9 @@ prevents compiling the rule engine to WebAssembly and slows down tests.
   imperative shell and Sans-I/O boundaries.
 - Adding a new dependency to a pure crate requires verifying it builds cleanly
   for `wasm32-unknown-unknown`.
+
+## Amendment (2026-12-05)
+
+[ADR 0005](0005-storage-through-rustic.md) replaces `sietch-restic` (pure) and
+`sietch-runner` (shell) with one shell crate, `sietch-repo`, that owns
+`rustic_core`. The layering is unchanged.

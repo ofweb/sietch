@@ -66,6 +66,9 @@ run, so a backup running meanwhile is safe.
 6. **Several devices share one repository per destination.** They back up
    concurrently; cleanup uses rustic's two-phase prune and is run only by the
    administrator.
+7. **Every destination of a setup shares chunker parameters**, so equal files
+   have equal chunk ids everywhere (the catalog's content hash compares
+   across destinations) and snapshots can be copied between destinations.
 
 Decisions 4 and 5 of ADR 0003 stand: restic's vocabulary stays internal, and
 the gateway (now rustic's REST backend against an append-only REST server)

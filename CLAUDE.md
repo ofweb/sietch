@@ -31,8 +31,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   socket-activated).
 - **Secrets:** Never written to disk by sietch. Config stores only secret
   references (`op://...`, `env://...`, `file://...`, `systemd-creds://...`),
-  resolved at job time into memory and passed to restic/rclone via
-  `--password-command`, env vars, or stdin.
+  resolved at job time and handed to rustic in memory.
 
 ## Pitfalls
 

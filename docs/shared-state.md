@@ -44,12 +44,11 @@ CREATE TABLE person (
 ) WITHOUT ROWID;
 
 CREATE TABLE member (
-    device      TEXT PRIMARY KEY,         -- "anna-phone"
+    device      TEXT PRIMARY KEY,         -- "anna-laptop"
     person      TEXT NOT NULL,
-    name        TEXT NOT NULL,            -- "Anna's phone"
-    kind        TEXT NOT NULL,            -- computer | phone
+    name        TEXT NOT NULL,            -- "Anna's laptop"
+    kind        TEXT NOT NULL,            -- computer (later: phone)
     role        TEXT NOT NULL,            -- admin | member
-    hosted_by   TEXT,                     -- for a phone: the computer that writes its rows
     public_key  BLOB NOT NULL,            -- Ed25519, checks the device's records
     added_at    INTEGER NOT NULL,
     removed_at  INTEGER,                  -- records after this are ignored
@@ -77,7 +76,9 @@ rules on the laptop itself). The administrator's devices may write any row.
 Patchsets, one writer per row.
 
 ```sql
--- How the device is doing. Replaced on every heartbeat.
+-- How the device is doing. Updated with every record it publishes; every
+-- scheduled run publishes one, even when nothing changed, so seen_at is
+-- also "last seen".
 CREATE TABLE device_status (
     device          TEXT PRIMARY KEY,
     seen_at         INTEGER NOT NULL,
@@ -101,11 +102,13 @@ CREATE TABLE plan_status (
     PRIMARY KEY (device, plan)
 ) WITHOUT ROWID;
 
--- One backup of one plan. A run is stored in every destination of the plan.
+-- One backup of one plan, to the plan's destination.
 CREATE TABLE run (
     device          TEXT NOT NULL,
     run             INTEGER NOT NULL,     -- increasing per device
     plan            TEXT NOT NULL,
+    destination     TEXT NOT NULL,
+    snapshot        TEXT,                 -- the restic snapshot id, once saved
     started_at      INTEGER NOT NULL,
     finished_at     INTEGER,
     outcome         TEXT NOT NULL,        -- ok | partial | failed | held
@@ -115,14 +118,6 @@ CREATE TABLE run (
     files_changed   INTEGER,
     files_removed   INTEGER,
     PRIMARY KEY (device, run)
-) WITHOUT ROWID;
-
-CREATE TABLE run_snapshot (
-    device          TEXT NOT NULL,
-    run             INTEGER NOT NULL,
-    destination     TEXT NOT NULL,
-    snapshot        TEXT NOT NULL,        -- the restic snapshot id in that destination
-    PRIMARY KEY (device, run, destination)
 ) WITHOUT ROWID;
 
 -- The catalog: every version of every file a plan backed up. A changed file
@@ -136,7 +131,8 @@ CREATE TABLE file_version (
     kind            TEXT NOT NULL,        -- file | dir | symlink
     size            INTEGER NOT NULL,
     mtime           INTEGER,
-    content         BLOB,                 -- hash of the file's chunk ids: equal content, equal hash
+    content         BLOB,                 -- hash of the file's chunk ids: equal content, equal hash,
+                                          -- in every destination (they share chunker parameters)
     PRIMARY KEY (device, plan, path, since_run)
 ) WITHOUT ROWID;
 
@@ -165,7 +161,9 @@ CREATE TABLE alert (
 ```
 
 From the experiment, 200,000 files cost about 2.7 MB for the first record and
-kilobytes per day after that.
+kilobytes per day after that. A large change (a device's first catalog) is
+split into several records of at most a few MB, so an interrupted upload only
+repeats the last one.
 
 ## Records
 
@@ -188,9 +186,8 @@ For each destination it can reach, a device:
    checkpoint.
 2. Downloads, checks the signature and the previous-record hash, decrypts and
    decompresses each record.
-3. Checks that every row belongs to the writer (or to a phone it hosts, or is
-   a settings row the writer may edit), and that the schema version is one it
-   knows.
+3. Checks that every row belongs to the writer (or is a settings row the
+   writer may edit), and that the schema version is one it knows.
 4. Applies the records in order, in one transaction per record. A gap stops
    that device's stream until the missing record appears.
 
@@ -207,12 +204,7 @@ each stream from whichever destination is reachable.
 
 ## Open questions
 
-- **Status heartbeats** make a record every hour per device; checkpoints keep
-  that bounded, but maybe status should be a separate stream that only keeps
-  the latest.
-- **The `content` hash**: rustic computes chunk ids anyway; a hash of the list
-  costs nothing, but equal hashes need equal chunker parameters across
-  destinations.
-- **Phones hosted by a computer**: what if the phone uploads to two computers.
-- **Large first records**: split by plan or by folder so a slow upload can
-  resume.
+- **Checkpoint frequency**: every N records, or when the records since the
+  last checkpoint are larger than the checkpoint would be.
+- **Phones** (later): a computer that backs up a phone's uploads would write
+  the phone's rows; the member table would say which computer hosts it.

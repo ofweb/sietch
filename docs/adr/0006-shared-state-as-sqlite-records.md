@@ -39,12 +39,13 @@ changeset without old values) that another database can apply. Tested with
    queue, change-detection cache, sync positions). Both can be rebuilt:
    `shared.db` from the records, `local.db` from scratch.
 2. **One writer per row.** Every shared table's primary key starts with the
-   device that owns the row. A device writes only its own rows; a computer
-   also writes the rows of a phone it hosts. Settings tables are the
-   exception (7).
+   device that owns the row. A device writes only its own rows. Settings
+   tables are the exception (7).
 3. **A device writes in a session** on its own connection. After each batch of
-   changes (at least after every backup, and an hourly heartbeat), it takes
-   the patchset and publishes it as a **record**. Records from other devices
+   changes (at least after every scheduled run, even one that changed
+   nothing, so the last record also says when the device was last seen), it
+   takes the patchset and publishes it as a **record**. A large batch is split
+   into several records. Records from other devices
    are applied on another connection, so the session never captures them.
 4. **A record is a new, never-changed file** in every destination:
    `<repository>/sietch/<device>/<sequence>.rec`, the sequence zero-padded so

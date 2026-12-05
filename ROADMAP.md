@@ -1,94 +1,126 @@
 # Roadmap
 
-Where sietch is going, in milestones. Each milestone ends with something I
-can use on my laptop, and says when it's done. Open milestones have their
-issues on GitHub, under
-[milestones](https://github.com/ofweb/sietch/milestones). The design behind it is in
-[DESIGN.md](DESIGN.md); the words are defined in
+Where sietch is going, in milestones. Each milestone ends with something the
+family can use, and says when it's done. Open milestones have their issues on
+GitHub, under [milestones](https://github.com/ofweb/sietch/milestones). Why
+sietch exists is in [docs/vision.md](docs/vision.md), how it works in
+[DESIGN.md](DESIGN.md), and the words are defined in
 [The words](DESIGN.md#the-words).
 
 ## Direction
 
-- **Backups I don't think about:** plans run on their own, from anywhere, and
-  tell me when something is wrong.
-- **Versions I choose:** a script or I can push a named version of an item at
-  any time.
-- **Getting things back is easy:** find a file, see its versions, download
-  it or restore it.
-- **Rules I can see:** what is backed up, and where, is visible and explained.
+- **Every computer is safe without anyone thinking about it:** backups run on
+  their own, off-site, in an open format, and say when something is wrong.
+- **One device is enough:** any computer shows every device's files, versions
+  and status, even when the others are off. No server.
+- **Files go where they are wanted:** a computer receives copies of other
+  devices' files by rule or by picking them.
+- **Mistakes and ransomware can be undone:** devices can only add; old
+  versions are removed only by the administrator.
 
-The CLI comes first and covers everything; the UI comes on top of the same
-protocol.
+Computers first; phones come later. The CLI comes first and covers
+everything; the UI comes on top of the same protocol.
 
 ## Now
 
 - **M1: The rule engine.** Rules in TOML (glob, regex, name, size, age, type,
-  marker, all/any/not), in list order (last match wins),
-  excluded folders aren't looked into unless a later rule could re-include,
-  routing to plans. A parallel walk of the files. `sietch explain
-  <path>`, `sietch preview [--plan]`, and rule tests (`sietch rules test`).
-  Runs without a daemon.
+  marker, gitignored, all/any/not), in list order (last match wins), folders
+  covering their contents, routing to plans. A parallel walk that skips
+  excluded folders. `sietch explain <path>`, `sietch preview [--plan]`, and
+  rule tests (`sietch rules test`). Runs without a daemon.
+  *Status:* built; being tried on the laptop.
   *Done when:* my real rules preview my home folder in a few seconds and
   explain any path.
 
 ## Next
 
-- **M2: First backup, by hand.** Destinations (Google Drive and B2 through
-  rclone) and `sietch dest add` / `init`, which creates the repository and
-  saves its password in 1Password. Secret references (`op://`, `env://`,
-  `file://`, `systemd-creds://`). `sietch run <plan>` compiles the rules into
-  a restic backup, with live progress. Cleanup by retention. `sietch
-  snapshots`.
-  *Done when:* `sietch run drive-hourly` and `sietch run b2-nightly` back up
-  my laptop and I can list the snapshots.
-- **M3: The daemon and the queue.** `sietch daemon` as a systemd user service
-  with socket activation. A core that owns all state, schedules, conditions
-  (AC power, metered network), catch-up after sleep, and a queue with
-  priorities (from the plan, changeable per job) and positions that can be
-  changed. A store for jobs and
-  history. Every CLI command goes through the daemon.
+- **M2: First backup, by hand.** `sietch-repo` on `rustic_core`: destinations
+  on B2 and a local disk (`sietch dest add` / `init`, sharing chunker
+  parameters, the password generated into 1Password), secret references
+  (`op://`, `env://`, `file://`, `systemd-creds://`), `sietch run <plan>`
+  backing up exactly what the rules select, with live progress, `sietch
+  snapshots`, `sietch restore` to a new folder, and cleanup by retention.
+  Every repository the tests write is checked and restored with plain
+  `restic`.
+  *Done when:* `sietch run` backs up my laptop to B2 and a USB disk, and plain
+  `restic` restores it.
+- **M3: The daemon.** `sietch daemon` as a systemd user service with socket
+  activation: a core that owns all state, schedules, conditions (AC power,
+  metered network), catch-up after sleep, and a queue whose order can be
+  changed. `local.db` for jobs and history. Every CLI command goes through the
+  daemon.
   *Done when:* plans run on their own for a week, and `sietch queue` shows
   and reorders what's waiting.
-- **M4: Items.** Namespaces and items (`sietch item add`), `sietch push
-  <item> --label --note --wait`, numbered versions, keep all or the last N,
-  and pinning. `mc-up` pushes before an update.
-  *Done when:* `mc-up` makes a new version of a world and waits for it.
-- **M5: Getting things back.** The file index (from `restic diff`), `sietch
-  history <path>`, `sietch restore` to a new folder or in place, and `sietch
-  dump` for a file or a folder as zip/tar.
-  *Done when:* I can find any file's versions and get one back, by CLI.
-- **M6: The inbox and notifications.** Inbox items (deduplicated, with
-  actions), stale plans, secrets that can't be read, desktop notifications,
-  and healthchecks pings.
-  *Done when:* a failure on the laptop reaches me without opening anything.
-- **M7: The web UI: status.** The React app embedded in the binary, the
-  event socket, generated API types, the Overview with plan cards, the Queue
-  with positions, the Inbox, the Destinations page, and first-run setup
-  (which reuses the page's "add a destination" flow). Mockups first.
+- **M4: The catalog.** `shared.db` and records
+  ([ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)): after each
+  run the device publishes what it backed up (runs, file versions, plan
+  status) as signed, encrypted records in every destination, with
+  checkpoints. `sietch status`, `sietch ls`, `sietch history <path>` read the
+  catalog. `sietch sync` rebuilds a device's state from the storage alone.
+  *Done when:* I delete sietch's local data, run `sietch sync`, and status and
+  file history are back.
+- **M5: Several computers.** Joining by invite (storage keys, the repository
+  password, the administrator's key), device keys and the member list,
+  settings as records (`config_file`, newest edit wins), applying other
+  devices' records, `sietch devices`, and status for every device. Devices
+  get add-only storage keys; cleanup and check run only on the
+  administrator's device. Stale devices are noticed by the others.
+  *Done when:* the laptop and the desktop back up into the same destinations,
+  each shows the other's status and files with the other one off, and the
+  laptop's keys can't delete anything.
+- **M6: Getting things back.** Browse any device's files and versions,
+  compare two versions of a file or folder, `sietch restore --from <device>`
+  onto this computer (to a new folder, or in place with confirmation), and
+  `sietch dump` for a file or a folder as zip/tar.
+  *Done when:* from the laptop I can find any version of any file of the
+  desktop and get it back, with the desktop off.
+- **M7: Receiving.** Receive rules (`[[receive]]`: from which device, which
+  files, into which folder) and one-off copies (`sietch copy <device>:<path>
+  <folder>`). Copies are restored from the off-site backup, kept read-only,
+  updated when their home device backs up a new version, never overwrite a
+  local file, and are left out of this device's own backups.
+  *Done when:* the desktop's `Photos` folder appears on the laptop and stays
+  current, also while the desktop is off.
+- **M8: Safety and notifications.** Mass-change detection (a run where a large
+  share of files changed or became unreadable is held and raises an alert),
+  alerts as records, the inbox (deduplicated, with actions), stale plans and
+  devices, scheduled checks, desktop notifications and healthchecks pings.
+  *Done when:* encrypting a test folder on the laptop holds its backup and
+  alerts the desktop, and a failure on any computer reaches me without
+  opening anything.
+- **M9: The web UI: status.** The React app embedded in the binary, the event
+  socket, generated API types, the Overview (every device and its plans), the
+  Devices and Destinations pages, the Queue, the Inbox, and first-run setup.
+  Mockups first.
   *Done when:* I'd rather look at the UI than run `sietch status`.
-- **M8: The web UI: rules, items and restore.** The Rules page (list and
+- **M10: The web UI: rules, files and receiving.** The Rules page (list and
   preview side by side, the editor with a WASM preview, explain, tests,
-  review before save, config history), the Items pages, and Snapshots with
-  file history, download and restore.
-  *Done when:* I can change what's backed up, and get a file back, without
-  the CLI.
-- **M9: The phone.** The UI over Tailscale (`tailscale serve` and an identity
-  check), installable as a web app, with Web Push.
-  *Done when:* a failed backup pushes to my phone and I can retry from it.
+  review before save, config history), browsing every device's files with
+  history, comparison, download and restore, and receive rules with "copy to
+  this computer".
+  *Done when:* my family can find and get back a file, and I can change what
+  is backed up and received, without the CLI.
+- **M11: Items.** Namespaces and items (`sietch item add`), `sietch push
+  <item> --label --note --wait`, numbered versions, keep all or the last N,
+  and pinning; external tools push and wait for "done". `mc-up` pushes before
+  an update.
+  *Done when:* `mc-up` makes a new version of a world and waits for it.
 
 ## Later
 
-- **M10: Plugins.** The WASM plugin host, the SDK, a template and a test
-  host. 1Password and ntfy become shipped plugins; more password managers
-  and notification channels as plugins.
-- **M11: The home lab.** A Nix flake, a NixOS module and a system service,
-  for when the home lab is back on NixOS.
-- **Several machines.** Deferred until it has had more thought; see
-  [DESIGN.md](DESIGN.md#several-machines-deferred-needs-more-thought).
-- **Mirrors and the gateway.** Mirror destinations, `restic copy`, and an
-  append-only gateway on the home lab.
-- **Photo ingest.** iCloud Photos and Google Takeout, as plugins, for two
-  people.
+- **Phones.** Photos and chosen folders uploaded through existing apps to a
+  computer, which backs them up as the phone's files; the UI installable on
+  the phone; Web Push. Maybe a sietch app.
+- **The live link.** Tailscale between computers: live progress of other
+  devices, commands to them, and direct copies at home.
+- **Plugins.** The WASM plugin host, the SDK, a template and a test host.
+  1Password and ntfy become shipped plugins; more password managers and
+  notification channels as plugins.
+- **The home lab.** A Nix flake, a NixOS module and a system service; the
+  append-only gateway and the administrator's cleanup on an always-on
+  machine.
+- **More destinations.** Google Drive (needs an OAuth flow), mirrors.
+- **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
 
