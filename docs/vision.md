@@ -34,15 +34,13 @@ accounts that can lock them out. What they want:
    files and folders once ("copy this folder to the laptop").
 4. **Versions you can look into.** Browse a file or folder through time, see
    what changed between two versions, and get any version back.
-5. **Private where it needs to be.** Some files are only for one person, even
-   though the family shares storage.
-6. **Safe from ransomware and mistakes.** A device can add to its backups but
+5. **Safe from ransomware and mistakes.** A device can add to its backups but
    can't destroy them. Mass changes are noticed before they become the only
    copy.
-7. **No lock-in.** Storage is ordinary providers (B2, Google Drive, a disk at
+6. **No lock-in.** Storage is ordinary providers (B2, Google Drive, a disk at
    home, anything rclone reaches) in an open format (restic). Several
    destinations at once, so losing one account loses nothing.
-8. **Works from any single device.** No server has to be up. The home lab
+7. **Works from any single device.** No server has to be up. The home lab
    helps when it is on but is never required.
 
 ## Non-goals
@@ -56,25 +54,24 @@ accounts that can lock them out. What they want:
   web UI. A sietch app may come later.
 - **A photo gallery.** Viewing photos is another tool's job (e.g. Immich).
 - **Several administrators.** One person administers; everyone else is a
-  person whose devices and private files are looked after.
+  person whose devices are looked after.
 - **Live databases.** Dump or stop them first.
+- **Private files within one setup.** Everyone who can use a sietch setup can
+  see all of its files. Files that must stay separate go in a separate setup
+  with its own storage and password.
 
 ## The model
 
-### Devices, people and spaces
+### Devices and people
 
-- A **device** is a computer or phone. It belongs to a **person**.
-- A **space** is a group of files with the same privacy: each person has a
-  private space, and there is a shared family space. Each space has its own
-  restic repository and its own key, so storage shared by the family doesn't
-  mean files shared by the family.
-- The administrator can see that a private space is healthy (sizes, dates,
-  errors) without being able to read it, unless its owner grants it.
+A **device** is a computer or phone. It belongs to a **person**. All devices
+of one setup share one restic repository per destination, so a file on two
+laptops is stored once.
 
 ### Backup: each device sends its own files
 
 Each computer runs sietch. Its rules (today's rule engine) pick what it backs
-up, and to which plans; a plan sends a space's snapshots to one or more
+up, and to which plans; a plan sends its snapshots to one or more
 destinations. A device's backups are the source of truth for its files: if the
 device dies, its files are restored from them.
 
@@ -86,9 +83,8 @@ storage:
 - a **catalog** of what it has (paths, sizes, dates, versions), and
 - its **status** (last good backup per plan, errors, free space, last seen).
 
-Any device that can read a space can read its catalog and status, so the UI on
-any device shows all devices, even ones that are off. Private spaces' catalogs
-are encrypted with that space's key, like the files.
+Both are encrypted like the files. Any device of the setup can read them, so
+the UI on any device shows all devices, even ones that are off.
 
 When devices are online at the same time, Tailscale lets them talk directly:
 live status, and faster copies over the local network.
@@ -140,7 +136,7 @@ Phones get a reduced feature set:
 ### Settings from several devices
 
 Settings (rules, plans, destinations, receives) live in each device's config,
-tracked in git as today. Shared settings (spaces, people, destinations) are
+tracked in git as today. Shared settings (people, destinations) are
 written to the off-site storage so any device can read them. Only the
 administrator changes shared settings; a device changes only its own. That
 keeps "works from any device" without needing to merge edits.
@@ -152,7 +148,7 @@ keeps "works from any device" without needing to merge edits.
 | Rule engine (`sietch-rules`) | Picks each device's backups and, with a source device or person, its receives. |
 | Walk and preview (`sietch-walk`, `sietch preview`) | The same on every computer; preview also shows what a receive would bring. |
 | `sietch explain`, rule tests | Unchanged. |
-| Plans | Send one space's files to its destinations. |
+| Plans | Send a device's selected files to destinations. |
 | `HostId` in the protocol | Becomes the device id. |
 | Gateway mode | Optional; append-only credentials work without it. |
 
@@ -160,8 +156,8 @@ keeps "works from any device" without needing to merge edits.
 
 - **Catalog format**: per-snapshot file lists (restic `ls`) versus our own
   index written next to the snapshots; how big it gets with many devices.
-- **Space keys**: how a new device gets the keys it may have, and how a key is
-  shared with the administrator or revoked.
+- **Joining**: how a new device gets the repository password and storage
+  credentials, and how a lost device is cut off.
 - **Shared settings**: format, and how a device notices a change.
 - **Mass-change detection**: which signals (share of files changed, entropy of
   new contents, renamed extensions) and how a held backup is released.
