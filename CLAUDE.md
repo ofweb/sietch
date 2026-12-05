@@ -1,6 +1,7 @@
 # CLAUDE.md
 
-Guidance for people and agents working on **sietch**. Read [DESIGN.md](DESIGN.md)
+Guidance for people and agents working on **sietch**. Read [docs/vision.md](docs/vision.md)
+for where it is heading, [DESIGN.md](DESIGN.md)
 for the vocabulary and system design, [ROADMAP.md](ROADMAP.md) for milestones,
 and [docs/adr/README.md](docs/adr/README.md) for architecture decisions.
 
