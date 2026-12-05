@@ -12,7 +12,7 @@ four-digit number and add a row to the index below.
 |---|---|---|---|
 | [0001](0001-one-binary-and-crate-layout.md) | One binary and three-layer crate layout | accepted | 2026-12-04 |
 | [0002](0002-rule-engine-semantics.md) | Rule engine semantics: list order and subtree pruning | accepted | 2026-12-04 |
-| [0003](0003-restic-and-rclone-engine.md) | Use restic and rclone as the backup and storage engine | accepted | 2026-12-04 |
+| [0003](0003-restic-and-rclone-engine.md) | Use restic and rclone as the backup and storage engine | partly superseded by 0005 | 2026-12-04 |
 | [0004](0004-folders-cover-their-contents.md) | Folders cover their contents | accepted | 2026-12-04 |
-| [0002](0002-rule-engine-semantics.md) | Rule engine semantics: list order and subtree pruning | accepted | 2026-12-04 |
-| [0003](0003-restic-and-rclone-engine.md) | Use restic and rclone as the backup and storage engine | accepted | 2026-12-04 |
+| [0005](0005-storage-through-rustic.md) | Storage through rustic_core | accepted | 2026-12-05 |
+| [0006](0006-shared-state-as-sqlite-records.md) | Shared state as SQLite session records | accepted | 2026-12-05 |

@@ -154,11 +154,12 @@ keeps "works from any device" without needing to merge edits.
 
 ## Open questions
 
-- **Catalog format**: per-snapshot file lists (restic `ls`) versus our own
-  index written next to the snapshots; how big it gets with many devices.
+- **Catalog format**: decided: SQLite session records
+  ([ADR 0006](adr/0006-shared-state-as-sqlite-records.md),
+  [shared state](shared-state.md)); storage through rustic
+  ([ADR 0005](adr/0005-storage-through-rustic.md)).
 - **Joining**: how a new device gets the repository password and storage
   credentials, and how a lost device is cut off.
-- **Shared settings**: format, and how a device notices a change.
 - **Mass-change detection**: which signals (share of files changed, entropy of
   new contents, renamed extensions) and how a held backup is released.
 - **Phone uploads**: which app per platform, and how the receiving computer

@@ -161,15 +161,14 @@ The code is structured the way [silt](https://github.com/Urcra/silt) is:
 |---|---|---|
 | `sietch-types` | pure | Ids and newtypes: `HostId`, `PlanId`, `JobId`, `SnapshotId`, `SecretRef`, `RepoUrl`, `ByteSize`, ... |
 | `sietch-config` | pure | Config schema, validation, and edits through `toml_edit` that keep comments |
-| `sietch-rules` | pure | The rule engine: parse, evaluate on file metadata, explain, compile a plan's verdicts to restic arguments. **Also built for the browser**, so the rule editor previews changes instantly. |
+| `sietch-rules` | pure | The rule engine: parse, evaluate on file metadata, explain, preview. **Also built for the browser**, so the rule editor previews changes instantly. |
 | `sietch-sched` | pure | Schedules, conditions, catch-up, retention → `forget` flags, and queue ordering as a state machine (`Queue::push/move/next/...`) |
-| `sietch-restic` | pure (Sans-I/O) | Builds restic/rclone command lines and parses their `--json` output into typed events. No processes. |
 | `sietch-proto` | pure | `Request`/`Response`, views, bus events, `PROTOCOL` version |
 | `sietch-plugin` | pure | Plugin manifests, capabilities, grants |
 | `sietch-plugin-api` | SDK | WIT world `sietch:plugin@1` and the Rust SDK for plugins (`wasm32-wasip2`) |
-| `sietch-store` | shell | SQLite (jobs, snapshots, file index, inbox) and its migrations |
+| `sietch-store` | shell | SQLite: `shared.db` (records in and out, [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)) and `local.db` (jobs, queue, caches), and their migrations |
 | `sietch-walk` | shell | Parallel filesystem walk feeding `sietch-rules`, pruning subtrees as it goes |
-| `sietch-runner` | shell | Runs restic/rclone subprocesses, streams events, handles cancel/SIGINT |
+| `sietch-repo` | shell | Owns `rustic_core`: backup from the walk's list, list, read, restore, cleanup, check; progress and cancel ([ADR 0005](docs/adr/0005-storage-through-rustic.md)) |
 | `sietch-secrets` | shell | Resolves secret refs (1Password first), in-memory TTL cache |
 | `sietch-os` | shell | D-Bus (power, metered, sleep inhibit, desktop notifications), systemd notify/credentials, Tailscale LocalAPI. The only crate where platform-specific code goes. |
 | `sietch-plugin-host` | shell | wasmtime host, granting only what each plugin was given |
@@ -487,6 +486,10 @@ Rules move only within the file they're written in (`sietch.toml` or a
 
 ### Compiling rules to restic
 
+> **Superseded by [ADR 0005](docs/adr/0005-storage-through-rustic.md).** sietch
+> hands rustic the exact list of files the walk selected, so nothing is
+> compiled to restic arguments. The text below is kept for history.
+
 restic can't decide per file, so for each plan sietch walks the roots in
 parallel, evaluates the rules, and compiles the result into:
 
@@ -599,6 +602,11 @@ A hook can also be a plugin, instead of a shell command.
 ---
 
 ## Restore and download
+
+> **Changing.** With [ADR 0005](docs/adr/0005-storage-through-rustic.md) and
+> [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md), browsing and file
+> history read the shared catalog ([docs/shared-state.md](docs/shared-state.md))
+> and rustic in-process, not `restic` subprocesses.
 
 - **Browse**: machine → plan/destination → snapshot → tree (`restic ls
   --json`, cached).
@@ -886,3 +894,6 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | Rules without an `action` only route; exclude rules can't. Rule tests describe their path rather than reading the disk, and edits that break a passing test aren't saved. |
 | 2026-12-04 | A Destinations page lists and configures destinations, in M7; first-run setup reuses its "add a destination" flow. |
 | 2026-12-04 | Rules have no `set`: hooks belong to plans and items, retention to plans. restic applies retention to whole snapshots, so per-rule retention couldn't work. See [ADR 0002](docs/adr/0002-rule-engine-semantics.md). |
+| 2026-12-05 | The direction widens to a family's devices: see [docs/vision.md](docs/vision.md). No editing the same file on several devices, no private files within one setup (use a separate setup), phones upload through existing apps. |
+| 2026-12-05 | Storage goes through `rustic_core` as a library; the walk is the only filter and rustic backs up its exact list. Repositories stay restic-format and are tested with `restic check`. See [ADR 0005](docs/adr/0005-storage-through-rustic.md). |
+| 2026-12-05 | Catalog, device status and settings are shared as SQLite session records: immutable, signed, encrypted files in each repository's `sietch/` folder, applied by every device to its own copy. See [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md) and [docs/shared-state.md](docs/shared-state.md). |

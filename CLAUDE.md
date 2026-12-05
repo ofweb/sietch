@@ -12,8 +12,8 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 
 | Layer | Crates | Rules |
 |---|---|---|
-| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules` (later `sietch-sched`, `sietch-restic`, `sietch-proto`, `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
-| **Shell** | `sietch-walk` (later `sietch-store`, `sietch-runner`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
+| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules` (later `sietch-sched`, `sietch-proto`, `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
+| **Shell** | `sietch-walk` (later `sietch-store`, `sietch-repo`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
 | **Wiring** | `sietch-cli` (later `sietch-daemon`, `sietch-web`) | Composes pure + shell crates into the CLI, daemon, HTTP/WebSocket API, and embedded web UI. |
 
 ## Where state lives
@@ -22,8 +22,11 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   (`--config <dir>` or `SIETCH_CONFIG_DIR` to point elsewhere),
   tracked in a local git repo for config history and undo. All programmatic edits
   go through `toml_edit` so hand-written comments and formatting survive.
-- **Runtime state:** SQLite database (jobs, snapshots, file index, inbox) under
-  `$XDG_DATA_HOME/sietch/` (overridable via `SIETCH_HOME` for tests).
+- **Runtime state:** SQLite under `$XDG_DATA_HOME/sietch/` (overridable via
+  `SIETCH_HOME` for tests): `shared.db`, this device's copy of every device's
+  catalog, status and settings, kept in sync through records in the storage
+  ([docs/shared-state.md](docs/shared-state.md)), and `local.db` for jobs,
+  queue and caches. Both can be rebuilt; nothing lives only there.
 - **IPC socket:** Unix domain socket under `$XDG_RUNTIME_DIR/sietch/` (systemd
   socket-activated).
 - **Secrets:** Never written to disk by sietch. Config stores only secret
@@ -72,8 +75,9 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 - **Functional core, imperative shell:** Put logic, validation, scheduling, and
   state transitions in pure crates; keep shell crates small and side-effect
   focused.
-- **Sans-I/O:** Command-line construction and `--json` stream parsing for
-  `restic` and `rclone` live in pure crates with no subprocess execution.
+- **Storage through rustic:** all `rustic_core` use stays in one shell crate
+  (`sietch-repo`); repositories must stay readable by plain `restic`
+  ([ADR 0005](docs/adr/0005-storage-through-rustic.md)).
 - **Newtypes over primitives:** Use `sietch-types` (`PlanId`, `DestinationId`,
   `ItemId`, `SecretRef`, `ByteSize`, ...) instead of raw `String` or `u64`.
 - **Errors:** `thiserror` for structured error enums in library crates; `exn` in
