@@ -118,15 +118,88 @@ slug_id!(
     "namespace id"
 );
 slug_id!(
-    /// Identifier of a queued or historical job.
-    JobId,
-    "job id"
-);
-slug_id!(
     /// Identifier of a restic snapshot.
     SnapshotId,
     "snapshot id"
 );
+
+/// Identifier of a queued or finished job on this device, counting up from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(u64);
+
+impl JobId {
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for JobId {
+    type Err = TypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.trim().parse().map(Self).map_err(|_| TypeError::Invalid {
+            kind: "job id",
+            value: s.to_owned(),
+            reason: "expected a job number",
+        })
+    }
+}
+
+/// Which jobs run first: urgent before normal before background.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum JobPriority {
+    Urgent,
+    #[default]
+    Normal,
+    Background,
+}
+
+impl JobPriority {
+    pub const ALL: [Self; 3] = [Self::Urgent, Self::Normal, Self::Background];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Urgent => "urgent",
+            Self::Normal => "normal",
+            Self::Background => "background",
+        }
+    }
+}
+
+impl fmt::Display for JobPriority {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for JobPriority {
+    type Err = TypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.as_str() == s)
+            .ok_or_else(|| TypeError::Invalid {
+                kind: "priority",
+                value: s.to_owned(),
+                reason: "expected urgent, normal or background",
+            })
+    }
+}
 
 /// Human-readable name of a rule.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -672,6 +672,28 @@ A hook can also be a plugin, instead of a shell command.
 
 ---
 
+## Schedules
+
+A plan's `schedule` says how often it runs; `sietch-sched` decides when it
+is due from the plan's history, the time and the time zone.
+
+- `every 30m`, `every 2h`, `every 3d` (`hourly`, `daily` and `weekly` are
+  `every 1h`, `1d` and `7d`): counted from the start of the last run.
+- `daily 03:00`, `weekly sun 03:00`: the first such local time after the last
+  run. A time skipped by a clock change runs just after it; a time that
+  happens twice runs the first time.
+- `manual`: only when someone asks.
+- A plan that has never run is due at once.
+- **Catch-up:** runs missed while the computer was asleep or off are due
+  once, when it wakes, however many were missed.
+- **Failures retry with backoff:** 15 minutes, doubling up to 4 hours, never
+  later than the next scheduled run.
+- **Conditions** (`when = { ac_power = true, metered = false }`) make a due
+  plan's job wait in the queue, without blocking the jobs behind it. A state
+  sietch can't read (no battery, no NetworkManager) never makes a plan wait.
+- A successful run of a plan with a retention is followed by a cleanup, at
+  most once a day.
+
 ## Queue
 
 - One queue per device (jobs run where the data is). Other devices see what
