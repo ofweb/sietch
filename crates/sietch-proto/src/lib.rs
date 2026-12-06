@@ -14,8 +14,8 @@ use sietch_types::{DestinationId, JobId, JobPriority, PlanId, SecretRef};
 
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use views::{
-    DestinationView, Failure, JobResult, JobState, JobView, PlanView, ProgressView, QueueView,
-    RunSummary, StatusView, Unreadable,
+    DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
+    QueueView, RunSummary, StatusView, Unreadable,
 };
 
 /// The protocol version. A client and daemon with different versions refuse
@@ -93,6 +93,49 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<DestinationId>,
     },
+}
+
+impl Request {
+    /// Every request's name. The CLI's parity test checks each one has a
+    /// command; a new request must be added here, or [`Request::name`]
+    /// doesn't compile.
+    pub const NAMES: &[&str] = &[
+        "status",
+        "queue",
+        "enqueue",
+        "wait",
+        "move",
+        "prioritize",
+        "cancel",
+        "retry",
+        "pause",
+        "resume",
+        "dest_list",
+        "dest_init",
+        "dest_add",
+        "dest_remove",
+        "snapshots",
+    ];
+
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Queue => "queue",
+            Self::Enqueue { .. } => "enqueue",
+            Self::Wait { .. } => "wait",
+            Self::Move { .. } => "move",
+            Self::Prioritize { .. } => "prioritize",
+            Self::Cancel { .. } => "cancel",
+            Self::Retry { .. } => "retry",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::DestList => "dest_list",
+            Self::DestInit { .. } => "dest_init",
+            Self::DestAdd { .. } => "dest_add",
+            Self::DestRemove { .. } => "dest_remove",
+            Self::Snapshots { .. } => "snapshots",
+        }
+    }
 }
 
 /// What a request gets back.
@@ -190,6 +233,17 @@ mod tests {
             r#"{"protocol":1,"request":{"request":"enqueue","job":{"kind":"run","plan":"usb-daily"},"wait":true}}"#
         );
         assert_eq!(serde_json::from_str::<Envelope>(&line).unwrap(), request);
+    }
+
+    #[test]
+    fn names_match_the_wire_format() {
+        let request = Request::DestRemove {
+            destination: DestinationId::new("usb").unwrap(),
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["request"], request.name());
+        assert!(Request::NAMES.contains(&request.name()));
+        assert_eq!(Request::Status.name(), "status");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sietch_sched::{Blocked, Conditions, JobKind, Next};
-use sietch_types::{ByteSize, DestinationId, JobId, JobPriority, PlanId, UnixTime};
+use sietch_types::{ByteSize, DestinationId, JobId, JobPriority, PlanId, Retention, UnixTime};
 
 use crate::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 
@@ -177,7 +177,7 @@ pub struct ProgressView {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum JobResult {
     Run(RunSummary),
-    Cleanup(CleanupSummary),
+    Cleanup(PlanCleanup),
     Restore(RestoreSummary),
 }
 
@@ -201,6 +201,16 @@ pub struct RunSummary {
     /// Paths the walk couldn't read, so the snapshot is without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<Unreadable>,
+}
+
+/// How a plan's cleanup went, or would go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanCleanup {
+    pub plan: PlanId,
+    pub destination: DestinationId,
+    pub retention: Retention,
+    #[serde(flatten)]
+    pub cleanup: CleanupSummary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

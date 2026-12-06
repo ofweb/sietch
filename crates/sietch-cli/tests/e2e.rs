@@ -7,6 +7,8 @@
 //! `SIETCH_REQUIRE_RESTIC`, so there the restic half can't be skipped.
 #![cfg(unix)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,11 +26,11 @@ password = "env://USB_PASSWORD"
 
 [plan.nas-hourly]
 destination = "nas"
-schedule    = "hourly"
+schedule    = "manual"
 
 [plan.usb-daily]
 destination = "usb"
-schedule    = "daily 03:00"
+schedule    = "manual"
 
 [[rule]]
 name   = "documents"
@@ -129,14 +131,25 @@ impl Sandbox {
         self.0.path().join("home")
     }
 
-    fn sietch(&self, args: &[&str]) -> Output {
-        let out = Command::new(env!("CARGO_BIN_EXE_sietch"))
-            .args(args)
+    fn environment(&self, command: &mut Command) {
+        command
             .env("HOME", self.home())
             .env("SIETCH_CONFIG_DIR", self.0.path().join("config"))
-            .envs(PASSWORDS)
-            .output()
-            .unwrap();
+            .env("SIETCH_HOME", self.0.path().join("data"))
+            .env("XDG_RUNTIME_DIR", self.0.path().join("run"));
+    }
+
+    fn daemon(&self) -> common::Daemon {
+        common::Daemon::start(&self.0.path().join("run/sietch/sietch.sock"), |command| {
+            self.environment(command);
+            command.envs(PASSWORDS);
+        })
+    }
+
+    fn sietch(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sietch"));
+        self.environment(&mut command);
+        let out = command.args(args).output().unwrap();
         assert!(
             out.status.success(),
             "sietch {args:?} failed:\n{}{}",
@@ -235,10 +248,11 @@ fn two_plans_to_two_destinations_restore_exactly_their_selection() {
     fs::create_dir_all(sandbox.0.path().join("config")).unwrap();
     fs::write(sandbox.0.path().join("config/sietch.toml"), CONFIG).unwrap();
 
+    let _daemon = sandbox.daemon();
     sandbox.sietch(&["dest", "init", "nas"]);
     sandbox.sietch(&["dest", "init", "usb"]);
-    sandbox.sietch(&["run", "nas-hourly"]);
-    sandbox.sietch(&["run", "usb-daily"]);
+    sandbox.sietch(&["run", "nas-hourly", "--wait"]);
+    sandbox.sietch(&["run", "usb-daily", "--wait"]);
 
     let relative_home = home.strip_prefix("/").unwrap();
     for (plan, dest, password) in [
@@ -248,6 +262,7 @@ fn two_plans_to_two_destinations_restore_exactly_their_selection() {
         let to = sandbox.0.path().join(format!("restored-{plan}"));
         sandbox.sietch(&[
             "restore",
+            "--wait",
             "latest",
             "--plan",
             plan,

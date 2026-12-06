@@ -1,5 +1,7 @@
 //! The `sietch` binary against a config and home folder in a temporary folder.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -30,13 +32,29 @@ impl Sandbox {
     }
 
     fn sietch_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_sietch"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sietch"));
+        self.environment(&mut command);
+        command
             .args(args)
-            .env("HOME", self.0.join("home"))
-            .env("SIETCH_CONFIG_DIR", self.0.join("config"))
             .envs(vars.iter().copied())
             .output()
             .unwrap()
+    }
+
+    fn environment(&self, command: &mut Command) {
+        command
+            .env("HOME", self.0.join("home"))
+            .env("SIETCH_CONFIG_DIR", self.0.join("config"))
+            .env("SIETCH_HOME", self.0.join("data"))
+            .env("XDG_RUNTIME_DIR", self.0.join("run"));
+    }
+
+    /// Starts the daemon, which reads passwords from `vars`.
+    fn daemon(&self, vars: &[(&str, &str)]) -> common::Daemon {
+        common::Daemon::start(&self.0.join("run/sietch/sietch.sock"), |command| {
+            self.environment(command);
+            command.envs(vars.iter().copied());
+        })
     }
 
     fn write_config(&self, text: &str) {
@@ -196,6 +214,7 @@ fn json(output: &Output) -> serde_json::Value {
 fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
     let sandbox = Sandbox::new("dest");
     sandbox.write_config(DESTINATIONS);
+    let _daemon = sandbox.daemon(&PASSWORDS);
     let home = sandbox.home().join("home");
 
     // Neither disk is plugged in.
@@ -278,6 +297,7 @@ fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
 fn a_missing_password_names_its_reference() {
     let sandbox = Sandbox::new("dest-secret");
     sandbox.write_config(DESTINATIONS);
+    let _daemon = sandbox.daemon(&[]);
     fs::create_dir(sandbox.home().join("home/nas")).unwrap();
     fs::create_dir(sandbox.home().join("home/usb")).unwrap();
     let out = sandbox.sietch(&["dest", "init", "nas"]);
@@ -295,7 +315,7 @@ password = "env://NAS_PASSWORD"
 
 [plan.docs]
 destination = "nas"
-schedule = "daily"
+schedule = "manual"
 retention = { last = 1 }
 
 [[rule]]
@@ -315,11 +335,14 @@ match = "glob:~/Documents/proj/target/NOTES.md"
 action = "include"
 "#;
 
-/// The done event of `sietch run --json`: its last line.
-fn run_result(output: &Output) -> serde_json::Value {
+/// The job that `--wait --json` follows, from its last line.
+fn finished_job(output: &Output) -> serde_json::Value {
     let text = stdout(output);
     let last = text.lines().last().unwrap_or_default();
-    serde_json::from_str(last).unwrap_or_else(|err| panic!("{err}: {text}{}", stderr(output)))
+    let line: serde_json::Value =
+        serde_json::from_str(last).unwrap_or_else(|err| panic!("{err}: {text}{}", stderr(output)));
+    assert_eq!(line["event"], "finished", "{text}");
+    line["job"].clone()
 }
 
 /// Paths in the latest snapshot, below `below`, as plain restic lists them;
@@ -365,13 +388,15 @@ fn back_up_list_restore_and_clean_up() {
     }
     fs::create_dir(home.join("nas")).unwrap();
     let password = [("NAS_PASSWORD", "nas pw")];
-    let out = sandbox.sietch_with(&["dest", "init", "nas"], &password);
+    let _daemon = sandbox.daemon(&password);
+    let out = sandbox.sietch(&["dest", "init", "nas"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
-    let out = sandbox.sietch_with(&["run", "docs", "--json"], &password);
+    let out = sandbox.sietch(&["run", "docs", "--wait", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    let first = run_result(&out);
-    assert_eq!(first["event"], "done");
+    let job = finished_job(&out);
+    assert_eq!(job["state"], "succeeded");
+    let first = &job["result"];
     assert_eq!(first["plan"], "docs");
     // a.txt, proj/src/main.rs, NOTES.md and the draft.
     assert_eq!(first["files_new"], 4);
@@ -398,7 +423,7 @@ fn back_up_list_restore_and_clean_up() {
     // One changed file (a different size, so the change shows within the
     // same second): only it is read.
     fs::write(home.join("Documents/a.txt"), "changed since the last run").unwrap();
-    let out = sandbox.sietch_with(&["run", "docs"], &password);
+    let out = sandbox.sietch(&["run", "docs", "--wait"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
@@ -407,7 +432,7 @@ fn back_up_list_restore_and_clean_up() {
     );
     assert!(text.contains("read 1 file ("), "{text}");
 
-    let out = sandbox.sietch_with(&["run", "nope"], &password);
+    let out = sandbox.sietch(&["run", "nope"]);
     assert!(stderr(&out).contains("there is no plan `nope`; plans: docs"));
 
     let listed = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
@@ -428,6 +453,7 @@ fn back_up_list_restore_and_clean_up() {
     let out = sandbox.sietch_with(
         &[
             "restore",
+            "--wait",
             "latest",
             "--plan",
             "docs",
@@ -472,6 +498,7 @@ fn back_up_list_restore_and_clean_up() {
     let out = sandbox.sietch_with(
         &[
             "restore",
+            "--wait",
             "latest",
             "--plan",
             "docs",
@@ -484,7 +511,7 @@ fn back_up_list_restore_and_clean_up() {
     assert!(stderr(&out).contains("isn't empty"), "{}", stderr(&out));
 
     // Retention keeps the last snapshot only.
-    let out = sandbox.sietch_with(&["cleanup", "docs", "--dry-run"], &password);
+    let out = sandbox.sietch(&["cleanup", "docs", "--dry-run", "--wait"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(
         stdout(&out).contains(
@@ -493,7 +520,8 @@ fn back_up_list_restore_and_clean_up() {
         "{}",
         stdout(&out)
     );
-    let cleaned = json(&sandbox.sietch_with(&["cleanup", "docs", "--json"], &password));
+    let cleaned = finished_job(&sandbox.sietch(&["cleanup", "docs", "--wait", "--json"]));
+    let cleaned = &cleaned["result"];
     assert_eq!(cleaned["removed"][0]["id"], listed[0]["id"]);
     assert_eq!(cleaned["kept"][0]["id"], listed[1]["id"]);
     let left = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));

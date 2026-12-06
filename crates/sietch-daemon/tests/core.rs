@@ -278,12 +278,20 @@ fn plans_run_on_schedule_and_catch_up_once_after_sleep() {
     finish(
         &mut core,
         3,
-        Ok(JobResult::Cleanup(sietch_proto::CleanupSummary {
-            kept: vec![],
-            removed: vec![],
-            marked: ByteSize::from_bytes(0),
-            deleted: ByteSize::from_bytes(0),
-            dry_run: false,
+        Ok(JobResult::Cleanup(sietch_proto::PlanCleanup {
+            plan: plan("nightly"),
+            destination: DestinationId::new("usb").unwrap(),
+            retention: sietch_types::Retention {
+                daily: Some(7),
+                ..Default::default()
+            },
+            cleanup: sietch_proto::CleanupSummary {
+                kept: vec![],
+                removed: vec![],
+                marked: ByteSize::from_bytes(0),
+                deleted: ByteSize::from_bytes(0),
+                dry_run: false,
+            },
         })),
     );
 

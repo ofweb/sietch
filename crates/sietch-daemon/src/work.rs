@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sietch_config::Loaded;
-use sietch_proto::{Failure, JobResult, ProgressView, RunSummary, Unreadable};
+use sietch_proto::{Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Unreadable};
 use sietch_repo::{BackupRequest, Destination, Progress, Repo};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
@@ -126,7 +126,14 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             })?;
             open(&loaded, &input.home, dest, &input.password)?
                 .cleanup(plan, &retention, input.now, *dry_run)
-                .map(JobResult::Cleanup)
+                .map(|cleanup| {
+                    JobResult::Cleanup(PlanCleanup {
+                        plan: plan.clone(),
+                        destination: dest.clone(),
+                        retention,
+                        cleanup,
+                    })
+                })
                 .map_err(|err| {
                     crate::failure(format!("can't clean up plan `{plan}` in `{dest}`"), &err)
                 })
