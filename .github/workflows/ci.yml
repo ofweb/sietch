@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - main
+      # Agents' branches, so work is checked on every platform before a
+      # pull request exists.
+      - "claude/**"
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
