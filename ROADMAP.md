@@ -47,24 +47,11 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-- **M2: First backup, by hand.** `sietch-repo` on `rustic_core`, with the
-  storage trait and the native `local` plugin
-  ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)); `sietch dest
-  add` / `init` (chunker parameters shared by every destination, the password
-  from a secret reference); secret references (`op://`, `env://`, `file://`,
-  `systemd-creds://`); `sietch run <plan>` backing up exactly what the rules
-  select, with live progress; `sietch snapshots`; `sietch restore` to a new
-  folder; cleanup by retention. CI builds and tests the pure crates and the
-  walk on macOS and Windows too.
-  *Done when:* a test backs up a generated home folder with two plans to two
-  `local` destinations, restores each, and the restored files match the
-  rules' selection byte for byte; plain `restic` checks and restores the same
-  repositories; and a second run reads only changed files.
 - **M3: The daemon.** `sietch daemon` as a systemd user service with socket
   activation: a core that owns all state, schedules, conditions (AC power,
   metered network), catch-up after sleep, and a queue whose order can be
   changed. `local.db` for jobs and history. Every CLI command goes through the
-  daemon.
+  daemon, and `sietch dest add|rm` edit the config.
   *Done when:* a test runs the daemon on an injected clock: plans run on
   schedule, a missed run catches up after a simulated sleep, a plan waits
   while a condition isn't met, the queue reorders and cancels, and a killed
@@ -174,6 +161,18 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Done
 
+- **M2: First backup, by hand.** `sietch-repo` on `rustic_core`, with the
+  storage trait and the native `local` plugin
+  ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)); secret
+  references (`env://`, `file://`, `op://`, `systemd-creds://`) resolved in
+  memory; `sietch dest ls|init` (chunker parameters shared by every
+  destination); `sietch run <plan>` backing up exactly what the rules select,
+  with live progress and unchanged files not read again; `sietch snapshots`;
+  `sietch restore` to a new folder; `sietch cleanup` by retention with
+  rustic's two-phase prune. An end-to-end test backs up a generated home
+  folder with two plans to two destinations and restores each, through
+  sietch and through plain restic, byte for byte. CI runs it on Linux with
+  restic installed, and tests the portable crates on macOS and Windows.
 - **M1: The rule engine.** Rules in TOML (glob, regex, name, size, age, type,
   marker, gitignored, all/any/not), in list order (last match wins), folders
   covering their contents, routing to plans. A parallel walk that skips
