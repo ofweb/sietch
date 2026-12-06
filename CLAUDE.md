@@ -13,7 +13,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 | Layer | Crates | Rules |
 |---|---|---|
 | **Pure** | `sietch-types`, `sietch-config`, `sietch-rules` (later `sietch-sched`, `sietch-proto`, `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
-| **Shell** | `sietch-walk`, `sietch-repo` (later `sietch-store`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
+| **Shell** | `sietch-walk`, `sietch-repo`, `sietch-secrets` (later `sietch-store`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
 | **Wiring** | `sietch-cli` (later `sietch-daemon`, `sietch-web`) | Composes pure + shell crates into the CLI, daemon, HTTP/WebSocket API, and embedded web UI. |
 
 ## Where state lives

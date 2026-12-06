@@ -2055,6 +2055,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sietch-secrets"
+version = "0.1.0"
+dependencies = [
+ "sietch-types",
+ "tempfile",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "sietch-types"
 version = "0.1.0"
 dependencies = [

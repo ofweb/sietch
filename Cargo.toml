@@ -32,12 +32,14 @@ tempfile = "3.27"
 thiserror = "2.0"
 toml = "1.2"
 toml_edit = "0.25"
+zeroize = "1.9"
 
 sietch-types = { path = "crates/sietch-types" }
 sietch-config = { path = "crates/sietch-config" }
 sietch-rules = { path = "crates/sietch-rules" }
 sietch-walk = { path = "crates/sietch-walk" }
 sietch-repo = { path = "crates/sietch-repo" }
+sietch-secrets = { path = "crates/sietch-secrets" }
 
 # rustic hashes, encrypts and compresses: unoptimised, a test backup of a few
 # megabytes takes many seconds. Dependencies change rarely, so optimising
