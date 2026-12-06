@@ -1,6 +1,6 @@
 # 0003: Use restic and rclone as the backup and storage engine
 
-- Status: accepted
+- Status: decisions 1–3 superseded by [ADR 0005](0005-storage-through-rustic.md); 4–5 stand
 - Date: 2026-12-04
 
 ## Context

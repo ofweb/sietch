@@ -1,46 +1,82 @@
 //! Pure configuration schema, parsing, and validation.
+//!
+//! Config comes from `sietch.toml` and `conf.d/*.toml`. The caller reads the
+//! files and passes their text as [`Source`]s, in order; rules from later
+//! files come after rules from earlier ones. Every problem is reported with
+//! the file and line it comes from.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod edit;
+
+use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use sietch_types::{DestinationId, PlanId, RepoUrl, RuleName, SecretRef};
-use thiserror::Error;
+use sietch_rules::{Engine, RuleSpec, RuleTest, TestSpec};
+use sietch_types::{DestinationId, PlanId, PluginId, SecretRef};
 
-/// Errors returned while parsing or validating sietch configuration.
-#[derive(Debug, Error)]
-pub enum ConfigError {
-    #[error("failed to parse configuration TOML: {0}")]
-    Parse(#[from] toml::de::Error),
+pub use edit::{EditError, move_rule, set_rule_enabled};
 
-    #[error("plan `{plan}` references unknown destination `{destination}`")]
-    UnknownDestination {
-        plan: PlanId,
-        destination: DestinationId,
-    },
-
-    #[error("rule `{rule}` references unknown plan `{plan}`")]
-    UnknownPlan { rule: String, plan: PlanId },
-
-    #[error("duplicate rule name `{0}`")]
-    DuplicateRuleName(RuleName),
-}
-
-/// Top-level sietch configuration loaded from `sietch.toml` and `conf.d/*.toml`.
+/// Top-level sietch configuration, from one file or several merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
     pub destination: BTreeMap<DestinationId, DestinationConfig>,
     #[serde(default)]
     pub plan: BTreeMap<PlanId, PlanConfig>,
     #[serde(default)]
-    pub rule: Vec<RuleConfig>,
+    pub rule: Vec<RuleSpec>,
+    #[serde(default)]
+    pub test: Vec<TestSpec>,
 }
 
-/// Storage destination configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Where backups are stored: a storage plugin and that plugin's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DestinationConfig {
-    pub repo: RepoUrl,
+    pub plugin: PluginId,
     pub password: SecretRef,
+    /// Everything else belongs to the plugin, which validates it.
+    #[serde(flatten)]
+    pub settings: toml::Table,
+}
+
+/// A destination's storage, checked as far as sietch can without the plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Storage {
+    /// A folder on this computer: a disk, or a mounted network share.
+    Local { path: String },
+}
+
+impl DestinationConfig {
+    /// The storage this destination names, with `~` expanded.
+    pub fn storage(&self, home: &str) -> Result<Storage, String> {
+        // Only `local` exists until the plugin host lands (ADR 0008); it is a
+        // plugin in name so the config won't change when it moves into WASM.
+        if self.plugin.as_str() != "local" {
+            return Err(format!(
+                "storage plugin `{}` isn't available: only `local` is built in so far",
+                self.plugin
+            ));
+        }
+        let mut path = None;
+        for (key, value) in &self.settings {
+            match (key.as_str(), value) {
+                ("path", toml::Value::String(p)) => path = Some(p.as_str()),
+                ("path", _) => return Err("`path` must be a string".to_owned()),
+                (other, _) => {
+                    return Err(format!("the `local` plugin has no setting `{other}`"));
+                }
+            }
+        }
+        let path = path.ok_or("the `local` plugin needs a `path`")?;
+        let expanded = sietch_rules::expand_home(path, home);
+        match sietch_rules::normalize(&expanded) {
+            Some(path) if path.starts_with('/') => Ok(Storage::Local { path }),
+            _ => Err(format!(
+                "`path` must be absolute or start with `~/`, not `{path}`"
+            )),
+        }
+    }
 }
 
 /// Priority class for jobs queued by a plan or item.
@@ -62,73 +98,247 @@ pub struct PlanConfig {
     pub priority: JobPriority,
 }
 
-/// Action taken when a rule matches a path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RuleAction {
-    Include,
-    Exclude,
+/// One config file's name (as shown in messages) and text.
+#[derive(Debug, Clone, Copy)]
+pub struct Source<'a> {
+    pub name: &'a str,
+    pub text: &'a str,
 }
 
-/// Single `[[rule]]` entry in evaluation order (last matching rule wins).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RuleConfig {
-    #[serde(default)]
-    pub name: Option<RuleName>,
-    #[serde(rename = "match")]
-    pub matcher: toml::Value,
-    pub action: RuleAction,
-    #[serde(default)]
-    pub to: Vec<PlanId>,
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
+/// Where something was written: a file and a 1-based line.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct Origin {
+    pub file: String,
+    pub line: usize,
 }
 
-const fn default_enabled() -> bool {
-    true
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.file, self.line)
+    }
+}
+
+/// Where a rule lives: its file, line, and index among that file's rules.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct RuleOrigin {
+    #[serde(flatten)]
+    pub at: Origin,
+    #[serde(skip)]
+    pub index_in_file: usize,
+}
+
+/// One problem with the config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub origin: Option<Origin>,
+    pub message: String,
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.origin {
+            Some(origin) => write!(f, "{origin}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+/// Every problem found in the config.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub struct Diagnostics(pub Vec<Diagnostic>);
+
+impl fmt::Display for Diagnostics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (idx, diagnostic) in self.0.iter().enumerate() {
+            if idx > 0 {
+                f.write_str("\n")?;
+            }
+            write!(f, "{diagnostic}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Config that parsed and validated, with its rules compiled.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub config: Config,
+    /// Where each rule of `config.rule` is written, by index.
+    pub rule_origins: Vec<RuleOrigin>,
+    pub engine: Engine,
+    /// The `[[test]]` entries, checked and ready to run.
+    pub tests: Vec<RuleTest>,
+    /// Where each test is written, by index.
+    pub test_origins: Vec<Origin>,
+}
+
+fn line_of(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].matches('\n').count() + 1
+}
+
+/// Lines where each `[[name]]` entry of a file starts.
+fn array_lines(text: &str, name: &str) -> Vec<usize> {
+    let Ok(doc) = toml_edit::Document::parse(text) else {
+        return Vec::new();
+    };
+    doc.get(name)
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .map(|tables| {
+            tables
+                .iter()
+                .map(|t| t.span().map_or(1, |span| line_of(text, span.start)))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How messages name a test: `test #2` or ``test #2 `name` ``.
+pub fn test_label(idx: usize, spec: &TestSpec) -> String {
+    match &spec.name {
+        Some(name) => format!("test #{} `{name}`", idx + 1),
+        None => format!("test #{}", idx + 1),
+    }
 }
 
 impl Config {
-    /// Parse a TOML document and validate cross-references.
-    pub fn from_toml(input: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(input)?;
-        config.validate()?;
-        Ok(config)
-    }
+    /// Parses and validates config from `sources`, in order, and compiles its
+    /// rules with `~` meaning `home`.
+    pub fn load(sources: &[Source<'_>], home: &str) -> Result<Loaded, Diagnostics> {
+        let mut problems = Vec::new();
+        let mut config = Config::default();
+        let mut rule_origins = Vec::new();
+        let mut test_origins = Vec::new();
+        let mut defined_in: BTreeMap<String, &str> = BTreeMap::new();
 
-    /// Validate cross-references across destinations, plans, and rules.
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        for (plan_id, plan) in &self.plan {
-            if !self.destination.contains_key(&plan.destination) {
-                return Err(ConfigError::UnknownDestination {
-                    plan: plan_id.clone(),
-                    destination: plan.destination.clone(),
+        for source in sources {
+            let part: Config = match toml::from_str(source.text) {
+                Ok(part) => part,
+                Err(err) => {
+                    problems.push(Diagnostic {
+                        origin: Some(Origin {
+                            file: source.name.to_owned(),
+                            line: err.span().map_or(1, |s| line_of(source.text, s.start)),
+                        }),
+                        message: err.message().trim().to_owned(),
+                    });
+                    continue;
+                }
+            };
+            let file_only = |message: String| Diagnostic {
+                origin: Some(Origin {
+                    file: source.name.to_owned(),
+                    line: 1,
+                }),
+                message,
+            };
+            for (id, dest) in part.destination {
+                if let Some(first) = defined_in.insert(format!("destination.{id}"), source.name) {
+                    problems.push(file_only(format!(
+                        "destination `{id}` is already defined in {first}"
+                    )));
+                }
+                if let Err(problem) = dest.storage(home) {
+                    problems.push(file_only(format!("destination `{id}`: {problem}")));
+                }
+                config.destination.insert(id, dest);
+            }
+            for (id, plan) in part.plan {
+                if let Some(first) = defined_in.insert(format!("plan.{id}"), source.name) {
+                    problems.push(file_only(format!(
+                        "plan `{id}` is already defined in {first}"
+                    )));
+                }
+                config.plan.insert(id, plan);
+            }
+            let lines = array_lines(source.text, "rule");
+            for (index_in_file, rule) in part.rule.into_iter().enumerate() {
+                rule_origins.push(RuleOrigin {
+                    at: Origin {
+                        file: source.name.to_owned(),
+                        line: lines.get(index_in_file).copied().unwrap_or(1),
+                    },
+                    index_in_file,
+                });
+                config.rule.push(rule);
+            }
+            let lines = array_lines(source.text, "test");
+            for (index_in_file, test) in part.test.into_iter().enumerate() {
+                test_origins.push(Origin {
+                    file: source.name.to_owned(),
+                    line: lines.get(index_in_file).copied().unwrap_or(1),
+                });
+                config.test.push(test);
+            }
+        }
+
+        for (id, plan) in &config.plan {
+            if !config.destination.contains_key(&plan.destination) {
+                problems.push(Diagnostic {
+                    origin: None,
+                    message: format!(
+                        "plan `{id}` uses unknown destination `{}`",
+                        plan.destination
+                    ),
                 });
             }
         }
 
-        let mut seen_names = BTreeSet::new();
-        for (idx, rule) in self.rule.iter().enumerate() {
-            if let Some(name) = &rule.name
-                && !seen_names.insert(name.clone())
-            {
-                return Err(ConfigError::DuplicateRuleName(name.clone()));
-            }
-            for plan in &rule.to {
-                if !self.plan.contains_key(plan) {
-                    let label = rule
-                        .name
-                        .as_ref()
-                        .map_or_else(|| format!("#{}", idx + 1), ToString::to_string);
-                    return Err(ConfigError::UnknownPlan {
-                        rule: label,
-                        plan: plan.clone(),
+        let plans: Vec<PlanId> = config.plan.keys().cloned().collect();
+        let engine = match Engine::new(config.rule.clone(), &plans, home) {
+            Ok(engine) => Some(engine),
+            Err(rule_problems) => {
+                for problem in rule_problems {
+                    let rule = config.rule.get(problem.rule);
+                    let label = match rule.and_then(|r| r.name.as_ref()) {
+                        Some(name) => format!("rule #{} `{name}`", problem.rule + 1),
+                        None => format!("rule #{}", problem.rule + 1),
+                    };
+                    problems.push(Diagnostic {
+                        origin: rule_origins.get(problem.rule).map(|o| o.at.clone()),
+                        message: format!("{label}: {}", problem.message),
                     });
+                }
+                None
+            }
+        };
+
+        let mut tests = Vec::with_capacity(config.test.len());
+        for (idx, spec) in config.test.iter().enumerate() {
+            match RuleTest::new(spec.clone(), &plans, home) {
+                Ok(test) => tests.push(test),
+                Err(test_problems) => {
+                    let label = test_label(idx, spec);
+                    for message in test_problems {
+                        problems.push(Diagnostic {
+                            origin: test_origins.get(idx).cloned(),
+                            message: format!("{label}: {message}"),
+                        });
+                    }
                 }
             }
         }
 
-        Ok(())
+        match engine {
+            Some(engine) if problems.is_empty() => Ok(Loaded {
+                config,
+                rule_origins,
+                engine,
+                tests,
+                test_origins,
+            }),
+            _ => Err(Diagnostics(problems)),
+        }
+    }
+
+    /// Parses and validates a single document.
+    pub fn from_toml(input: &str, home: &str) -> Result<Loaded, Diagnostics> {
+        Self::load(
+            &[Source {
+                name: "sietch.toml",
+                text: input,
+            }],
+            home,
+        )
     }
 }
 
@@ -136,11 +346,12 @@ impl Config {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_and_validates_minimal_config() {
-        let input = r#"
+    const HOME: &str = "/home/u";
+
+    const BASE: &str = r#"
 [destination.drive]
-repo = "rclone:drive:sietch/laptop"
+plugin = "local"
+path = "/backups"
 password = "op://sietch/restic-laptop-drive/password"
 
 [plan.drive-hourly]
@@ -153,24 +364,39 @@ match = "glob:~/Documents/**"
 action = "include"
 to = ["drive-hourly"]
 "#;
-        let cfg = Config::from_toml(input).unwrap();
-        assert_eq!(cfg.destination.len(), 1);
-        assert_eq!(cfg.plan.len(), 1);
-        assert_eq!(cfg.rule.len(), 1);
-        assert!(cfg.rule[0].enabled);
+
+    fn messages(err: &Diagnostics) -> Vec<String> {
+        err.0.iter().map(ToString::to_string).collect()
     }
 
     #[test]
-    fn rejects_unknown_plan_in_rule() {
-        let input = r#"
-[[rule]]
-name = "documents"
-match = "glob:~/Documents/**"
-action = "include"
-to = ["missing-plan"]
-"#;
-        let err = Config::from_toml(input).unwrap_err();
-        assert!(matches!(err, ConfigError::UnknownPlan { .. }));
+    fn parses_and_validates_minimal_config() {
+        let loaded = Config::from_toml(BASE, HOME).unwrap();
+        assert_eq!(loaded.config.destination.len(), 1);
+        assert_eq!(loaded.config.plan.len(), 1);
+        assert_eq!(loaded.config.rule.len(), 1);
+        assert!(loaded.config.rule[0].enabled);
+        assert_eq!(loaded.rule_origins[0].at.line, 11);
+        assert_eq!(loaded.engine.roots().paths, ["/home/u/Documents"]);
+    }
+
+    #[test]
+    fn rule_problems_point_at_file_and_line() {
+        let input = format!(
+            "{BASE}\n[[rule]]\nmatch = \"re:(\"\naction = \"exclude\"\n\n[[rule]]\nname = \"x\"\nmatch = \"name:a\"\naction = \"include\"\nto = [\"missing-plan\"]\n"
+        );
+        let err = Config::from_toml(&input, HOME).unwrap_err();
+        let got = messages(&err);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got[0] == "sietch.toml:17: rule #2: invalid matcher `re:(`: unclosed group",
+            "{}",
+            got[0]
+        );
+        assert_eq!(
+            got[1],
+            "sietch.toml:21: rule #3 `x`: unknown plan `missing-plan`"
+        );
     }
 
     #[test]
@@ -186,7 +412,154 @@ name = "build output"
 match = "name:node_modules"
 action = "exclude"
 "#;
-        let err = Config::from_toml(input).unwrap_err();
-        assert!(matches!(err, ConfigError::DuplicateRuleName(_)));
+        let err = Config::from_toml(input, HOME).unwrap_err();
+        assert_eq!(
+            messages(&err),
+            ["sietch.toml:7: rule #2 `build output`: another rule is already named `build output`"]
+        );
+    }
+
+    #[test]
+    fn syntax_and_schema_errors_have_lines() {
+        let err = Config::from_toml("[[rule]]\nmatch = \"name:a\"\nacton = \"include\"\n", HOME)
+            .unwrap_err();
+        let got = messages(&err);
+        assert!(
+            got[0].starts_with("sietch.toml:3: unknown field `acton`"),
+            "{got:?}"
+        );
+
+        let err = Config::from_toml("[[rule]\n", HOME).unwrap_err();
+        assert!(messages(&err)[0].starts_with("sietch.toml:1:"));
+    }
+
+    #[test]
+    fn loads_tests_with_their_lines() {
+        let input = format!(
+            "{BASE}\n[[test]]\npath = \"~/Documents/a.txt\"\nexpect = \"include\"\nto = [\"drive-hourly\"]\n\n[[test]]\nname = \"bad\"\npath = \"relative\"\nexpect = \"exclude\"\n"
+        );
+        let err = Config::from_toml(&input, HOME).unwrap_err();
+        assert_eq!(
+            messages(&err),
+            ["sietch.toml:22: test #2 `bad`: path `relative` must start with `/` or `~/`"]
+        );
+        let input = input.replace("\"relative\"", "\"/tmp/x\"");
+        let loaded = Config::from_toml(&input, HOME).unwrap();
+        assert_eq!(loaded.tests.len(), 2);
+        assert_eq!(loaded.test_origins[0].line, 17);
+    }
+
+    #[test]
+    fn rejects_unknown_destination() {
+        let input = "[plan.p]\ndestination = \"nowhere\"\nschedule = \"hourly\"\n";
+        let err = Config::from_toml(input, HOME).unwrap_err();
+        assert_eq!(
+            messages(&err),
+            ["plan `p` uses unknown destination `nowhere`"]
+        );
+    }
+
+    #[test]
+    fn merges_files_in_order() {
+        let extra = r#"
+[[rule]]
+name = "build output"
+match = "name:target"
+action = "exclude"
+"#;
+        let loaded = Config::load(
+            &[
+                Source {
+                    name: "sietch.toml",
+                    text: BASE,
+                },
+                Source {
+                    name: "conf.d/10-build.toml",
+                    text: extra,
+                },
+            ],
+            HOME,
+        )
+        .unwrap();
+        assert_eq!(loaded.config.rule.len(), 2);
+        assert_eq!(
+            loaded.rule_origins[1].at.to_string(),
+            "conf.d/10-build.toml:2"
+        );
+        assert_eq!(loaded.rule_origins[1].index_in_file, 0);
+
+        let err = Config::load(
+            &[
+                Source {
+                    name: "sietch.toml",
+                    text: BASE,
+                },
+                Source {
+                    name: "conf.d/dup.toml",
+                    text: "[plan.drive-hourly]\ndestination = \"drive\"\nschedule = \"daily\"\n",
+                },
+            ],
+            HOME,
+        )
+        .unwrap_err();
+        assert_eq!(
+            messages(&err),
+            ["conf.d/dup.toml:1: plan `drive-hourly` is already defined in sietch.toml"]
+        );
+    }
+
+    #[test]
+    fn local_destinations_need_an_absolute_path() {
+        let dest = |extra: &str| {
+            Config::from_toml(
+                &format!("[destination.d]\nplugin = \"local\"\npassword = \"env://P\"\n{extra}"),
+                HOME,
+            )
+        };
+        let loaded = dest("path = \"~/backups/../sietch\"").unwrap();
+        let storage = loaded
+            .config
+            .destination
+            .values()
+            .next()
+            .unwrap()
+            .storage(HOME);
+        assert_eq!(
+            storage,
+            Ok(Storage::Local {
+                path: "/home/u/sietch".to_owned()
+            })
+        );
+
+        let problem = |extra: &str| messages(&dest(extra).unwrap_err());
+        assert_eq!(
+            problem(""),
+            ["sietch.toml:1: destination `d`: the `local` plugin needs a `path`"]
+        );
+        assert_eq!(
+            problem("path = \"backups\""),
+            [
+                "sietch.toml:1: destination `d`: `path` must be absolute or start with `~/`, not `backups`"
+            ]
+        );
+        assert_eq!(
+            problem("path = \"/b\"\nbucket = \"x\""),
+            ["sietch.toml:1: destination `d`: the `local` plugin has no setting `bucket`"]
+        );
+    }
+
+    #[test]
+    fn storage_plugins_other_than_local_are_not_available_yet() {
+        let err = Config::from_toml(
+            "[destination.b2]\nplugin = \"b2\"\nbucket = \"x\"\npassword = \"env://P\"\n",
+            HOME,
+        )
+        .unwrap_err();
+        assert_eq!(
+            messages(&err),
+            [
+                "sietch.toml:1: destination `b2`: storage plugin `b2` isn't available: only `local` is built in so far"
+            ]
+        );
     }
 }

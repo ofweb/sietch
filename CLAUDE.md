@@ -1,6 +1,7 @@
 # CLAUDE.md
 
-Guidance for people and agents working on **sietch**. Read [DESIGN.md](DESIGN.md)
+Guidance for people and agents working on **sietch**. Read [docs/vision.md](docs/vision.md)
+for where it is heading, [DESIGN.md](DESIGN.md)
 for the vocabulary and system design, [ROADMAP.md](ROADMAP.md) for milestones,
 and [docs/adr/README.md](docs/adr/README.md) for architecture decisions.
 
@@ -11,29 +12,36 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 
 | Layer | Crates | Rules |
 |---|---|---|
-| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules` (later `sietch-sched`, `sietch-restic`, `sietch-proto`, `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
-| **Shell** | (later: `sietch-walk`, `sietch-store`, `sietch-runner`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
+| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules` (later `sietch-sched`, `sietch-proto`, `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
+| **Shell** | `sietch-walk` (later `sietch-store`, `sietch-repo`, `sietch-secrets`, `sietch-os`, `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
 | **Wiring** | `sietch-cli` (later `sietch-daemon`, `sietch-web`) | Composes pure + shell crates into the CLI, daemon, HTTP/WebSocket API, and embedded web UI. |
 
 ## Where state lives
 
-- **Config (source of truth):** `~/.config/sietch/sietch.toml` and `conf.d/*.toml`,
+- **Config (source of truth):** `~/.config/sietch/sietch.toml` and `conf.d/*.toml`
+  (`--config <dir>` or `SIETCH_CONFIG_DIR` to point elsewhere),
   tracked in a local git repo for config history and undo. All programmatic edits
   go through `toml_edit` so hand-written comments and formatting survive.
-- **Runtime state:** SQLite database (jobs, snapshots, file index, inbox) under
-  `$XDG_DATA_HOME/sietch/` (overridable via `SIETCH_HOME` for tests).
+- **Runtime state:** SQLite under `$XDG_DATA_HOME/sietch/` (overridable via
+  `SIETCH_HOME` for tests): `shared.db`, this device's copy of every device's
+  catalog, status and settings, kept in sync through records in the storage
+  ([docs/shared-state.md](docs/shared-state.md)), and `local.db` for jobs,
+  queue and caches. Both can be rebuilt; nothing lives only there.
 - **IPC socket:** Unix domain socket under `$XDG_RUNTIME_DIR/sietch/` (systemd
   socket-activated).
 - **Secrets:** Never written to disk by sietch. Config stores only secret
   references (`op://...`, `env://...`, `file://...`, `systemd-creds://...`),
-  resolved at job time into memory and passed to restic/rclone via
-  `--password-command`, env vars, or stdin.
+  resolved at job time and handed to rustic in memory.
 
 ## Pitfalls
 
 - **Keep pure crates pure.** Never pull `tokio`, `std::fs`, `std::process`, or
   OS-specific crates into pure crates; they compile to `wasm32-unknown-unknown`
   so `sietch-rules` can run directly in the browser.
+- **Linux first, not Linux only.** macOS and Windows follow
+  ([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)): paths
+  above the OS are portable (`/`-separated, `/C/...` for Windows drives),
+  and anything platform-specific goes in `sietch-os`.
 - **Keep restic's vocabulary internal.** User-facing UI, CLI, and docs use
   [The words](DESIGN.md#the-words): *cleanup*, *check*, *label*, *destination*
   (not `forget`, `prune`, `tag`, `repository`).
@@ -44,7 +52,8 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   hand-copied.
 - **Keep docs current.** When a design decision changes or settles something,
   update [DESIGN.md](DESIGN.md) (including its decision log) and add or amend an
-  ADR in `docs/adr/`.
+  ADR in `docs/adr/`. When rules change, update [docs/rules.md](docs/rules.md):
+  its TOML examples and their `[[test]]` blocks run as a test.
 
 ## Working agreement
 
@@ -69,8 +78,9 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 - **Functional core, imperative shell:** Put logic, validation, scheduling, and
   state transitions in pure crates; keep shell crates small and side-effect
   focused.
-- **Sans-I/O:** Command-line construction and `--json` stream parsing for
-  `restic` and `rclone` live in pure crates with no subprocess execution.
+- **Storage through rustic:** all `rustic_core` use stays in one shell crate
+  (`sietch-repo`); repositories must stay readable by plain `restic`
+  ([ADR 0005](docs/adr/0005-storage-through-rustic.md)).
 - **Newtypes over primitives:** Use `sietch-types` (`PlanId`, `DestinationId`,
   `ItemId`, `SecretRef`, `ByteSize`, ...) instead of raw `String` or `u64`.
 - **Errors:** `thiserror` for structured error enums in library crates; `exn` in

@@ -103,6 +103,11 @@ slug_id!(
     "destination id"
 );
 slug_id!(
+    /// Identifier of a plugin, e.g. the `local` storage plugin.
+    PluginId,
+    "plugin id"
+);
+slug_id!(
     /// Identifier of a recurring backup plan.
     PlanId,
     "plan id"
@@ -312,53 +317,6 @@ impl From<SecretRef> for String {
     }
 }
 
-/// Repository URL passed to restic (e.g. `rclone:drive:sietch/laptop`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct RepoUrl(String);
-
-impl RepoUrl {
-    pub fn new(value: impl Into<String>) -> Result<Self, TypeError> {
-        let value = value.into();
-        if value.trim().is_empty() {
-            return Err(TypeError::Empty { kind: "repo url" });
-        }
-        Ok(Self(value))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for RepoUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for RepoUrl {
-    type Err = TypeError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::new(s)
-    }
-}
-
-impl TryFrom<String> for RepoUrl {
-    type Error = TypeError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl From<RepoUrl> for String {
-    fn from(value: RepoUrl) -> Self {
-        value.0
-    }
-}
-
 /// Non-negative size in bytes.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -377,9 +335,218 @@ impl ByteSize {
     }
 }
 
+impl ByteSize {
+    /// Formats with binary units (`1.5 GiB`), for people rather than machines.
+    pub fn human(self) -> String {
+        const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+        let mut unit = 0;
+        let mut value = self.0;
+        let mut rem = 0;
+        while value >= 1024 && unit + 1 < UNITS.len() {
+            rem = value % 1024;
+            value /= 1024;
+            unit += 1;
+        }
+        if unit == 0 {
+            return format!("{value} B");
+        }
+        // One decimal from the remainder; integer math keeps this exact and wasm-friendly.
+        let tenth = rem * 10 / 1024;
+        format!("{value}.{tenth} {}", UNITS[unit])
+    }
+}
+
 impl fmt::Display for ByteSize {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} B", self.0)
+    }
+}
+
+/// Parses sizes like `512`, `10k`, `500M`, `4G`, `1.5GiB`. Units are binary
+/// (`k` = 1024), as restic's `--exclude-larger-than` uses.
+impl FromStr for ByteSize {
+    type Err = TypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let invalid = |reason| TypeError::Invalid {
+            kind: "size",
+            value: s.to_owned(),
+            reason,
+        };
+        let trimmed = s.trim();
+        let split = trimmed
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(trimmed.len());
+        let (number, unit) = trimmed.split_at(split);
+        if number.is_empty() {
+            return Err(invalid("expected a number, like `4G`"));
+        }
+        let shift = match unit.trim().to_ascii_lowercase().as_str() {
+            "" | "b" => 0,
+            "k" | "kb" | "kib" => 10,
+            "m" | "mb" | "mib" => 20,
+            "g" | "gb" | "gib" => 30,
+            "t" | "tb" | "tib" => 40,
+            _ => return Err(invalid("unit must be one of B, K, M, G, T")),
+        };
+        let (whole, frac) = number.split_once('.').unwrap_or((number, ""));
+        if whole.is_empty() && frac.is_empty() {
+            return Err(invalid("expected a number, like `4G`"));
+        }
+        let whole: u64 = if whole.is_empty() {
+            0
+        } else {
+            whole.parse().map_err(|_| invalid("expected a number"))?
+        };
+        let mut bytes = whole
+            .checked_shl(shift)
+            .filter(|v| v >> shift == whole)
+            .ok_or_else(|| invalid("too large"))?;
+        if !frac.is_empty() {
+            if frac.len() > 6 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid("expected at most six decimals"));
+            }
+            let digits: u64 = frac.parse().map_err(|_| invalid("expected a number"))?;
+            let scale = 10u64.pow(frac.len() as u32);
+            bytes += (digits << shift) / scale;
+        }
+        Ok(Self(bytes))
+    }
+}
+
+/// How many snapshots to keep per period. Unset periods keep nothing extra.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Retention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hourly: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yearly: Option<u32>,
+}
+
+impl fmt::Display for Retention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts = [
+            (self.last, "last"),
+            (self.hourly, "hourly"),
+            (self.daily, "daily"),
+            (self.weekly, "weekly"),
+            (self.monthly, "monthly"),
+            (self.yearly, "yearly"),
+        ];
+        let mut first = true;
+        for (count, label) in parts {
+            if let Some(count) = count {
+                if !first {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{count} {label}")?;
+                first = false;
+            }
+        }
+        if first {
+            f.write_str("nothing")?;
+        }
+        Ok(())
+    }
+}
+
+/// Seconds since the Unix epoch. Pure crates take the current time as a value
+/// of this type instead of reading a clock.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct UnixTime(i64);
+
+impl UnixTime {
+    pub const fn from_secs(secs: i64) -> Self {
+        Self(secs)
+    }
+
+    pub const fn as_secs(self) -> i64 {
+        self.0
+    }
+
+    /// The time `age` before this one.
+    pub const fn minus(self, age: Age) -> Self {
+        Self(self.0.saturating_sub(age.as_secs() as i64))
+    }
+}
+
+/// A length of time, as used by `older:` and `newer:` (`30d`, `12h`, `2w`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct Age(u64);
+
+impl Age {
+    pub const fn from_secs(secs: u64) -> Self {
+        Self(secs)
+    }
+
+    pub const fn as_secs(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for Age {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const UNITS: [(u64, &str); 6] = [
+            (365 * 86_400, "y"),
+            (7 * 86_400, "w"),
+            (86_400, "d"),
+            (3_600, "h"),
+            (60, "m"),
+            (1, "s"),
+        ];
+        for (secs, unit) in UNITS {
+            if self.0 >= secs && self.0.is_multiple_of(secs) {
+                return write!(f, "{}{unit}", self.0 / secs);
+            }
+        }
+        write!(f, "{}s", self.0)
+    }
+}
+
+/// Parses `90s`, `15m`, `12h`, `30d`, `2w`, `1y` (365 days).
+impl FromStr for Age {
+    type Err = TypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let invalid = |reason| TypeError::Invalid {
+            kind: "age",
+            value: s.to_owned(),
+            reason,
+        };
+        let trimmed = s.trim();
+        let split = trimmed
+            .find(|c: char| !c.is_ascii_digit())
+            .ok_or_else(|| invalid("needs a unit: s, m, h, d, w or y"))?;
+        let (number, unit) = trimmed.split_at(split);
+        let number: u64 = number
+            .parse()
+            .map_err(|_| invalid("expected a whole number, like `30d`"))?;
+        let unit_secs = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3_600,
+            "d" => 86_400,
+            "w" => 7 * 86_400,
+            "y" => 365 * 86_400,
+            _ => return Err(invalid("unit must be one of s, m, h, d, w, y")),
+        };
+        number
+            .checked_mul(unit_secs)
+            .map(Self)
+            .ok_or_else(|| invalid("too large"))
     }
 }
 
@@ -422,5 +589,41 @@ mod tests {
     fn byte_size_orders_and_formats() {
         assert!(ByteSize::from_bytes(10) < ByteSize::from_bytes(20));
         assert_eq!(ByteSize::from_bytes(512).to_string(), "512 B");
+    }
+
+    #[test]
+    fn byte_size_parses_binary_units() {
+        let parse = |s: &str| s.parse::<ByteSize>().map(ByteSize::as_bytes);
+        assert_eq!(parse("512"), Ok(512));
+        assert_eq!(parse("10k"), Ok(10 * 1024));
+        assert_eq!(parse("4G"), Ok(4 << 30));
+        assert_eq!(parse("4GiB"), Ok(4 << 30));
+        assert_eq!(parse("1.5M"), Ok(3 << 19));
+        assert!(parse("4X").is_err());
+        assert!(parse("G").is_err());
+        assert!(parse("99999999999T").is_err());
+    }
+
+    #[test]
+    fn byte_size_human() {
+        assert_eq!(ByteSize::from_bytes(512).human(), "512 B");
+        assert_eq!(ByteSize::from_bytes(1536).human(), "1.5 KiB");
+        assert_eq!(ByteSize::from_bytes(4 << 30).human(), "4.0 GiB");
+    }
+
+    #[test]
+    fn age_parses_and_formats() {
+        let age: Age = "30d".parse().unwrap();
+        assert_eq!(age.as_secs(), 30 * 86_400);
+        assert_eq!(age.to_string(), "30d");
+        assert_eq!("2w".parse::<Age>().unwrap().to_string(), "2w");
+        assert_eq!("90s".parse::<Age>().unwrap().to_string(), "90s");
+        assert!("30".parse::<Age>().is_err());
+        assert!("d".parse::<Age>().is_err());
+        assert!("3x".parse::<Age>().is_err());
+        assert_eq!(
+            UnixTime::from_secs(100).minus(Age::from_secs(30)),
+            UnixTime::from_secs(70)
+        );
     }
 }
