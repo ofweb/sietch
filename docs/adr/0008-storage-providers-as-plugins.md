@@ -57,9 +57,8 @@ about 240 crates, and works.
 - Pack files (tens of MB) pass through the plugin as streams; throughput is
   measured when the host is built, and the interface stays streaming so large
   files never sit whole in plugin memory.
-- Local folders can't be made add-only by sietch: a device that can write
-  them can delete. Ransomware protection on local destinations is limited to
-  held runs and keeping the disk detached; add-only comes with storage
-  plugins and the gateway.
+- Local folders can't be made add-only: a device that can write them can
+  delete. They don't protect against ransomware, and sietch accepts that;
+  add-only comes with storage plugins and the gateway.
 - A provider that needs more than paths (object lock, lifecycle rules) sets
   that up in the plugin's setup step, not in the backend operations.

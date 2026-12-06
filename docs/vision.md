@@ -112,7 +112,8 @@ weekly, monthly and yearly versions per plan.
 - **Devices only add**, where the storage can enforce it: each device's keys
   can write new data but can't delete or overwrite (B2 keys without
   `deleteFiles` plus a lifecycle rule; later an append-only gateway on the
-  home lab). A local disk can't enforce it, so it is safest detached.
+  home lab). Local disks can't enforce it, so they don't protect against
+  ransomware; they protect against dead disks, lost computers and mistakes.
 - **Cleanup is the administrator's.** Removing old versions needs keys only
   the administrator's device holds.
 - **Mass changes are held.** A backup where a large share of files changed or

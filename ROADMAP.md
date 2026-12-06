@@ -88,7 +88,8 @@ comes first and covers everything; the UI comes on top of the same protocol.
   share of files changed or became unreadable is held and raises an alert),
   alerts as records, the inbox (deduplicated, with actions), stale plans and
   devices, scheduled checks, desktop notifications and healthchecks pings.
-  (Add-only storage comes with storage plugins in M11.)
+  (Local destinations can't protect against ransomware; add-only storage
+  comes with storage plugins in M11.)
   *Done when:* encrypting a test folder on the laptop holds its backup and
   alerts the desktop, and a failure on any computer reaches me without
   opening anything.

@@ -272,9 +272,10 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   storage plugin, each device gets an application key **without the
   `deleteFiles` capability**, plus a bucket lifecycle rule that keeps hidden
   versions for N days: deletes become "hide", which can be undone. rustic
-  backups write only new files, so they work with such keys. Local folders
-  can't enforce it: a device that can write a disk can delete from it, so a
-  local destination is safest detached between backups.
+  backups write only new files, so they work with such keys. **Local folders
+  don't protect against ransomware**: a device that can write a folder can
+  delete from it, and sietch accepts that. They protect against dead disks,
+  lost computers and mistakes.
 - **Cleanup and check are the administrator's.** Only the administrator's
   device (later also the home lab) holds keys that can delete. It runs
   cleanup (rustic's two-phase prune: mark, then delete on a later run, so
@@ -290,9 +291,8 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   back up through it over the tailnet, and only it holds provider keys. It
   points at the same repositories, so adding it needs no migration.
 - **Destinations without add-only keys** (local folders, Google Drive) are
-  only as safe as the least safe device that writes them; held runs still
-  protect the versions before a mass change, but keep at least one add-only
-  destination once storage plugins exist.
+  only as safe as the least safe device that writes them. Ransomware
+  protection needs at least one add-only destination.
 
 ### Being away from home
 
