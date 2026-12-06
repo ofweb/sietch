@@ -2012,10 +2012,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sietch-config",
+ "sietch-repo",
  "sietch-rules",
+ "sietch-secrets",
  "sietch-types",
  "sietch-walk",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -2036,6 +2039,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "rustic_core",
+ "sietch-config",
  "sietch-types",
  "tempfile",
  "thiserror",

@@ -86,11 +86,22 @@ impl Storage for LocalStorage {
         format!("local:{}", self.root.display())
     }
 
+    /// Makes the folder, but not its parents: a folder on a disk that isn't
+    /// plugged in must not quietly become one on the system disk.
     fn create(&self) -> Result<(), StorageError> {
-        fs::create_dir_all(&self.root).map_err(|err| io_error("creating", &self.root, err))
+        if self.root.is_dir() {
+            return Ok(());
+        }
+        fs::create_dir(&self.root).map_err(|err| io_error("creating", &self.root, err))
     }
 
     fn info(&self) -> Result<StorageInfo, StorageError> {
+        // The folder may not be made yet, but the disk it goes on must be
+        // there: an unplugged disk is unreachable, not an empty destination.
+        if !self.root.is_dir() {
+            let parent = self.root.parent().unwrap_or(&self.root);
+            fs::read_dir(parent).map_err(|err| io_error("opening", parent, err))?;
+        }
         let used = self
             .list(&StoragePath::ROOT)?
             .iter()

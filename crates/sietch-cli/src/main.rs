@@ -1,5 +1,6 @@
 //! The `sietch` CLI and daemon entry point.
 
+mod dest_cmd;
 mod explain_cmd;
 mod files;
 mod preview_cmd;
@@ -32,6 +33,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// List destinations and create their repositories.
+    #[command(subcommand)]
+    Dest(dest_cmd::DestCommand),
     /// Show every rule that matches a path, the one that decides, and the
     /// plans it goes to.
     Explain(explain_cmd::ExplainArgs),
@@ -98,6 +102,7 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         ),
     };
     match command {
+        Command::Dest(command) => dest_cmd::run(&env, command).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command),

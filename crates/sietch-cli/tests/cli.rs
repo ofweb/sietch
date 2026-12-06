@@ -26,12 +26,21 @@ impl Sandbox {
     }
 
     fn sietch(&self, args: &[&str]) -> Output {
+        self.sietch_with(args, &[])
+    }
+
+    fn sietch_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sietch"))
             .args(args)
             .env("HOME", self.0.join("home"))
             .env("SIETCH_CONFIG_DIR", self.0.join("config"))
+            .envs(vars.iter().copied())
             .output()
             .unwrap()
+    }
+
+    fn write_config(&self, text: &str) {
+        fs::write(self.0.join("config/sietch.toml"), text).unwrap();
     }
 
     fn config(&self) -> String {
@@ -163,4 +172,118 @@ fn config_problems_point_at_lines() {
         "{}",
         stderr(&out)
     );
+}
+
+const DESTINATIONS: &str = r#"[destination.nas]
+plugin = "local"
+path = "~/nas/sietch"
+password = "env://NAS_PASSWORD"
+
+[destination.usb]
+plugin = "local"
+path = "~/usb/sietch"
+password = "env://USB_PASSWORD"
+"#;
+
+const PASSWORDS: [(&str, &str); 2] = [("NAS_PASSWORD", "nas pw"), ("USB_PASSWORD", "usb pw")];
+
+fn json(output: &Output) -> serde_json::Value {
+    assert!(output.status.success(), "{}", stderr(output));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
+    let sandbox = Sandbox::new("dest");
+    sandbox.write_config(DESTINATIONS);
+    let home = sandbox.home().join("home");
+
+    // Neither disk is plugged in.
+    let listed = json(&sandbox.sietch(&["dest", "ls", "--json"]));
+    assert_eq!(listed[0]["name"], "nas");
+    assert_eq!(listed[0]["plugin"], "local");
+    assert_eq!(listed[0]["settings"]["path"], "~/nas/sietch");
+    assert_eq!(listed[0]["state"], "unreachable");
+    let out = sandbox.sietch_with(&["dest", "init", "nas"], &PASSWORDS);
+    assert!(!out.status.success());
+    assert!(
+        !home.join("nas/sietch").exists(),
+        "made a folder where the disk should be"
+    );
+
+    // The NAS is mounted; the USB disk still isn't, so it can't be asked
+    // for chunker settings it might already have.
+    fs::create_dir(home.join("nas")).unwrap();
+    let out = sandbox.sietch_with(&["dest", "init", "nas"], &PASSWORDS);
+    assert!(
+        stderr(&out).contains("can't reach `usb` to reuse its chunker settings"),
+        "{}",
+        stderr(&out)
+    );
+    let nas = json(&sandbox.sietch_with(
+        &["dest", "init", "nas", "--json", "--new-chunker-params"],
+        &PASSWORDS,
+    ));
+    assert_eq!(nas["version"], 2);
+    assert_eq!(nas["chunker_params_from"], serde_json::Value::Null);
+
+    fs::create_dir(home.join("usb")).unwrap();
+    let listed = json(&sandbox.sietch(&["dest", "ls", "--json"]));
+    assert_eq!(listed[0]["state"], "ready");
+    assert_eq!(listed[1]["state"], "empty");
+
+    let usb = json(&sandbox.sietch_with(&["dest", "init", "usb", "--json"], &PASSWORDS));
+    assert_eq!(usb["chunker_params_from"], "nas");
+    assert_eq!(usb["chunker_polynomial"], nas["chunker_polynomial"]);
+
+    // Plain restic sees the same: each repository opens with its own
+    // password and has the shared polynomial.
+    for (name, password) in [("nas", "nas pw"), ("usb", "usb pw")] {
+        let restic = Command::new("restic")
+            .args(["--no-cache", "--repo"])
+            .arg(home.join(name).join("sietch"))
+            .args(["cat", "config"])
+            .env("RESTIC_PASSWORD", password)
+            .output();
+        match restic {
+            Ok(out) => {
+                let config = json(&out);
+                assert_eq!(config["chunker_polynomial"], nas["chunker_polynomial"]);
+            }
+            Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+                eprintln!("skipping the plain restic check: {err}");
+                break;
+            }
+            Err(err) => panic!("restic is required here: {err}"),
+        }
+    }
+
+    let out = sandbox.sietch_with(&["dest", "init", "usb"], &PASSWORDS);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("destination `usb` already holds a repository"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = sandbox.sietch(&["dest", "ls"]);
+    let text = stdout(&out);
+    assert!(
+        text.contains("nas   local   path=~/nas/sietch  ready"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_missing_password_names_its_reference() {
+    let sandbox = Sandbox::new("dest-secret");
+    sandbox.write_config(DESTINATIONS);
+    fs::create_dir(sandbox.home().join("home/nas")).unwrap();
+    fs::create_dir(sandbox.home().join("home/usb")).unwrap();
+    let out = sandbox.sietch(&["dest", "init", "nas"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("can't initialise destination `nas`"), "{err}");
+    assert!(err.contains("env://NAS_PASSWORD"), "{err}");
+    assert!(!sandbox.home().join("home/nas/sietch/config").exists());
 }

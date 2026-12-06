@@ -286,7 +286,12 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
 - **Same chunker everywhere**: every destination of a setup is created with
   the same chunker parameters, so equal files get equal chunks (and an equal
   content hash in the catalog) in every destination, and snapshots can be
-  copied between destinations.
+  copied between destinations. `sietch dest init` takes them from the first
+  destination (by name) that already holds a repository, and refuses while
+  another can't be reached, unless told that one holds none.
+- **No folder on a missing disk**: a `local` destination's folder is created
+  only inside a folder that exists, so an unplugged disk is reported as
+  unreachable instead of filling the system disk.
 - **Gateway (later)**: the home lab runs an append-only REST server; devices
   back up through it over the tailnet, and only it holds provider keys. It
   points at the same repositories, so adding it needs no migration.
@@ -1004,3 +1009,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-06 | Local folders don't protect against ransomware, and sietch accepts that. |
 | 2026-12-06 | Every destination is a storage plugin (`plugin = "local"` + `path`); `local` is shipped and native until the plugin host lands. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |
 | 2026-12-06 | Every milestone ends with automated end-to-end tests that run in CI (several devices simulated with separate homes sharing a destination folder), so progress doesn't wait on manual testing. M1 is done. |
+| 2026-12-06 | A new destination copies its chunker parameters from the first destination that holds a repository; `local` folders are only created where their parent exists. |
