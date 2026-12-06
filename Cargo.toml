@@ -15,6 +15,7 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+bytes = "1.11"
 clap = { version = "4.6", features = ["derive"] }
 exn = "0.3"
 globset = { version = "0.4", default-features = false }
@@ -22,8 +23,12 @@ ignore = "0.4"
 proptest = "1.12"
 rayon = "1.12"
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
+# Pinned exactly: repositories must stay readable by plain restic (ADR 0005),
+# so every rustic update is a deliberate, tested change.
+rustic_core = "=0.14.0"
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
+tempfile = "3.27"
 thiserror = "2.0"
 toml = "1.2"
 toml_edit = "0.25"
@@ -32,3 +37,10 @@ sietch-types = { path = "crates/sietch-types" }
 sietch-config = { path = "crates/sietch-config" }
 sietch-rules = { path = "crates/sietch-rules" }
 sietch-walk = { path = "crates/sietch-walk" }
+sietch-repo = { path = "crates/sietch-repo" }
+
+# rustic hashes, encrypts and compresses: unoptimised, a test backup of a few
+# megabytes takes many seconds. Dependencies change rarely, so optimising
+# them costs a one-off build.
+[profile.dev.package."*"]
+opt-level = 2
