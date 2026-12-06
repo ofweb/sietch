@@ -50,6 +50,12 @@ pub enum RepoError {
     WrongPassword { location: String },
     #[error(transparent)]
     Storage(#[from] StorageError),
+    #[error("there's no snapshot `{0}`")]
+    NoSnapshot(String),
+    #[error("`{0}` isn't in the snapshot")]
+    NotInSnapshot(String),
+    #[error("{} isn't empty; restore into a new or empty folder", .0.display())]
+    TargetNotEmpty(std::path::PathBuf),
     #[error("nothing is selected to back up")]
     NothingSelected,
     #[error("`{0}` isn't a time a snapshot can have")]
@@ -176,6 +182,10 @@ impl Destination {
 }
 
 impl Repo {
+    pub(crate) fn rustic_ref(&self) -> &Repository<OpenStatus> {
+        &self.repo
+    }
+
     pub(crate) fn into_rustic(self) -> Repository<OpenStatus> {
         self.repo
     }

@@ -20,6 +20,8 @@ clap = { version = "4.6", features = ["derive"] }
 exn = "0.3"
 globset = { version = "0.4", default-features = false }
 ignore = "0.4"
+# The version rustic uses, for formatting the times it records.
+jiff = "0.2.46"
 proptest = "1.12"
 rayon = "1.12"
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }

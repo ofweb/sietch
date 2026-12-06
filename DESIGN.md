@@ -715,6 +715,10 @@ destination.
 - **Restore to a path** on this computer. By default it restores to a new
   folder; overwriting in place needs explicit confirmation. Restores are
   `urgent` jobs.
+  `sietch restore <snapshot> [path...] --to <folder>` refuses a folder that
+  isn't empty, and puts each path at its full original path below it.
+  Contents, modification times, modes and symlinks come back; ownership
+  doesn't, so the files belong to whoever restores them.
 
 ---
 

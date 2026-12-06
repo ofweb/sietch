@@ -408,4 +408,100 @@ fn run_backs_up_exactly_the_rule_selection() {
 
     let out = sandbox.sietch_with(&["run", "nope"], &password);
     assert!(stderr(&out).contains("there is no plan `nope`; plans: docs"));
+
+    let listed = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["plan"], "docs");
+    assert_eq!(listed[0]["destination"], "nas");
+    assert_eq!(listed[1]["files"], 4);
+    let text = stdout(&sandbox.sietch_with(&["snapshots", "--plan", "docs"], &password));
+    assert!(
+        text.contains(&listed[1]["id"].as_str().unwrap()[..8]),
+        "{text}"
+    );
+
+    // Restored, the latest snapshot is exactly the selection, byte for byte
+    // and with its modification times.
+    let to = sandbox.home().join("restored");
+    let out = sandbox.sietch_with(
+        &[
+            "restore",
+            "latest",
+            "--plan",
+            "docs",
+            "--to",
+            to.to_str().unwrap(),
+        ],
+        &password,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("Restored 4 files"),
+        "{}",
+        stdout(&out)
+    );
+    let copy = to.join(documents.strip_prefix("/").unwrap());
+    let mut restored = Vec::new();
+    collect_files(&copy, &copy, &mut restored);
+    assert_eq!(
+        restored,
+        [
+            "[draft] *final*?.txt",
+            "a.txt",
+            "proj/src/main.rs",
+            "proj/target/NOTES.md",
+        ]
+    );
+    for file in &restored {
+        let (original, copy) = (documents.join(file), copy.join(file));
+        assert_eq!(
+            fs::read(&original).unwrap(),
+            fs::read(&copy).unwrap(),
+            "{file}"
+        );
+        assert_eq!(
+            fs::metadata(&original).unwrap().modified().unwrap(),
+            fs::metadata(&copy).unwrap().modified().unwrap(),
+            "{file}"
+        );
+    }
+
+    // Never over existing files.
+    let out = sandbox.sietch_with(
+        &[
+            "restore",
+            "latest",
+            "--plan",
+            "docs",
+            "--to",
+            to.to_str().unwrap(),
+        ],
+        &password,
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("isn't empty"), "{}", stderr(&out));
+}
+
+/// Files below `dir`, relative to `base`, sorted.
+fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_files(base, &path, out);
+        } else {
+            out.push(
+                path.strip_prefix(base)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+    }
+    out.sort();
 }

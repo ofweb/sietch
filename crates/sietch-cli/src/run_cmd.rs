@@ -9,13 +9,13 @@ use std::time::Duration;
 use clap::Args;
 use exn::{Exn, ResultExt};
 use serde::Serialize;
-use sietch_repo::{BackupRequest, BackupSummary, Destination, Progress};
+use sietch_repo::{BackupRequest, BackupSummary, Progress};
 use sietch_rules::tilde;
 use sietch_secrets::{Env as SecretEnv, Resolver};
 use sietch_types::PlanId;
 use sietch_walk::Walker;
 
-use crate::{CliError, Env};
+use crate::{CliError, Env, count};
 
 /// Some paths couldn't be read: the snapshot was made without them.
 const INCOMPLETE: u8 = 3;
@@ -67,7 +67,6 @@ pub fn run(env: &Env, args: &RunArgs) -> Result<ExitCode, Exn<CliError>> {
         )));
     };
     let dest_id = &plan_config.destination;
-    let dest_config = &loaded.config.destination[dest_id];
     let engine = &loaded.engine;
     let index = engine
         .plan_index(plan)
@@ -81,15 +80,10 @@ pub fn run(env: &Env, args: &RunArgs) -> Result<ExitCode, Exn<CliError>> {
         )));
     }
 
-    let storage = dest_config.storage(&env.home).map_err(|problem| {
-        Exn::new(CliError::new(format!("destination `{dest_id}`: {problem}")))
-    })?;
-    let destination = Destination::from_config(&storage);
     let failed = || CliError::new(format!("can't back up plan `{plan}` to `{dest_id}`"));
-    let password = Resolver::new(SecretEnv::process())
-        .resolve(&dest_config.password)
-        .or_raise(failed)?;
-    let repo = destination.open(password.expose()).or_raise(failed)?;
+    let secrets = Resolver::new(SecretEnv::process());
+    let repo =
+        crate::dest_cmd::open_repo(env, &loaded.config, dest_id, &secrets).or_raise(failed)?;
 
     let progress = Arc::new(Progress::default());
     let request = BackupRequest {
@@ -212,13 +206,5 @@ fn print_summary(
             tilde(&entry.path, &env.home),
             entry.error
         );
-    }
-}
-
-fn count(n: u64, noun: &str) -> String {
-    if n == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{n} {noun}s")
     }
 }

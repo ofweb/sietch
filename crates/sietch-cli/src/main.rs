@@ -6,6 +6,7 @@ mod files;
 mod preview_cmd;
 mod rules_cmd;
 mod run_cmd;
+mod snapshots_cmd;
 mod table;
 
 use std::path::PathBuf;
@@ -47,6 +48,10 @@ enum Command {
     Rules(rules_cmd::RulesCommand),
     /// Back up what a plan's rules select, now.
     Run(run_cmd::RunArgs),
+    /// List snapshots: when each backup was made, of what, and where.
+    Snapshots(snapshots_cmd::SnapshotsArgs),
+    /// Get files back from a snapshot, into a new folder.
+    Restore(snapshots_cmd::RestoreArgs),
 }
 
 /// An error for people: a message, with causes attached by `exn`.
@@ -75,6 +80,15 @@ impl Env {
     /// The clock, read once so every path in a command sees the same time.
     pub const fn eval_context(&self) -> EvalContext {
         EvalContext { now: self.now }
+    }
+}
+
+/// `1 file`, `2 files`.
+pub fn count(n: u64, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
     }
 }
 
@@ -110,12 +124,26 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command),
         Command::Run(args) => run_cmd::run(&env, &args),
+        Command::Snapshots(args) => {
+            snapshots_cmd::snapshots(&env, &args).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Restore(args) => snapshots_cmd::restore(&env, &args).map(|()| ExitCode::SUCCESS),
     }
+}
+
+/// Prints a problem that doesn't stop the command, and what caused it.
+pub fn warn(err: &Exn<CliError>) {
+    eprintln!("warning: {err}");
+    causes(err);
 }
 
 /// Prints an error and what caused it, outermost first.
 fn report(err: &Exn<CliError>) {
     eprintln!("error: {err}");
+    causes(err);
+}
+
+fn causes(err: &Exn<CliError>) {
     let mut frame: &Frame = err.frame();
     while let Some(cause) = frame.children().first() {
         eprintln!("  caused by: {}", cause.error());

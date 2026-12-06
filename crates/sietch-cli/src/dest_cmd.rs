@@ -48,7 +48,7 @@ pub fn run(env: &Env, command: DestCommand) -> Result<(), Exn<CliError>> {
     }
 }
 
-fn destination(
+pub fn destination(
     env: &Env,
     id: &DestinationId,
     dest: &DestinationConfig,
@@ -57,6 +57,31 @@ fn destination(
         .storage(&env.home)
         .map_err(|problem| Exn::new(CliError::new(format!("destination `{id}`: {problem}"))))?;
     Ok(Destination::from_config(&storage))
+}
+
+/// Opens a configured destination's repository with its password.
+pub fn open_repo(
+    env: &Env,
+    config: &Config,
+    id: &DestinationId,
+    secrets: &Resolver,
+) -> Result<Repo, Exn<CliError>> {
+    let Some(dest) = config.destination.get(id) else {
+        let known: Vec<String> = config.destination.keys().map(ToString::to_string).collect();
+        exn::bail!(CliError::new(format!(
+            "there is no destination `{id}`; destinations: {}",
+            if known.is_empty() {
+                "none yet".to_owned()
+            } else {
+                known.join(", ")
+            }
+        )));
+    };
+    let failed = || CliError::new(format!("can't open destination `{id}`"));
+    let password = secrets.resolve(&dest.password).or_raise(failed)?;
+    destination(env, id, dest)?
+        .open(password.expose())
+        .or_raise(failed)
 }
 
 #[derive(Serialize)]
