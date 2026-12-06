@@ -663,8 +663,15 @@ mod tests {
         let (summary, repo) = repo
             .backup_keeping(&request, &Arc::new(Progress::default()))
             .unwrap();
+        // Folders above the source, like `/tmp`, change as other tests run.
+        let below = |listed: Vec<sietch_catalog::Listed>| -> Vec<_> {
+            listed
+                .into_iter()
+                .filter(|l| l.path.starts_with(&setup.src))
+                .collect()
+        };
         let again = repo.listing(&summary.snapshot).unwrap();
-        assert_eq!(again, listed);
+        assert_eq!(below(again), below(listed));
 
         // A repository's key is the same however it's opened.
         let key = setup.dest.open(PASSWORD).unwrap().master_key();

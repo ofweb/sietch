@@ -150,7 +150,7 @@ and finds what tests miss, but no milestone depends on it.
   [ADR 0010](docs/adr/0010-records-keys-and-sync.md)). A device is named by
   `[device] id` or its hostname, and signs with a key kept beside its config.
   New: `sietch sync`, `sietch ls`, `sietch history <path>`. An end-to-end
-  test makes fifteen runs with changes in between, deletes the device's data,
+  test makes thirteen runs with changes in between, deletes the device's data,
   syncs, and gets the same `status`, `ls` and `history`; a second device
   reads the first one's catalog and refuses a tampered record and one out of
   order; every repository passes `restic check`.
