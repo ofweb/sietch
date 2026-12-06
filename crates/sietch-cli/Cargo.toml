@@ -15,13 +15,18 @@ workspace = true
 [dependencies]
 clap = { workspace = true, features = ["derive", "env"] }
 exn.workspace = true
+jiff.workspace = true
 sietch-config.workspace = true
+sietch-repo.workspace = true
 sietch-rules.workspace = true
+sietch-secrets.workspace = true
 sietch-types.workspace = true
 sietch-walk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 serde_json.workspace = true

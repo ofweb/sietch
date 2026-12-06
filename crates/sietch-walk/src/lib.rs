@@ -6,7 +6,6 @@
 //! Subfolders are walked in parallel with rayon.
 
 use std::fs::{self, Metadata};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -158,7 +157,7 @@ impl<'e> Walker<'e> {
             } else {
                 ByteSize::from_bytes(meta.len())
             },
-            mtime: Some(UnixTime::from_secs(meta.mtime())),
+            mtime: mtime(meta),
             markers: if is_dir && !engine.markers().is_empty() {
                 markers_of(engine, path)
             } else {
@@ -214,49 +213,75 @@ impl<'e> Walker<'e> {
         let nodes = roots
             .par_iter()
             .map(|root| {
-                let (cov, gitignores) = self.context_above(root);
-                let node = match fs::symlink_metadata(root) {
-                    Ok(meta) => self.walk(root, &meta, &cov, &gitignores),
-                    Err(err) => self.builder.unreadable(
-                        root.clone(),
-                        FileKind::Dir,
-                        Outcome::NOT_SELECTED,
-                        err.to_string(),
-                    ),
-                };
+                let node = self
+                    .walk_root(root, &PreviewVisit(&self.builder))
+                    .unwrap_or_else(|err| {
+                        self.builder.unreadable(
+                            root.clone(),
+                            FileKind::Dir,
+                            Outcome::NOT_SELECTED,
+                            err.to_string(),
+                        )
+                    });
                 (root.clone(), node)
             })
             .collect();
         self.builder.finish(nodes)
     }
 
-    fn walk(
+    /// Walks each of `roots` and lists what goes to the plan at `plan` (an
+    /// index into [`Engine::plans`]).
+    pub fn select(&self, roots: &[String], plan: usize) -> Selection {
+        let visit = SelectVisit { plan };
+        let found: Vec<(&String, Result<Found, std::io::Error>)> = roots
+            .par_iter()
+            .map(|root| (root, self.walk_root(root, &visit)))
+            .collect();
+        let mut selection = Selection::default();
+        for (root, found) in found {
+            match found {
+                Ok(found) => {
+                    if !found.paths.is_empty() {
+                        selection.roots.push(root.clone());
+                    }
+                    selection.paths.extend(found.paths);
+                    selection.unreadable.extend(found.unreadable);
+                }
+                Err(err) => selection.unreadable.push((root.clone(), err.to_string())),
+            }
+        }
+        selection
+    }
+
+    fn walk_root<V: Visit>(&self, root: &str, visit: &V) -> std::io::Result<V::Node> {
+        let (cov, gitignores) = self.context_above(root);
+        let meta = fs::symlink_metadata(root)?;
+        Ok(self.walk(root, &meta, &cov, &gitignores, visit))
+    }
+
+    fn walk<V: Visit>(
         &self,
         path: &str,
         meta: &Metadata,
         parent: &Coverage,
         gitignores: &Gitignores,
-    ) -> PreviewNode {
+        visit: &V,
+    ) -> V::Node {
         let info = self.info(path, Some(meta), gitignores);
-        let name = file_name(path).to_owned();
         let engine = self.engine();
         if info.kind != FileKind::Dir {
             let outcome = engine.outcome(parent, &info.meta(), &self.ctx);
-            return self.builder.file(name, info.kind, info.size, outcome);
+            return visit.file(&info, outcome);
         }
 
         let cov = engine.cover(parent, &info.meta(), &self.ctx);
         let outcome = engine.outcome_of(&cov);
         if !engine.should_descend(path, &outcome) {
-            return self.builder.not_walked(name, outcome);
+            return visit.not_walked(path, outcome);
         }
         let entries = match fs::read_dir(path) {
             Ok(entries) => entries,
-            Err(err) => {
-                return self
-                    .builder
-                    .unreadable(name, FileKind::Dir, outcome, err.to_string());
-            }
+            Err(err) => return visit.unreadable(path, FileKind::Dir, outcome, err.to_string()),
         };
         let inner = if engine.uses_gitignore() {
             gitignores.enter(path)
@@ -270,12 +295,7 @@ impl<'e> Walker<'e> {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(err) => {
-                    children.push(self.builder.unreadable(
-                        String::new(),
-                        FileKind::File,
-                        outcome,
-                        err.to_string(),
-                    ));
+                    children.push(visit.unreadable(path, FileKind::File, outcome, err.to_string()));
                     continue;
                 }
             };
@@ -287,15 +307,10 @@ impl<'e> Walker<'e> {
                 Ok(meta) => {
                     let info = self.info(&child, Some(&meta), &inner);
                     let child_outcome = engine.outcome(&cov, &info.meta(), &self.ctx);
-                    children.push(self.builder.file(
-                        file_name(&child).to_owned(),
-                        info.kind,
-                        info.size,
-                        child_outcome,
-                    ));
+                    children.push(visit.file(&info, child_outcome));
                 }
-                Err(err) => children.push(self.builder.unreadable(
-                    file_name(&child).to_owned(),
+                Err(err) => children.push(visit.unreadable(
+                    &child,
                     FileKind::File,
                     outcome,
                     err.to_string(),
@@ -304,8 +319,124 @@ impl<'e> Walker<'e> {
         }
         children.par_extend(
             dirs.into_par_iter()
-                .map(|(child, meta)| self.walk(&child, &meta, &cov, &inner)),
+                .map(|(child, meta)| self.walk(&child, &meta, &cov, &inner, visit)),
         );
-        self.builder.dir(name, outcome, children)
+        visit.dir(&info, outcome, children)
     }
+}
+
+/// What a walk makes of each path it meets.
+trait Visit: Sync {
+    type Node: Send;
+    fn file(&self, info: &PathInfo, outcome: Outcome) -> Self::Node;
+    fn dir(&self, info: &PathInfo, outcome: Outcome, children: Vec<Self::Node>) -> Self::Node;
+    /// A folder the rules leave out entirely, so it wasn't read.
+    fn not_walked(&self, path: &str, outcome: Outcome) -> Self::Node;
+    /// For an entry of a folder that couldn't be read, `path` is the folder.
+    fn unreadable(&self, path: &str, kind: FileKind, outcome: Outcome, error: String)
+    -> Self::Node;
+}
+
+struct PreviewVisit<'b, 'e>(&'b PreviewBuilder<'e>);
+
+impl Visit for PreviewVisit<'_, '_> {
+    type Node = PreviewNode;
+
+    fn file(&self, info: &PathInfo, outcome: Outcome) -> PreviewNode {
+        let name = file_name(&info.path).to_owned();
+        self.0.file(name, info.kind, info.size, outcome)
+    }
+
+    fn dir(&self, info: &PathInfo, outcome: Outcome, children: Vec<PreviewNode>) -> PreviewNode {
+        self.0
+            .dir(file_name(&info.path).to_owned(), outcome, children)
+    }
+
+    fn not_walked(&self, path: &str, outcome: Outcome) -> PreviewNode {
+        self.0.not_walked(file_name(path).to_owned(), outcome)
+    }
+
+    fn unreadable(
+        &self,
+        path: &str,
+        kind: FileKind,
+        outcome: Outcome,
+        error: String,
+    ) -> PreviewNode {
+        self.0
+            .unreadable(file_name(path).to_owned(), kind, outcome, error)
+    }
+}
+
+/// The paths a walk selected for one plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// The walk's roots that hold anything selected.
+    pub roots: Vec<String>,
+    /// Selected files, folders and symlinks, in no particular order. A
+    /// selected folder's contents are listed too, as far as they're
+    /// selected themselves.
+    pub paths: Vec<String>,
+    /// Paths that couldn't be read, and why.
+    pub unreadable: Vec<(String, String)>,
+}
+
+#[derive(Default)]
+struct Found {
+    paths: Vec<String>,
+    unreadable: Vec<(String, String)>,
+}
+
+struct SelectVisit {
+    plan: usize,
+}
+
+impl Visit for SelectVisit {
+    type Node = Found;
+
+    fn file(&self, info: &PathInfo, outcome: Outcome) -> Found {
+        let mut found = Found::default();
+        if outcome.goes_to(self.plan) {
+            found.paths.push(info.path.clone());
+        }
+        found
+    }
+
+    fn dir(&self, info: &PathInfo, outcome: Outcome, children: Vec<Found>) -> Found {
+        let mut found = self.file(info, outcome);
+        for child in children {
+            found.paths.extend(child.paths);
+            found.unreadable.extend(child.unreadable);
+        }
+        found
+    }
+
+    fn not_walked(&self, path: &str, outcome: Outcome) -> Found {
+        // Only folders whose contents can't be selected are skipped, but the
+        // folder itself may still be.
+        let mut found = Found::default();
+        if outcome.goes_to(self.plan) {
+            found.paths.push(path.to_owned());
+        }
+        found
+    }
+
+    fn unreadable(&self, path: &str, _kind: FileKind, _outcome: Outcome, error: String) -> Found {
+        // Folders are only read where something could be selected, so every
+        // failure may have lost something.
+        Found {
+            paths: Vec::new(),
+            unreadable: vec![(path.to_owned(), error)],
+        }
+    }
+}
+
+/// The modification time in whole seconds, before or after 1970.
+fn mtime(meta: &Metadata) -> Option<UnixTime> {
+    let modified = meta.modified().ok()?;
+    let secs = match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).ok()?,
+        Err(before) => -i64::try_from(before.duration().as_secs()).ok()?,
+    };
+    Some(UnixTime::from_secs(secs))
 }

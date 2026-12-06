@@ -280,13 +280,22 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   device (later also the home lab) holds keys that can delete. It runs
   cleanup (rustic's two-phase prune: mark, then delete on a later run, so
   backups running meanwhile are safe) and scheduled checks.
+- **Retention means what it means in restic**: `daily = 7` keeps the newest
+  snapshot of each of the last 7 days that have one, judged per device
+  (host), and only among the plan's own snapshots. A retention that keeps
+  nothing is a config error, not a way to delete everything.
 - **Held runs**: a run where a large share of files changed or became
   unreadable is published as **held** and raises an alert. Cleanup keeps
   every snapshot before a held run until the administrator releases it.
 - **Same chunker everywhere**: every destination of a setup is created with
   the same chunker parameters, so equal files get equal chunks (and an equal
   content hash in the catalog) in every destination, and snapshots can be
-  copied between destinations.
+  copied between destinations. `sietch dest init` takes them from the first
+  destination (by name) that already holds a repository, and refuses while
+  another can't be reached, unless told that one holds none.
+- **No folder on a missing disk**: a `local` destination's folder is created
+  only inside a folder that exists, so an unplugged disk is reported as
+  unreachable instead of filling the system disk.
 - **Gateway (later)**: the home lab runs an append-only REST server; devices
   back up through it over the tailnet, and only it holds provider keys. It
   points at the same repositories, so adding it needs no migration.
@@ -537,8 +546,16 @@ hands rustic exactly the files and folders the plan gets, in sorted,
 depth-first order. There are no restic excludes or exclude files, so nothing
 has to be escaped or translated.
 
-- The snapshot's `paths` are the plan's roots, so it stays small and the
-  previous snapshot of the plan is found as the parent.
+- The snapshot's `paths` are the plan's roots that hold anything selected.
+  It is tagged `sietch:plan=<plan>`, and the latest snapshot with the same
+  host and tag is the parent.
+- Folders above selected paths are added with their real metadata, so a file
+  kept inside a left-out folder restores into a folder that looks like the
+  original.
+- Metadata comes from rustic's own mapping, read right before each file is
+  backed up, so snapshots match `restic backup`'s (symlinks stay symlinks).
+- `sietch run` exits with 3 when some paths couldn't be read: the snapshot
+  exists, without them.
 - Unchanged files (same size, mtime and inode as in the parent) aren't read
   again.
 - A file that disappears between the walk and the backup is skipped and
@@ -702,6 +719,10 @@ destination.
 - **Restore to a path** on this computer. By default it restores to a new
   folder; overwriting in place needs explicit confirmation. Restores are
   `urgent` jobs.
+  `sietch restore <snapshot> [path...] --to <folder>` refuses a folder that
+  isn't empty, and puts each path at its full original path below it.
+  Contents, modification times, modes and symlinks come back; ownership
+  doesn't, so the files belong to whoever restores them.
 
 ---
 
@@ -1004,3 +1025,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-06 | Local folders don't protect against ransomware, and sietch accepts that. |
 | 2026-12-06 | Every destination is a storage plugin (`plugin = "local"` + `path`); `local` is shipped and native until the plugin host lands. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |
 | 2026-12-06 | Every milestone ends with automated end-to-end tests that run in CI (several devices simulated with separate homes sharing a destination folder), so progress doesn't wait on manual testing. M1 is done. |
+| 2026-12-06 | A new destination copies its chunker parameters from the first destination that holds a repository; `local` folders are only created where their parent exists. |

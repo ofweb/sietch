@@ -26,12 +26,21 @@ impl Sandbox {
     }
 
     fn sietch(&self, args: &[&str]) -> Output {
+        self.sietch_with(args, &[])
+    }
+
+    fn sietch_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sietch"))
             .args(args)
             .env("HOME", self.0.join("home"))
             .env("SIETCH_CONFIG_DIR", self.0.join("config"))
+            .envs(vars.iter().copied())
             .output()
             .unwrap()
+    }
+
+    fn write_config(&self, text: &str) {
+        fs::write(self.0.join("config/sietch.toml"), text).unwrap();
     }
 
     fn config(&self) -> String {
@@ -163,4 +172,376 @@ fn config_problems_point_at_lines() {
         "{}",
         stderr(&out)
     );
+}
+
+const DESTINATIONS: &str = r#"[destination.nas]
+plugin = "local"
+path = "~/nas/sietch"
+password = "env://NAS_PASSWORD"
+
+[destination.usb]
+plugin = "local"
+path = "~/usb/sietch"
+password = "env://USB_PASSWORD"
+"#;
+
+const PASSWORDS: [(&str, &str); 2] = [("NAS_PASSWORD", "nas pw"), ("USB_PASSWORD", "usb pw")];
+
+fn json(output: &Output) -> serde_json::Value {
+    assert!(output.status.success(), "{}", stderr(output));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
+    let sandbox = Sandbox::new("dest");
+    sandbox.write_config(DESTINATIONS);
+    let home = sandbox.home().join("home");
+
+    // Neither disk is plugged in.
+    let listed = json(&sandbox.sietch(&["dest", "ls", "--json"]));
+    assert_eq!(listed[0]["name"], "nas");
+    assert_eq!(listed[0]["plugin"], "local");
+    assert_eq!(listed[0]["settings"]["path"], "~/nas/sietch");
+    assert_eq!(listed[0]["state"], "unreachable");
+    let out = sandbox.sietch_with(&["dest", "init", "nas"], &PASSWORDS);
+    assert!(!out.status.success());
+    assert!(
+        !home.join("nas/sietch").exists(),
+        "made a folder where the disk should be"
+    );
+
+    // The NAS is mounted; the USB disk still isn't, so it can't be asked
+    // for chunker settings it might already have.
+    fs::create_dir(home.join("nas")).unwrap();
+    let out = sandbox.sietch_with(&["dest", "init", "nas"], &PASSWORDS);
+    assert!(
+        stderr(&out).contains("can't reach `usb` to reuse its chunker settings"),
+        "{}",
+        stderr(&out)
+    );
+    let nas = json(&sandbox.sietch_with(
+        &["dest", "init", "nas", "--json", "--new-chunker-params"],
+        &PASSWORDS,
+    ));
+    assert_eq!(nas["version"], 2);
+    assert_eq!(nas["chunker_params_from"], serde_json::Value::Null);
+
+    fs::create_dir(home.join("usb")).unwrap();
+    let listed = json(&sandbox.sietch(&["dest", "ls", "--json"]));
+    assert_eq!(listed[0]["state"], "ready");
+    assert_eq!(listed[1]["state"], "empty");
+
+    let usb = json(&sandbox.sietch_with(&["dest", "init", "usb", "--json"], &PASSWORDS));
+    assert_eq!(usb["chunker_params_from"], "nas");
+    assert_eq!(usb["chunker_polynomial"], nas["chunker_polynomial"]);
+
+    // Plain restic sees the same: each repository opens with its own
+    // password and has the shared polynomial.
+    for (name, password) in [("nas", "nas pw"), ("usb", "usb pw")] {
+        let restic = Command::new("restic")
+            .args(["--no-cache", "--repo"])
+            .arg(home.join(name).join("sietch"))
+            .args(["cat", "config"])
+            .env("RESTIC_PASSWORD", password)
+            .output();
+        match restic {
+            Ok(out) => {
+                let config = json(&out);
+                assert_eq!(config["chunker_polynomial"], nas["chunker_polynomial"]);
+            }
+            Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+                eprintln!("skipping the plain restic check: {err}");
+                break;
+            }
+            Err(err) => panic!("restic is required here: {err}"),
+        }
+    }
+
+    let out = sandbox.sietch_with(&["dest", "init", "usb"], &PASSWORDS);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("destination `usb` already holds a repository"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = sandbox.sietch(&["dest", "ls"]);
+    let text = stdout(&out);
+    assert!(
+        text.contains("nas   local   path=~/nas/sietch  ready"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_missing_password_names_its_reference() {
+    let sandbox = Sandbox::new("dest-secret");
+    sandbox.write_config(DESTINATIONS);
+    fs::create_dir(sandbox.home().join("home/nas")).unwrap();
+    fs::create_dir(sandbox.home().join("home/usb")).unwrap();
+    let out = sandbox.sietch(&["dest", "init", "nas"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("can't initialise destination `nas`"), "{err}");
+    assert!(err.contains("env://NAS_PASSWORD"), "{err}");
+    assert!(!sandbox.home().join("home/nas/sietch/config").exists());
+}
+
+const RUN_CONFIG: &str = r#"[destination.nas]
+plugin = "local"
+path = "~/nas/sietch"
+password = "env://NAS_PASSWORD"
+
+[plan.docs]
+destination = "nas"
+schedule = "daily"
+retention = { last = 1 }
+
+[[rule]]
+name = "documents"
+match = "glob:~/Documents/**"
+action = "include"
+to = ["docs"]
+
+[[rule]]
+name = "build output"
+match = "name:target"
+action = "exclude"
+
+[[rule]]
+name = "keep the build notes"
+match = "glob:~/Documents/proj/target/NOTES.md"
+action = "include"
+"#;
+
+/// The done event of `sietch run --json`: its last line.
+fn run_result(output: &Output) -> serde_json::Value {
+    let text = stdout(output);
+    let last = text.lines().last().unwrap_or_default();
+    serde_json::from_str(last).unwrap_or_else(|err| panic!("{err}: {text}{}", stderr(output)))
+}
+
+/// Paths in the latest snapshot, below `below`, as plain restic lists them;
+/// `None` when restic isn't installed (CI requires it).
+fn restic_ls(repo: &Path, password: &str, below: &Path) -> Option<Vec<String>> {
+    let out = match Command::new("restic")
+        .args(["--no-cache", "--repo"])
+        .arg(repo)
+        .args(["ls", "--json", "latest"])
+        .env("RESTIC_PASSWORD", password)
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+            eprintln!("skipping the plain restic check: {err}");
+            return None;
+        }
+        Err(err) => panic!("restic is required here: {err}"),
+    };
+    assert!(out.status.success(), "{}", stderr(&out));
+    let below = below.to_str().unwrap();
+    let mut paths: Vec<String> = stdout(&out)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|node| node["path"].as_str().map(str::to_owned))
+        .filter_map(|path| path.strip_prefix(below).map(str::to_owned))
+        .collect();
+    paths.sort();
+    Some(paths)
+}
+
+#[test]
+fn back_up_list_restore_and_clean_up() {
+    let sandbox = Sandbox::new("run");
+    sandbox.write_config(RUN_CONFIG);
+    let home = sandbox.home().join("home");
+    for file in [
+        "Documents/proj/target/NOTES.md",
+        "Documents/[draft] *final*?.txt",
+    ] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::write(home.join(file), file).unwrap();
+    }
+    fs::create_dir(home.join("nas")).unwrap();
+    let password = [("NAS_PASSWORD", "nas pw")];
+    let out = sandbox.sietch_with(&["dest", "init", "nas"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let out = sandbox.sietch_with(&["run", "docs", "--json"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let first = run_result(&out);
+    assert_eq!(first["event"], "done");
+    assert_eq!(first["plan"], "docs");
+    // a.txt, proj/src/main.rs, NOTES.md and the draft.
+    assert_eq!(first["files_new"], 4);
+    assert_eq!(first["files_read"], 4);
+    assert_eq!(first["paths"][0], home.join("Documents").to_str().unwrap());
+
+    let documents = home.join("Documents");
+    if let Some(paths) = restic_ls(&home.join("nas/sietch"), "nas pw", &documents) {
+        assert_eq!(
+            paths,
+            [
+                "",
+                "/[draft] *final*?.txt",
+                "/a.txt",
+                "/proj",
+                "/proj/src",
+                "/proj/src/main.rs",
+                "/proj/target",
+                "/proj/target/NOTES.md",
+            ]
+        );
+    }
+
+    // One changed file (a different size, so the change shows within the
+    // same second): only it is read.
+    fs::write(home.join("Documents/a.txt"), "changed since the last run").unwrap();
+    let out = sandbox.sietch_with(&["run", "docs"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("files: 0 new, 1 changed, 3 unchanged"),
+        "{text}"
+    );
+    assert!(text.contains("read 1 file ("), "{text}");
+
+    let out = sandbox.sietch_with(&["run", "nope"], &password);
+    assert!(stderr(&out).contains("there is no plan `nope`; plans: docs"));
+
+    let listed = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["plan"], "docs");
+    assert_eq!(listed[0]["destination"], "nas");
+    assert_eq!(listed[1]["files"], 4);
+    let text = stdout(&sandbox.sietch_with(&["snapshots", "--plan", "docs"], &password));
+    assert!(
+        text.contains(&listed[1]["id"].as_str().unwrap()[..8]),
+        "{text}"
+    );
+
+    // Restored, the latest snapshot is exactly the selection, byte for byte
+    // and with its modification times.
+    let to = sandbox.home().join("restored");
+    let out = sandbox.sietch_with(
+        &[
+            "restore",
+            "latest",
+            "--plan",
+            "docs",
+            "--to",
+            to.to_str().unwrap(),
+        ],
+        &password,
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("Restored 4 files"),
+        "{}",
+        stdout(&out)
+    );
+    let copy = to.join(documents.strip_prefix("/").unwrap());
+    let mut restored = Vec::new();
+    collect_files(&copy, &copy, &mut restored);
+    assert_eq!(
+        restored,
+        [
+            "[draft] *final*?.txt",
+            "a.txt",
+            "proj/src/main.rs",
+            "proj/target/NOTES.md",
+        ]
+    );
+    for file in &restored {
+        let (original, copy) = (documents.join(file), copy.join(file));
+        assert_eq!(
+            fs::read(&original).unwrap(),
+            fs::read(&copy).unwrap(),
+            "{file}"
+        );
+        assert_eq!(
+            fs::metadata(&original).unwrap().modified().unwrap(),
+            fs::metadata(&copy).unwrap().modified().unwrap(),
+            "{file}"
+        );
+    }
+
+    // Never over existing files.
+    let out = sandbox.sietch_with(
+        &[
+            "restore",
+            "latest",
+            "--plan",
+            "docs",
+            "--to",
+            to.to_str().unwrap(),
+        ],
+        &password,
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("isn't empty"), "{}", stderr(&out));
+
+    // Retention keeps the last snapshot only.
+    let out = sandbox.sietch_with(&["cleanup", "docs", "--dry-run"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(
+            "Would remove 1 snapshot of plan `docs` in `nas`, keeping 1 snapshot (1 last)"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let cleaned = json(&sandbox.sietch_with(&["cleanup", "docs", "--json"], &password));
+    assert_eq!(cleaned["removed"][0]["id"], listed[0]["id"]);
+    assert_eq!(cleaned["kept"][0]["id"], listed[1]["id"]);
+    let left = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    if let Some(check) = restic_check(&home.join("nas/sietch"), "nas pw") {
+        assert!(check.contains("no errors were found"), "{check}");
+    }
+}
+
+fn restic_check(repo: &Path, password: &str) -> Option<String> {
+    match Command::new("restic")
+        .args(["--no-cache", "--repo"])
+        .arg(repo)
+        .args(["check", "--read-data"])
+        .env("RESTIC_PASSWORD", password)
+        .output()
+    {
+        Ok(out) => {
+            assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+            Some(stdout(&out))
+        }
+        Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+            eprintln!("skipping the plain restic check: {err}");
+            None
+        }
+        Err(err) => panic!("restic is required here: {err}"),
+    }
+}
+
+/// Files below `dir`, relative to `base`, sorted.
+fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_files(base, &path, out);
+        } else {
+            out.push(
+                path.strip_prefix(base)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+    }
+    out.sort();
 }

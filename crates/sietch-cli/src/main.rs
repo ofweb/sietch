@@ -1,9 +1,13 @@
 //! The `sietch` CLI and daemon entry point.
 
+mod cleanup_cmd;
+mod dest_cmd;
 mod explain_cmd;
 mod files;
 mod preview_cmd;
 mod rules_cmd;
+mod run_cmd;
+mod snapshots_cmd;
 mod table;
 
 use std::path::PathBuf;
@@ -32,6 +36,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Remove the snapshots a plan's retention doesn't keep, and the data
+    /// only they used.
+    Cleanup(cleanup_cmd::CleanupArgs),
+    /// List destinations and create their repositories.
+    #[command(subcommand)]
+    Dest(dest_cmd::DestCommand),
     /// Show every rule that matches a path, the one that decides, and the
     /// plans it goes to.
     Explain(explain_cmd::ExplainArgs),
@@ -40,6 +50,12 @@ enum Command {
     /// List and change rules.
     #[command(subcommand)]
     Rules(rules_cmd::RulesCommand),
+    /// Back up what a plan's rules select, now.
+    Run(run_cmd::RunArgs),
+    /// List snapshots: when each backup was made, of what, and where.
+    Snapshots(snapshots_cmd::SnapshotsArgs),
+    /// Get files back from a snapshot, into a new folder.
+    Restore(snapshots_cmd::RestoreArgs),
 }
 
 /// An error for people: a message, with causes attached by `exn`.
@@ -71,6 +87,15 @@ impl Env {
     }
 }
 
+/// `1 file`, `2 files`.
+pub fn count(n: u64, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<(), Exn<CliError>> {
     let text = serde_json::to_string_pretty(value)
         .map_err(|err| Exn::new(CliError::new(format!("can't write JSON: {err}"))))?;
@@ -98,15 +123,32 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         ),
     };
     match command {
+        Command::Cleanup(args) => cleanup_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Dest(command) => dest_cmd::run(&env, command).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command),
+        Command::Run(args) => run_cmd::run(&env, &args),
+        Command::Snapshots(args) => {
+            snapshots_cmd::snapshots(&env, &args).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Restore(args) => snapshots_cmd::restore(&env, &args).map(|()| ExitCode::SUCCESS),
     }
+}
+
+/// Prints a problem that doesn't stop the command, and what caused it.
+pub fn warn(err: &Exn<CliError>) {
+    eprintln!("warning: {err}");
+    causes(err);
 }
 
 /// Prints an error and what caused it, outermost first.
 fn report(err: &Exn<CliError>) {
     eprintln!("error: {err}");
+    causes(err);
+}
+
+fn causes(err: &Exn<CliError>) {
     let mut frame: &Frame = err.frame();
     while let Some(cause) = frame.children().first() {
         eprintln!("  caused by: {}", cause.error());
