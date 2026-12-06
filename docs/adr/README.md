@@ -18,3 +18,4 @@ four-digit number and add a row to the index below.
 | [0006](0006-shared-state-as-sqlite-records.md) | Shared state as SQLite session records | accepted | 2026-12-05 |
 | [0007](0007-linux-first-then-macos-and-windows.md) | Linux first, then macOS and Windows | accepted | 2026-12-05 |
 | [0008](0008-storage-providers-as-plugins.md) | Every destination is a storage plugin | accepted | 2026-12-05 |
+| [0009](0009-the-daemon-and-its-workers.md) | The daemon owns the queue; jobs run in worker processes | accepted | 2026-12-06 |

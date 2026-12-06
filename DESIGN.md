@@ -176,14 +176,32 @@ The code is structured the way [silt](https://github.com/Urcra/silt) is:
 queue, running jobs and plan status. Everything reaches it as an `Event`:
 API requests, timer ticks, job progress, a finished walk, records from other
 devices. Long work (backups, walks, record sync) runs **off the core** and
-sends its result back as an event. Read-only "view" requests go in their own
-priority queue, so the UI stays fast while a backup runs. There are no locks
-around the queue, and its rules live in `sietch-sched` and are tested there.
+sends its result back as an event; requests that touch a repository
+(`dest ls`, `snapshots`) are answered on threads of their own, so the UI
+stays fast while a backup runs. There are no locks around the queue, and its
+rules live in `sietch-sched` and are tested there.
+
+**Jobs run in worker processes** ([ADR 0009](docs/adr/0009-the-daemon-and-its-workers.md)).
+The daemon starts `sietch worker` for each job, hands it the job and the
+destination password on stdin, and reads JSON-line progress and the result
+from its stdout. Cancelling kills the worker; a worker exits when the daemon
+goes away. Every CLI command but the rule tools (`rules`, `explain`,
+`preview`) asks the daemon, and `run`, `cleanup` and `restore` queue a job
+that `--wait` follows to the end.
 
 **The daemon starts on demand.** A `sietch.socket` systemd unit (socket
 activation) means `sietch push --wait` from a script starts the daemon if it
 isn't running. Jobs live in `local.db`, so a restart picks up the queue where
-it left off.
+it left off: a job that was running starts again, first. The units are in
+`dist/systemd/`, and `sietch daemon install` writes them for the installed
+binary.
+
+**Tests inject the clock and conditions.** With `SIETCH_TEST_CLOCK` (a file
+holding unix seconds) the daemon takes the time from that file, and
+`SIETCH_TEST_CONDITIONS` (a JSON file) its AC power and metered state;
+`SIETCH_TEST_READ_LIMIT` slows workers' reading so a test can cancel or kill
+a backup while it runs. An end-to-end test drives schedules, catch-up,
+conditions, the queue and a killed daemon with them.
 
 **Live updates use one WebSocket per browser tab.** At `GET /api/events` the
 browser subscribes to topics (`status`, `queue`, `jobs:<id>`, `rules`,
@@ -712,12 +730,15 @@ is due from the plan's history, the time and the time zone.
   its queue position (the order jobs will run in). It changes with move
   up/down, or from the position's menu: run next in its priority, move to
   the end, priority for this job. Positions move within a priority.
-- Concurrency: by default one job per destination at a time, with a
-  configurable global limit. (rustic needs no locks; the limit is about
-  bandwidth and disk.)
+- Concurrency: one job per destination at a time, and two at once in all
+  (to become a setting). (rustic needs no locks; the limit is about
+  bandwidth and disk.) A job that can't start yet (its destination is busy,
+  or a condition isn't met) doesn't hold up the jobs behind it.
 - Operations: move up/down, run next in its priority, move to the end, cancel (the backup
-  stops cleanly; uploaded data is reused next time), retry, pause
-  or resume the queue.
+  stops at once and the repository stays valid; data uploaded before the
+  index was written is removed by the next cleanup), retry, pause
+  or resume the queue. The CLI has them all: `sietch queue
+  ls|move|prio|cancel|retry|pause|resume|wait`.
 - Coalescing: a new trigger for a plan that is already queued doesn't add a
   duplicate.
 - Pipelines: jobs can have follow-ups (plan run → cleanup; later ingest →
@@ -1048,3 +1069,7 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-06 | Every destination is a storage plugin (`plugin = "local"` + `path`); `local` is shipped and native until the plugin host lands. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |
 | 2026-12-06 | Every milestone ends with automated end-to-end tests that run in CI (several devices simulated with separate homes sharing a destination folder), so progress doesn't wait on manual testing. M1 is done. |
 | 2026-12-06 | A new destination copies its chunker parameters from the first destination that holds a repository; `local` folders are only created where their parent exists. |
+| 2026-12-06 | M2 is done. M3: the daemon owns the queue and plans' history in `local.db`; every CLI command but the rule tools goes through it; jobs run in `sietch worker` processes that cancel by being killed. See [ADR 0009](docs/adr/0009-the-daemon-and-its-workers.md). |
+| 2026-12-06 | Schedules: intervals counted from the last run's start, or a local time of day or week; a plan that never ran is due at once; missed runs catch up once; failures back off from 15 minutes to 4 hours. Conditions that can't be read never make a plan wait. |
+| 2026-12-06 | `run`, `cleanup` and `restore` queue a job and return; `--wait` follows it with the same output and exit codes as before. |
+| 2026-12-06 | Tests inject the daemon's clock, conditions and read speed through `SIETCH_TEST_*` variables; the M3 end-to-end test drives the real binaries with them. |

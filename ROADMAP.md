@@ -47,15 +47,6 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-- **M3: The daemon.** `sietch daemon` as a systemd user service with socket
-  activation: a core that owns all state, schedules, conditions (AC power,
-  metered network), catch-up after sleep, and a queue whose order can be
-  changed. `local.db` for jobs and history. Every CLI command goes through the
-  daemon, and `sietch dest add|rm` edit the config.
-  *Done when:* a test runs the daemon on an injected clock: plans run on
-  schedule, a missed run catches up after a simulated sleep, a plan waits
-  while a condition isn't met, the queue reorders and cancels, and a killed
-  daemon resumes its queue on restart.
 - **M4: The catalog.** `shared.db` and records
   ([ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)): after each
   run the device publishes what it backed up (runs, file versions, plan
@@ -161,6 +152,20 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Done
 
+- **M3: The daemon.** `sietch daemon` owns the queue and each plan's
+  history in `local.db`, and runs as a socket-activated systemd user service
+  (`sietch daemon install`). Schedules (intervals, times of day and week,
+  `manual`) with catch-up after sleep and backoff after failures; conditions
+  (AC power, metered network) from `sietch-os`; a queue with priorities,
+  positions, pause, cancel and retry. Every command but the rule tools goes
+  through the daemon, and jobs run in worker processes
+  ([ADR 0009](docs/adr/0009-the-daemon-and-its-workers.md)). New:
+  `sietch status`, `sietch queue ls|move|prio|cancel|retry|pause|resume|wait`,
+  `sietch dest add|rm`, and `--wait` on `run`, `cleanup` and `restore`. An
+  end-to-end test runs the real binaries on an injected clock: plans run on
+  schedule, catch up once after a three-day jump, wait for AC power, run in
+  the order the paused queue was given, and a daemon killed mid-backup
+  resumes on restart; every repository passes `restic check`.
 - **M2: First backup, by hand.** `sietch-repo` on `rustic_core`, with the
   storage trait and the native `local` plugin
   ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)); secret
