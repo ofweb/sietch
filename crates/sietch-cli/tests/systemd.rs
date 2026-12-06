@@ -87,19 +87,20 @@ fn installed_units_are_valid() {
         "{service}"
     );
     // verify warns about unknown keys and bad values but still exits 0, so
-    // any output at all is a problem.
+    // any line about our units is a problem. It also checks the units they
+    // pull in, and those are the machine's business.
     let out = Command::new("systemd-analyze")
         .arg("verify")
         .arg(dir.join("sietch.socket"))
         .arg(dir.join("sietch.service"))
         .output()
         .unwrap();
-    assert!(
-        out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
-        "{}{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    let output = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    let ours: Vec<&str> = output
+        .lines()
+        .filter(|line| line.contains("sietch"))
+        .collect();
+    assert!(out.status.success() && ours.is_empty(), "{output}");
 }
 
 fn wait_for(path: &Path) {
