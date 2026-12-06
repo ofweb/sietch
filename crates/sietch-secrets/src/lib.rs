@@ -232,7 +232,9 @@ impl Resolver {
     }
 
     fn file_path(&self, target: &str) -> Result<String, Problem> {
-        if target.starts_with('/') {
+        if let Some(drive_path) = windows_drive_path(target) {
+            Ok(drive_path.to_owned())
+        } else if target.starts_with('/') {
             Ok(target.to_owned())
         } else if let Some(rest) = target.strip_prefix("~/") {
             let home = self.env.home().ok_or(Problem::NoHome)?;
@@ -290,6 +292,16 @@ impl Resolver {
     }
 }
 
+/// On Windows, `file:///C:/Users/me/pw` names `C:/Users/me/pw`, as file URLs
+/// do.
+fn windows_drive_path(target: &str) -> Option<&str> {
+    let path = target.strip_prefix('/')?;
+    let bytes = path.as_bytes();
+    let drive =
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/';
+    (cfg!(windows) && drive).then_some(path)
+}
+
 fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Zeroizing<Vec<u8>>> {
     thread::spawn(move || {
         let mut out = Zeroizing::new(Vec::new());
@@ -337,6 +349,14 @@ mod tests {
         SecretRef::new(s).unwrap()
     }
 
+    /// The `file://` reference for a path on this platform: `file:///tmp/pw`,
+    /// or `file:///C:/Users/me/pw` on Windows.
+    fn file_reference(path: &std::path::Path) -> SecretRef {
+        let path = path.to_str().unwrap().replace('\\', "/");
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        reference(&format!("file://{slash}{path}"))
+    }
+
     #[test]
     fn env_references_read_variables() {
         let resolver = Resolver::new(Env::process().set("SIETCH_TEST_PW", "hunter2"));
@@ -363,7 +383,7 @@ mod tests {
         let home = dir.path().to_str().unwrap();
         let resolver = Resolver::new(Env::process().set("HOME", home));
 
-        let absolute = reference(&format!("file://{home}/pw"));
+        let absolute = file_reference(&dir.path().join("pw"));
         assert_eq!(resolver.resolve(&absolute).unwrap().expose(), "s3cret");
         assert_eq!(
             resolver
@@ -410,7 +430,7 @@ mod tests {
         let resolver = Resolver::new(Env::process())
             .with_ttl(Duration::from_secs(60))
             .with_clock(move || start + *clock.lock().unwrap());
-        let pw = reference(&format!("file://{}", file.display()));
+        let pw = file_reference(&file);
 
         assert_eq!(resolver.resolve(&pw).unwrap().expose(), "first");
         std::fs::write(&file, "second").unwrap();
