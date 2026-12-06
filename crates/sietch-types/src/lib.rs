@@ -93,9 +93,9 @@ macro_rules! slug_id {
 }
 
 slug_id!(
-    /// Identifier of a machine running sietch.
-    HostId,
-    "host id"
+    /// Identifier of a device: a computer running sietch.
+    DeviceId,
+    "device id"
 );
 slug_id!(
     /// Identifier of a configured storage destination.
