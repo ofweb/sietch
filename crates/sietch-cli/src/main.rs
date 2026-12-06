@@ -1,16 +1,23 @@
 //! The `sietch` CLI and daemon entry point.
 
 mod cleanup_cmd;
+mod client;
+mod daemon_cmd;
 mod dest_cmd;
 mod explain_cmd;
 mod files;
+mod jobs;
 mod preview_cmd;
+mod queue_cmd;
 mod rules_cmd;
 mod run_cmd;
 mod snapshots_cmd;
+mod status_cmd;
 mod table;
 
 use std::path::PathBuf;
+
+use sietch_daemon::Paths;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -39,7 +46,9 @@ enum Command {
     /// Remove the snapshots a plan's retention doesn't keep, and the data
     /// only they used.
     Cleanup(cleanup_cmd::CleanupArgs),
-    /// List destinations and create their repositories.
+    /// Run the daemon, or install it as a service.
+    Daemon(daemon_cmd::DaemonArgs),
+    /// List, add and remove destinations, and create their repositories.
     #[command(subcommand)]
     Dest(dest_cmd::DestCommand),
     /// Show every rule that matches a path, the one that decides, and the
@@ -56,6 +65,35 @@ enum Command {
     Snapshots(snapshots_cmd::SnapshotsArgs),
     /// Get files back from a snapshot, into a new folder.
     Restore(snapshots_cmd::RestoreArgs),
+    /// Each plan: its last run, its next run, and what it waits for.
+    Status(status_cmd::StatusArgs),
+    /// What runs, what waits, and in which order; change it.
+    Queue(queue_cmd::QueueArgs),
+    /// Does one job for the daemon; not for people.
+    #[command(hide = true)]
+    Worker,
+}
+
+#[cfg(test)]
+impl Command {
+    /// The request this command sends the daemon, if it talks to it: the
+    /// same `request()` each command's `run` sends.
+    fn request(&self, home: &str) -> Result<Option<sietch_proto::Request>, Exn<CliError>> {
+        Ok(Some(match self {
+            Self::Run(args) => args.request(),
+            Self::Cleanup(args) => args.request(),
+            Self::Restore(args) => args.request(home)?,
+            Self::Status(args) => args.request(),
+            Self::Queue(args) => args.request(),
+            Self::Dest(command) => command.request(),
+            Self::Snapshots(args) => args.request(),
+            Self::Daemon(_)
+            | Self::Explain(_)
+            | Self::Preview(_)
+            | Self::Rules(_)
+            | Self::Worker => return Ok(None),
+        }))
+    }
 }
 
 /// An error for people: a message, with causes attached by `exn`.
@@ -71,14 +109,14 @@ impl CliError {
 
 /// What commands need from the environment.
 pub struct Env {
-    config_dir: PathBuf,
+    paths: Paths,
     home: String,
     now: UnixTime,
 }
 
 impl Env {
     pub fn read_config(&self) -> Result<ConfigFiles, Exn<CliError>> {
-        ConfigFiles::read(&self.config_dir, self.home.clone())
+        ConfigFiles::read(&self.paths.config_dir, self.home.clone())
     }
 
     /// The clock, read once so every path in a command sees the same time.
@@ -112,10 +150,13 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         println!();
         return Ok(ExitCode::SUCCESS);
     };
-    let home = files::home_dir()?;
+    if let Command::Worker = command {
+        return Ok(sietch_daemon::worker_main());
+    }
+    let paths = Paths::from_env(cli.config.as_deref()).map_err(client::exn)?;
     let env = Env {
-        config_dir: files::config_dir(cli.config.as_deref(), &home),
-        home,
+        home: paths.home.clone(),
+        paths,
         now: UnixTime::from_secs(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -123,8 +164,9 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         ),
     };
     match command {
-        Command::Cleanup(args) => cleanup_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
-        Command::Dest(command) => dest_cmd::run(&env, command).map(|()| ExitCode::SUCCESS),
+        Command::Cleanup(args) => cleanup_cmd::run(&env, &args),
+        Command::Daemon(args) => daemon_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Dest(command) => dest_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command),
@@ -132,7 +174,10 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Snapshots(args) => {
             snapshots_cmd::snapshots(&env, &args).map(|()| ExitCode::SUCCESS)
         }
-        Command::Restore(args) => snapshots_cmd::restore(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Restore(args) => snapshots_cmd::restore(&env, &args),
+        Command::Status(args) => status_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Queue(args) => queue_cmd::run(&env, &args),
+        Command::Worker => unreachable!("handled above"),
     }
 }
 
@@ -171,6 +216,78 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    /// Every request the daemon answers can be made from the CLI.
+    #[test]
+    fn every_request_has_a_command() {
+        let commands = [
+            "status",
+            "queue",
+            "queue ls",
+            "run docs --wait --priority urgent",
+            "cleanup docs --dry-run",
+            "restore latest /home/u/a --to /tmp/x --plan docs",
+            "queue wait 3",
+            "queue move 3 next",
+            "queue prio 3 background",
+            "queue cancel 3",
+            "queue retry 3",
+            "queue pause",
+            "queue resume",
+            "dest ls",
+            "dest init usb --new-chunker-params",
+            "dest add usb --path /mnt/usb --password env://PW",
+            "dest rm usb",
+            "snapshots --plan docs",
+        ];
+        let mut covered = std::collections::BTreeSet::new();
+        for line in commands {
+            let cli = Cli::try_parse_from(std::iter::once("sietch").chain(line.split(' ')))
+                .unwrap_or_else(|err| panic!("{line}: {err}"));
+            let request = cli
+                .command
+                .unwrap()
+                .request("/home/u")
+                .unwrap()
+                .unwrap_or_else(|| panic!("`{line}` sends no request"));
+            covered.insert(request.name());
+        }
+        let all: std::collections::BTreeSet<_> =
+            sietch_proto::Request::NAMES.iter().copied().collect();
+        assert_eq!(covered, all, "requests without a CLI command");
+    }
+
+    #[test]
+    fn commands_build_the_requests_they_mean() {
+        use sietch_proto::Request;
+        let request = |line: &str| {
+            Cli::try_parse_from(std::iter::once("sietch").chain(line.split(' ')))
+                .unwrap()
+                .command
+                .unwrap()
+                .request("/home/u")
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            request("queue move 3 next"),
+            Request::Move {
+                job: sietch_types::JobId::new(3),
+                to: sietch_sched::Move::Next
+            }
+        );
+        let Request::Enqueue { job, wait, .. } =
+            request("restore latest ~/a --to /tmp/x --plan docs --wait")
+        else {
+            panic!();
+        };
+        assert!(wait);
+        let sietch_sched::JobKind::Restore { paths, to, .. } = job else {
+            panic!();
+        };
+        assert_eq!(paths, ["/home/u/a"]);
+        assert_eq!(to, "/tmp/x");
+    }
 
     #[test]
     fn cli_definition_is_valid() {

@@ -15,11 +15,12 @@ workspace = true
 [dependencies]
 clap = { workspace = true, features = ["derive", "env"] }
 exn.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = ["default"] }
 sietch-config.workspace = true
-sietch-repo.workspace = true
+sietch-daemon.workspace = true
+sietch-proto.workspace = true
 sietch-rules.workspace = true
-sietch-secrets.workspace = true
+sietch-sched.workspace = true
 sietch-types.workspace = true
 sietch-walk.workspace = true
 serde.workspace = true

@@ -1,0 +1,260 @@
+//! The one protocol between the daemon and everything that talks to it: the
+//! CLI over a unix socket now, the web UI over HTTP later.
+//!
+//! On the socket, a client sends one [`Envelope`] as a JSON line; the daemon
+//! answers with any number of [`Reply::Event`] lines, then one final
+//! [`Reply::Done`] or [`Reply::Error`] line.
+
+mod results;
+mod views;
+
+use serde::{Deserialize, Serialize};
+use sietch_sched::{JobKind, Move};
+use sietch_types::{DestinationId, JobId, JobPriority, PlanId, SecretRef};
+
+pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
+pub use views::{
+    DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
+    QueueView, RunSummary, StatusView, Unreadable,
+};
+
+/// The protocol version. A client and daemon with different versions refuse
+/// each other, so an upgraded binary never misreads an old daemon.
+pub const PROTOCOL: u32 = 1;
+
+/// A request as sent: the protocol version and the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub protocol: u32,
+    pub request: Request,
+}
+
+/// Everything a client can ask of the daemon. Every variant has a CLI
+/// command; a test in `sietch-cli` checks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum Request {
+    /// Each plan: its last run, its next run and what it waits for.
+    Status,
+    /// Running and waiting jobs, and recently finished ones.
+    Queue,
+    /// Adds a job. With `wait`, progress follows as events until it ends.
+    Enqueue {
+        job: JobKind,
+        /// Instead of the job's own priority.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<JobPriority>,
+        #[serde(default)]
+        wait: bool,
+    },
+    /// Follows a job's progress until it ends.
+    Wait {
+        job: JobId,
+    },
+    Move {
+        job: JobId,
+        to: Move,
+    },
+    /// Changes one job's priority, not its plan's.
+    Prioritize {
+        job: JobId,
+        priority: JobPriority,
+    },
+    Cancel {
+        job: JobId,
+    },
+    /// Queues a finished job's work again.
+    Retry {
+        job: JobId,
+    },
+    Pause,
+    Resume,
+    /// Configured destinations, and whether each is reachable.
+    DestList,
+    /// Creates the repository in a destination.
+    DestInit {
+        destination: DestinationId,
+        #[serde(default)]
+        new_chunker_params: bool,
+    },
+    /// Adds a `local` destination to the config.
+    DestAdd {
+        destination: DestinationId,
+        path: String,
+        password: SecretRef,
+    },
+    /// Removes a destination from the config; its repository stays.
+    DestRemove {
+        destination: DestinationId,
+    },
+    Snapshots {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<PlanId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<DestinationId>,
+    },
+}
+
+impl Request {
+    /// Every request's name. The CLI's parity test checks each one has a
+    /// command; a new request must be added here, or [`Request::name`]
+    /// doesn't compile.
+    pub const NAMES: &[&str] = &[
+        "status",
+        "queue",
+        "enqueue",
+        "wait",
+        "move",
+        "prioritize",
+        "cancel",
+        "retry",
+        "pause",
+        "resume",
+        "dest_list",
+        "dest_init",
+        "dest_add",
+        "dest_remove",
+        "snapshots",
+    ];
+
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Queue => "queue",
+            Self::Enqueue { .. } => "enqueue",
+            Self::Wait { .. } => "wait",
+            Self::Move { .. } => "move",
+            Self::Prioritize { .. } => "prioritize",
+            Self::Cancel { .. } => "cancel",
+            Self::Retry { .. } => "retry",
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::DestList => "dest_list",
+            Self::DestInit { .. } => "dest_init",
+            Self::DestAdd { .. } => "dest_add",
+            Self::DestRemove { .. } => "dest_remove",
+            Self::Snapshots { .. } => "snapshots",
+        }
+    }
+}
+
+/// What a request gets back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "response", rename_all = "snake_case")]
+pub enum Response {
+    Status(StatusView),
+    Queue(QueueView),
+    /// The job that does the work: a new one, or the same work already
+    /// waiting.
+    Queued {
+        job: JobView,
+        already_waiting: bool,
+    },
+    /// A job that has ended, for `wait`.
+    Finished {
+        job: JobView,
+    },
+    Destinations {
+        destinations: Vec<DestinationView>,
+    },
+    Initialised {
+        destination: DestinationId,
+        location: String,
+        version: u32,
+        chunker_polynomial: String,
+        /// The destination whose chunker settings it reuses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chunker_params_from: Option<DestinationId>,
+    },
+    /// The config was changed: the file that was edited.
+    ConfigChanged {
+        file: String,
+    },
+    Snapshots {
+        snapshots: Vec<views::ListedSnapshot>,
+        /// Destinations that couldn't be read; the others' snapshots are
+        /// still listed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        problems: Vec<Failure>,
+    },
+    Ok,
+}
+
+/// Something that happened while a request runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// The job that does the work: a new one, or the same work already
+    /// waiting.
+    Queued {
+        job: JobId,
+        already_waiting: bool,
+    },
+    /// The job the request is following started.
+    Started {
+        job: JobId,
+    },
+    Progress {
+        job: JobId,
+        progress: ProgressView,
+    },
+}
+
+/// One line from the daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Event(Event),
+    Done(Box<Response>),
+    Error(Failure),
+}
+
+pub use views::ListedSnapshot;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_round_trip_as_json() {
+        let request = Envelope {
+            protocol: PROTOCOL,
+            request: Request::Enqueue {
+                job: JobKind::Run {
+                    plan: PlanId::new("usb-daily").unwrap(),
+                },
+                priority: None,
+                wait: true,
+            },
+        };
+        let line = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            line,
+            r#"{"protocol":1,"request":{"request":"enqueue","job":{"kind":"run","plan":"usb-daily"},"wait":true}}"#
+        );
+        assert_eq!(serde_json::from_str::<Envelope>(&line).unwrap(), request);
+    }
+
+    #[test]
+    fn names_match_the_wire_format() {
+        let request = Request::DestRemove {
+            destination: DestinationId::new("usb").unwrap(),
+        };
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["request"], request.name());
+        assert!(Request::NAMES.contains(&request.name()));
+        assert_eq!(Request::Status.name(), "status");
+    }
+
+    #[test]
+    fn replies_round_trip_as_json() {
+        let reply = Reply::Error(Failure {
+            message: "can't open destination `usb`".into(),
+            causes: vec!["it isn't plugged in".into()],
+        });
+        let line = serde_json::to_string(&reply).unwrap();
+        assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
+        let ok = serde_json::to_string(&Reply::Done(Box::new(Response::Ok))).unwrap();
+        assert_eq!(ok, r#"{"done":{"response":"ok"}}"#);
+    }
+}

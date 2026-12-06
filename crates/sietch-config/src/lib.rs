@@ -12,9 +12,14 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sietch_rules::{Engine, RuleSpec, RuleTest, TestSpec};
+pub use sietch_sched::{Schedule, When};
+pub use sietch_types::JobPriority;
 use sietch_types::{DestinationId, PlanId, PluginId, Retention, SecretRef};
 
-pub use edit::{EditError, move_rule, set_rule_enabled};
+pub use edit::{
+    EditError, add_destination, defines_destination, move_rule, remove_destination,
+    set_rule_enabled,
+};
 
 /// Top-level sietch configuration, from one file or several merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -79,21 +84,14 @@ impl DestinationConfig {
     }
 }
 
-/// Priority class for jobs queued by a plan or item.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum JobPriority {
-    Urgent,
-    #[default]
-    Normal,
-    Background,
-}
-
 /// Recurring backup plan configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanConfig {
     pub destination: DestinationId,
-    pub schedule: String,
+    pub schedule: Schedule,
+    /// Conditions the plan waits for.
+    #[serde(default)]
+    pub when: When,
     #[serde(default)]
     pub priority: JobPriority,
     /// Which snapshots cleanup keeps. Without it, cleanup removes nothing.
@@ -606,6 +604,34 @@ action = "exclude"
             [
                 "sietch.toml:1: plan `daily`: the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly"
             ]
+        );
+    }
+
+    #[test]
+    fn plans_have_schedules_and_conditions() {
+        let dest =
+            "[destination.usb]\nplugin = \"local\"\npath = \"/mnt/usb\"\npassword = \"env://PW\"\n";
+        let loaded = Config::from_toml(
+            &format!(
+                "{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"daily 03:00\"\nwhen = {{ ac_power = true }}\n"
+            ),
+            HOME,
+        )
+        .unwrap();
+        let plan = &loaded.config.plan[&PlanId::new("daily").unwrap()];
+        assert_eq!(plan.schedule.to_string(), "daily 03:00");
+        assert_eq!(plan.when.ac_power, Some(true));
+
+        let err = Config::from_toml(
+            &format!("{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"often\"\n"),
+            HOME,
+        )
+        .unwrap_err();
+        let shown = messages(&err);
+        assert_eq!(shown.len(), 1);
+        assert!(
+            shown[0].starts_with("sietch.toml:7: invalid schedule `often`"),
+            "{shown:?}"
         );
     }
 }

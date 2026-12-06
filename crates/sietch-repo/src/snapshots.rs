@@ -3,37 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use rustic_core::{LocalDestination, LsOptions, RestoreOptions, repofile::SnapshotFile};
+use sietch_proto::{RestoreSummary, SnapshotInfo};
 use sietch_types::{ByteSize, PlanId, UnixTime};
 
 use crate::{
     backup::PLAN_TAG,
     repo::{Repo, RepoError},
 };
-
-/// One snapshot, as sietch shows it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct SnapshotInfo {
-    pub id: String,
-    pub time: UnixTime,
-    pub host: String,
-    /// The plan it was made for, from its `sietch:plan=` tag. Snapshots
-    /// made by plain restic have none.
-    pub plan: Option<PlanId>,
-    pub paths: Vec<String>,
-    pub files: u64,
-    pub size: ByteSize,
-    /// What the destination grew by when it was made.
-    pub added: ByteSize,
-}
-
-/// How a restore went.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct RestoreSummary {
-    pub snapshot: String,
-    pub files: u64,
-    pub dirs: u64,
-    pub size: ByteSize,
-}
 
 pub(crate) fn plan_of(snap: &SnapshotFile) -> Option<PlanId> {
     snap.tags

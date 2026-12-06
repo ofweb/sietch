@@ -1,0 +1,19 @@
+[package]
+name = "sietch-sched"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+serde.workspace = true
+sietch-types.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+toml.workspace = true

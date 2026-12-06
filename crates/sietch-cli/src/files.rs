@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use exn::{Exn, ResultExt};
-use sietch_config::{Config, Loaded, Source};
+use sietch_config::Loaded;
 use sietch_rules::tilde;
 
 use crate::CliError;
@@ -18,58 +18,9 @@ pub struct ConfigFiles {
     pub files: Vec<(PathBuf, String)>,
 }
 
-/// Where the config lives: `--config`, then `$XDG_CONFIG_HOME/sietch`, then
-/// `~/.config/sietch`.
-pub fn config_dir(flag: Option<&Path>, home: &str) -> PathBuf {
-    if let Some(dir) = flag {
-        return dir.to_owned();
-    }
-    match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(base) if !base.is_empty() => PathBuf::from(base).join("sietch"),
-        _ => Path::new(home).join(".config/sietch"),
-    }
-}
-
-pub fn home_dir() -> Result<String, Exn<CliError>> {
-    match std::env::var("HOME") {
-        Ok(home) if home.starts_with('/') => Ok(home.trim_end_matches('/').to_owned()),
-        _ => exn::bail!(CliError::new(
-            "$HOME must be set to an absolute path, so `~` in rules means something"
-        )),
-    }
-}
-
 impl ConfigFiles {
     pub fn read(dir: &Path, home: String) -> Result<Self, Exn<CliError>> {
-        let main = dir.join("sietch.toml");
-        let text = fs::read_to_string(&main).or_raise(|| {
-            CliError::new(format!(
-                "can't read {}; create it with your plans and rules",
-                display(&main, &home)
-            ))
-        })?;
-        let mut files = vec![(main, text)];
-
-        let conf_d = dir.join("conf.d");
-        if conf_d.is_dir() {
-            let entries = fs::read_dir(&conf_d)
-                .or_raise(|| CliError::new(format!("can't list {}", display(&conf_d, &home))))?;
-            let mut extra = Vec::new();
-            for entry in entries {
-                let path = entry
-                    .or_raise(|| CliError::new(format!("can't list {}", display(&conf_d, &home))))?
-                    .path();
-                if path.extension().is_some_and(|ext| ext == "toml") {
-                    extra.push(path);
-                }
-            }
-            extra.sort();
-            for path in extra {
-                let text = fs::read_to_string(&path)
-                    .or_raise(|| CliError::new(format!("can't read {}", display(&path, &home))))?;
-                files.push((path, text));
-            }
-        }
+        let files = sietch_daemon::read_sources(dir, &home).map_err(crate::client::exn)?;
         Ok(Self {
             dir: dir.to_owned(),
             home,
@@ -93,23 +44,11 @@ impl ConfigFiles {
     /// Parses and validates the files, with `replace` standing in for one of
     /// them: how an edit is checked before it's written.
     pub fn load_with(&self, replace: Option<(&Path, &str)>) -> Result<Loaded, Exn<CliError>> {
-        let names: Vec<String> = self.files.iter().map(|(p, _)| self.name(p)).collect();
-        let sources: Vec<Source<'_>> = self
-            .files
-            .iter()
-            .zip(&names)
-            .map(|((path, text), name)| Source {
-                name,
-                text: match replace {
-                    Some((target, new)) if target == path => new,
-                    _ => text,
-                },
-            })
-            .collect();
-        Config::load(&sources, &self.home).map_err(|problems| {
+        sietch_daemon::load(&self.dir, &self.home, &self.files, replace).map_err(|failure| {
             Exn::new(CliError::new(format!(
-                "the config has problems:\n{}",
-                indent(&problems.to_string())
+                "{}:\n{}",
+                failure.message,
+                indent(&failure.causes.join("\n"))
             )))
         })
     }

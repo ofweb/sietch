@@ -47,7 +47,9 @@ step "Pure crates for wasm32-unknown-unknown"
 cargo build --target wasm32-unknown-unknown \
   -p sietch-types \
   -p sietch-config \
-  -p sietch-rules
+  -p sietch-rules \
+  -p sietch-sched \
+  -p sietch-proto
 
 step "Generated files up to date"
 # No generated files yet; CLI reference and TypeScript API checks will run here.

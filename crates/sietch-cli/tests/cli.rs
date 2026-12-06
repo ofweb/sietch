@@ -1,5 +1,7 @@
 //! The `sietch` binary against a config and home folder in a temporary folder.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -30,13 +32,29 @@ impl Sandbox {
     }
 
     fn sietch_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_sietch"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sietch"));
+        self.environment(&mut command);
+        command
             .args(args)
-            .env("HOME", self.0.join("home"))
-            .env("SIETCH_CONFIG_DIR", self.0.join("config"))
             .envs(vars.iter().copied())
             .output()
             .unwrap()
+    }
+
+    fn environment(&self, command: &mut Command) {
+        command
+            .env("HOME", self.0.join("home"))
+            .env("SIETCH_CONFIG_DIR", self.0.join("config"))
+            .env("SIETCH_HOME", self.0.join("data"))
+            .env("XDG_RUNTIME_DIR", self.0.join("run"));
+    }
+
+    /// Starts the daemon, which reads passwords from `vars`.
+    fn daemon(&self, vars: &[(&str, &str)]) -> common::Daemon {
+        common::Daemon::start(&self.0.join("run/sietch/sietch.sock"), |command| {
+            self.environment(command);
+            command.envs(vars.iter().copied());
+        })
     }
 
     fn write_config(&self, text: &str) {
@@ -196,6 +214,7 @@ fn json(output: &Output) -> serde_json::Value {
 fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
     let sandbox = Sandbox::new("dest");
     sandbox.write_config(DESTINATIONS);
+    let _daemon = sandbox.daemon(&PASSWORDS);
     let home = sandbox.home().join("home");
 
     // Neither disk is plugged in.
@@ -278,6 +297,7 @@ fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
 fn a_missing_password_names_its_reference() {
     let sandbox = Sandbox::new("dest-secret");
     sandbox.write_config(DESTINATIONS);
+    let _daemon = sandbox.daemon(&[]);
     fs::create_dir(sandbox.home().join("home/nas")).unwrap();
     fs::create_dir(sandbox.home().join("home/usb")).unwrap();
     let out = sandbox.sietch(&["dest", "init", "nas"]);
@@ -295,7 +315,7 @@ password = "env://NAS_PASSWORD"
 
 [plan.docs]
 destination = "nas"
-schedule = "daily"
+schedule = "manual"
 retention = { last = 1 }
 
 [[rule]]
@@ -315,11 +335,14 @@ match = "glob:~/Documents/proj/target/NOTES.md"
 action = "include"
 "#;
 
-/// The done event of `sietch run --json`: its last line.
-fn run_result(output: &Output) -> serde_json::Value {
+/// The job that `--wait --json` follows, from its last line.
+fn finished_job(output: &Output) -> serde_json::Value {
     let text = stdout(output);
     let last = text.lines().last().unwrap_or_default();
-    serde_json::from_str(last).unwrap_or_else(|err| panic!("{err}: {text}{}", stderr(output)))
+    let line: serde_json::Value =
+        serde_json::from_str(last).unwrap_or_else(|err| panic!("{err}: {text}{}", stderr(output)));
+    assert_eq!(line["event"], "finished", "{text}");
+    line["job"].clone()
 }
 
 /// Paths in the latest snapshot, below `below`, as plain restic lists them;
@@ -365,13 +388,15 @@ fn back_up_list_restore_and_clean_up() {
     }
     fs::create_dir(home.join("nas")).unwrap();
     let password = [("NAS_PASSWORD", "nas pw")];
-    let out = sandbox.sietch_with(&["dest", "init", "nas"], &password);
+    let _daemon = sandbox.daemon(&password);
+    let out = sandbox.sietch(&["dest", "init", "nas"]);
     assert!(out.status.success(), "{}", stderr(&out));
 
-    let out = sandbox.sietch_with(&["run", "docs", "--json"], &password);
+    let out = sandbox.sietch(&["run", "docs", "--wait", "--json"]);
     assert!(out.status.success(), "{}", stderr(&out));
-    let first = run_result(&out);
-    assert_eq!(first["event"], "done");
+    let job = finished_job(&out);
+    assert_eq!(job["state"], "succeeded");
+    let first = &job["result"];
     assert_eq!(first["plan"], "docs");
     // a.txt, proj/src/main.rs, NOTES.md and the draft.
     assert_eq!(first["files_new"], 4);
@@ -398,7 +423,7 @@ fn back_up_list_restore_and_clean_up() {
     // One changed file (a different size, so the change shows within the
     // same second): only it is read.
     fs::write(home.join("Documents/a.txt"), "changed since the last run").unwrap();
-    let out = sandbox.sietch_with(&["run", "docs"], &password);
+    let out = sandbox.sietch(&["run", "docs", "--wait"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
@@ -407,7 +432,7 @@ fn back_up_list_restore_and_clean_up() {
     );
     assert!(text.contains("read 1 file ("), "{text}");
 
-    let out = sandbox.sietch_with(&["run", "nope"], &password);
+    let out = sandbox.sietch(&["run", "nope"]);
     assert!(stderr(&out).contains("there is no plan `nope`; plans: docs"));
 
     let listed = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
@@ -428,6 +453,7 @@ fn back_up_list_restore_and_clean_up() {
     let out = sandbox.sietch_with(
         &[
             "restore",
+            "--wait",
             "latest",
             "--plan",
             "docs",
@@ -472,6 +498,7 @@ fn back_up_list_restore_and_clean_up() {
     let out = sandbox.sietch_with(
         &[
             "restore",
+            "--wait",
             "latest",
             "--plan",
             "docs",
@@ -484,7 +511,7 @@ fn back_up_list_restore_and_clean_up() {
     assert!(stderr(&out).contains("isn't empty"), "{}", stderr(&out));
 
     // Retention keeps the last snapshot only.
-    let out = sandbox.sietch_with(&["cleanup", "docs", "--dry-run"], &password);
+    let out = sandbox.sietch(&["cleanup", "docs", "--dry-run", "--wait"]);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(
         stdout(&out).contains(
@@ -493,7 +520,8 @@ fn back_up_list_restore_and_clean_up() {
         "{}",
         stdout(&out)
     );
-    let cleaned = json(&sandbox.sietch_with(&["cleanup", "docs", "--json"], &password));
+    let cleaned = finished_job(&sandbox.sietch(&["cleanup", "docs", "--wait", "--json"]));
+    let cleaned = &cleaned["result"];
     assert_eq!(cleaned["removed"][0]["id"], listed[0]["id"]);
     assert_eq!(cleaned["kept"][0]["id"], listed[1]["id"]);
     let left = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
@@ -544,4 +572,224 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
         }
     }
     out.sort();
+}
+
+/// `dest add` and `dest rm` edit the config the person wrote: their comments
+/// and layout stay, and removing what was added gives back the same text.
+#[test]
+fn destinations_are_added_and_removed_keeping_comments() {
+    let sandbox = Sandbox::new("dest-edit");
+    let original = r#"# Where backups go.
+[destination.d] # the big disk
+plugin = "local"
+path = "/backups"
+password = "env://PASSWORD"
+
+# What runs when.
+[plan.daily]
+destination = "d"
+schedule = "manual"   # by hand for now
+"#;
+    sandbox.write_config(original);
+    let _daemon = sandbox.daemon(&[]);
+
+    let out = sandbox.sietch(&[
+        "dest",
+        "add",
+        "usb",
+        "--path",
+        "/mnt/usb",
+        "--password",
+        "env://USB_PW",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "Added destination `usb` to sietch.toml; `sietch dest init usb` creates its repository.\n"
+    );
+    assert_eq!(
+        sandbox.config(),
+        r#"# Where backups go.
+[destination.d] # the big disk
+plugin = "local"
+path = "/backups"
+password = "env://PASSWORD"
+
+[destination.usb]
+plugin = "local"
+path = "/mnt/usb"
+password = "env://USB_PW"
+
+# What runs when.
+[plan.daily]
+destination = "d"
+schedule = "manual"   # by hand for now
+"#
+    );
+
+    let out = sandbox.sietch(&["dest", "ls", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let names: Vec<_> = json(&out)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dest| dest["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["d", "usb"]);
+
+    let before = sandbox.config();
+    let out = sandbox.sietch(&[
+        "dest",
+        "add",
+        "usb",
+        "--path",
+        "/elsewhere",
+        "--password",
+        "env://X",
+    ]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("destination `usb` already exists; nothing changed"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sandbox.config(), before);
+
+    let out = sandbox.sietch(&["dest", "rm", "d"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("destination `d` is used by plan `daily`; change or remove it first"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sandbox.config(), before);
+
+    let out = sandbox.sietch(&["dest", "rm", "usb"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "Removed destination `usb` from sietch.toml; its repository is still there.\n"
+    );
+    assert_eq!(sandbox.config(), original);
+
+    let out = sandbox.sietch(&["dest", "rm", "usb"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("usb"), "{}", stderr(&out));
+}
+
+/// Bytes that neither compress nor deduplicate, so they take real work to
+/// back up.
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// A backup cancelled half way leaves a valid repository, and the next run
+/// backs up everything.
+#[test]
+fn a_cancelled_backup_leaves_a_valid_repository() {
+    let sandbox = Sandbox::new("cancel");
+    sandbox.write_config(
+        r#"[destination.nas]
+plugin = "local"
+path = "~/nas/sietch"
+password = "env://NAS_PASSWORD"
+
+[plan.docs]
+destination = "nas"
+schedule = "manual"
+
+[[rule]]
+name = "big files"
+match = "glob:~/big/**"
+action = "include"
+to = ["docs"]
+"#,
+    );
+    for file in 0..40 {
+        let path = sandbox.home().join(format!("home/big/{file:02}.bin"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, noise(file, 2 * MIB as usize)).unwrap();
+    }
+    fs::create_dir_all(sandbox.home().join("home/nas")).unwrap();
+    // 80 MiB at 16 MiB a second: the backup takes five seconds.
+    let limit = (16 * MIB).to_string();
+    let vars = [
+        ("NAS_PASSWORD", "nas-secret"),
+        ("SIETCH_TEST_READ_LIMIT", limit.as_str()),
+    ];
+    let _daemon = sandbox.daemon(&vars);
+    let out = sandbox.sietch(&["dest", "init", "nas"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let mut run = Command::new(env!("CARGO_BIN_EXE_sietch"));
+    sandbox.environment(&mut run);
+    let mut run = run
+        .args(["run", "docs", "--wait", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(run.stdout.take().unwrap()));
+    let repo = sandbox.home().join("home/nas/sietch");
+    let files_in = |dir: &str| {
+        let mut found = Vec::new();
+        if repo.join(dir).exists() {
+            collect_files(&repo, &repo.join(dir), &mut found);
+        }
+        found.len()
+    };
+    let mut job = None;
+    let mut packs_when_cancelled = None;
+    let mut last = serde_json::Value::Null;
+    for line in lines.by_ref() {
+        last = serde_json::from_str(&line.unwrap()).unwrap();
+        match last["event"].as_str() {
+            Some("queued") => job = Some(last["job"].to_string()),
+            // Past the first pack (rustic's are 32 MiB at first), well short
+            // of the end.
+            Some("progress")
+                if packs_when_cancelled.is_none()
+                    && last["progress"]["bytes_read"].as_u64() >= Some(48 * MIB) =>
+            {
+                packs_when_cancelled = Some(files_in("data"));
+                let out = sandbox.sietch(&["queue", "cancel", job.as_deref().unwrap()]);
+                assert!(out.status.success(), "{}", stderr(&out));
+                assert!(
+                    stdout(&out).contains("run plan `docs`  stopping"),
+                    "{}",
+                    stdout(&out)
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(!run.wait().unwrap().success());
+    assert_eq!(last["event"], "finished");
+    assert_eq!(last["job"]["state"], "cancelled", "{last}");
+    // It stopped half way: some data written, no snapshot.
+    assert!(packs_when_cancelled >= Some(1), "{packs_when_cancelled:?}");
+    assert_eq!(files_in("snapshots"), 0);
+    if let Some(check) = restic_check(&repo, "nas-secret") {
+        assert!(check.contains("no errors were found"), "{check}");
+    }
+
+    let out = sandbox.sietch(&["run", "docs", "--wait", "--json"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let job = finished_job(&out);
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["result"]["files_new"], 40, "{job}");
+    assert_eq!(files_in("snapshots"), 1);
+    if let Some(check) = restic_check(&repo, "nas-secret") {
+        assert!(check.contains("no errors were found"), "{check}");
+    }
 }

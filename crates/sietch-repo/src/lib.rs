@@ -13,9 +13,8 @@ mod storage;
 #[cfg(test)]
 mod testing;
 
-pub use backup::{BackupRequest, BackupSummary, PLAN_TAG, Progress};
-pub use cleanup::CleanupSummary;
+pub use backup::{BackupRequest, PLAN_TAG, Progress};
 pub use local::LocalStorage;
 pub use repo::{ChunkerParams, Destination, Repo, RepoError, State};
-pub use snapshots::{RestoreSummary, SnapshotInfo};
+pub use sietch_proto::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use storage::{Entry, Storage, StorageError, StorageInfo, StoragePath};

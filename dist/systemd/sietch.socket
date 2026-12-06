@@ -1,0 +1,12 @@
+# sietch's socket: a command like `sietch status` starts the daemon if it
+# isn't running. Install with `sietch daemon install`.
+[Unit]
+Description=sietch backups: the daemon's socket
+
+[Socket]
+ListenStream=%t/sietch/sietch.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

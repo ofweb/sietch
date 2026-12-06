@@ -2,19 +2,18 @@
 //! getting it back.
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Args;
 use exn::{Exn, ResultExt};
-use serde::Serialize;
-use sietch_config::Config;
-use sietch_repo::SnapshotInfo;
+use sietch_proto::{Request, Response};
 use sietch_rules::tilde;
-use sietch_secrets::{Env as SecretEnv, Resolver};
+use sietch_sched::JobKind;
 use sietch_types::{DestinationId, PlanId, UnixTime};
 
-use crate::dest_cmd::open_repo;
+use crate::client::{answer, exn, unexpected};
 use crate::table::Table;
-use crate::{CliError, Env, count};
+use crate::{CliError, Env};
 
 #[derive(Debug, Args)]
 pub struct SnapshotsArgs {
@@ -27,7 +26,7 @@ pub struct SnapshotsArgs {
     dest: Option<DestinationId>,
     /// Print JSON instead of text.
     #[arg(long)]
-    json: bool,
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -48,68 +47,37 @@ pub struct RestoreArgs {
     /// one]
     #[arg(long)]
     dest: Option<DestinationId>,
+    /// Follow the restore to the end.
+    #[arg(long)]
+    wait: bool,
     /// Print JSON instead of text.
     #[arg(long)]
     json: bool,
 }
 
-/// The destinations a command looks at: the one asked for, the plan's, or
-/// all of them.
-fn destinations(
-    config: &Config,
-    plan: Option<&PlanId>,
-    dest: Option<&DestinationId>,
-) -> Result<Vec<DestinationId>, Exn<CliError>> {
-    if let Some(dest) = dest {
-        return Ok(vec![dest.clone()]);
+impl SnapshotsArgs {
+    pub fn request(&self) -> Request {
+        Request::Snapshots {
+            plan: self.plan.clone(),
+            destination: self.dest.clone(),
+        }
     }
-    if let Some(plan) = plan {
-        let Some(plan_config) = config.plan.get(plan) else {
-            let known: Vec<String> = config.plan.keys().map(ToString::to_string).collect();
-            exn::bail!(CliError::new(format!(
-                "there is no plan `{plan}`; plans: {}",
-                if known.is_empty() {
-                    "none yet".to_owned()
-                } else {
-                    known.join(", ")
-                }
-            )));
-        };
-        return Ok(vec![plan_config.destination.clone()]);
-    }
-    Ok(config.destination.keys().cloned().collect())
-}
-
-#[derive(Serialize)]
-struct Listed {
-    destination: DestinationId,
-    #[serde(flatten)]
-    snapshot: SnapshotInfo,
 }
 
 pub fn snapshots(env: &Env, args: &SnapshotsArgs) -> Result<(), Exn<CliError>> {
-    let config = env.read_config()?.load()?.config;
-    let dests = destinations(&config, args.plan.as_ref(), args.dest.as_ref())?;
-    let secrets = Resolver::new(SecretEnv::process());
-    let mut listed = Vec::new();
-    for id in &dests {
-        // With several destinations, one that's away doesn't hide the
-        // others' snapshots.
-        let snapshots = open_repo(env, &config, id, &secrets).and_then(|repo| {
-            repo.snapshots(args.plan.as_ref())
-                .or_raise(|| CliError::new(format!("can't list snapshots in `{id}`")))
-        });
-        match snapshots {
-            Ok(snapshots) => listed.extend(snapshots.into_iter().map(|snapshot| Listed {
-                destination: id.clone(),
-                snapshot,
-            })),
-            Err(err) if dests.len() > 1 => crate::warn(&err),
-            Err(err) => return Err(err),
-        }
+    let response = answer(env, args.request())?;
+    let Response::Snapshots {
+        snapshots: listed,
+        problems,
+    } = response
+    else {
+        return Err(unexpected(&response));
+    };
+    // With several destinations, one that's away doesn't hide the others'
+    // snapshots.
+    for problem in problems {
+        crate::warn(&exn(problem));
     }
-    listed.sort_by_key(|entry| entry.snapshot.time);
-
     if args.json {
         return crate::print_json(&listed);
     }
@@ -144,37 +112,28 @@ pub fn snapshots(env: &Env, args: &SnapshotsArgs) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
-pub fn restore(env: &Env, args: &RestoreArgs) -> Result<(), Exn<CliError>> {
-    let config = env.read_config()?.load()?.config;
-    let dests = destinations(&config, args.plan.as_ref(), args.dest.as_ref())?;
-    let [dest] = dests.as_slice() else {
-        exn::bail!(CliError::new(
-            "say which destination to restore from, with --dest or --plan"
-        ));
-    };
-    let mut paths = Vec::new();
-    for path in &args.paths {
-        paths.push(crate::explain_cmd::absolute(path, &env.home)?);
+impl RestoreArgs {
+    /// The request, with paths made absolute against the current folder.
+    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+        let mut paths = Vec::new();
+        for path in &self.paths {
+            paths.push(crate::explain_cmd::absolute(path, home)?);
+        }
+        let to = std::path::absolute(&self.to)
+            .or_raise(|| CliError::new(format!("can't find the folder {}", self.to.display())))?;
+        let job = JobKind::Restore {
+            snapshot: self.snapshot.clone(),
+            plan: self.plan.clone(),
+            destination: self.dest.clone(),
+            paths,
+            to: to.to_string_lossy().into_owned(),
+        };
+        Ok(crate::jobs::enqueue(job, None, self.wait))
     }
-    let to = std::path::absolute(&args.to)
-        .or_raise(|| CliError::new(format!("can't find the folder {}", args.to.display())))?;
+}
 
-    let secrets = Resolver::new(SecretEnv::process());
-    let summary = open_repo(env, &config, dest, &secrets)?
-        .restore(&args.snapshot, args.plan.as_ref(), &paths, &to)
-        .or_raise(|| CliError::new(format!("can't restore `{}`", args.snapshot)))?;
-    if args.json {
-        return crate::print_json(&summary);
-    }
-    let short: String = summary.snapshot.chars().take(8).collect();
-    println!(
-        "Restored {} and {} ({}) from snapshot {short} into {}",
-        count(summary.files, "file"),
-        count(summary.dirs, "folder"),
-        summary.size.human(),
-        tilde(&to.to_string_lossy(), &env.home)
-    );
-    Ok(())
+pub fn restore(env: &Env, args: &RestoreArgs) -> Result<ExitCode, Exn<CliError>> {
+    crate::jobs::queue(env, args.request(&env.home)?, args.json)
 }
 
 /// A time as the person reading it lives it.

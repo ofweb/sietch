@@ -127,7 +127,7 @@ impl Storage for LocalStorage {
         range: Option<Range<u64>>,
     ) -> Result<Box<dyn Read + Send>, StorageError> {
         let local = self.local_path(path);
-        let mut file = File::open(&local).map_err(|err| match err.kind() {
+        let mut file = replacing(|| File::open(&local)).map_err(|err| match err.kind() {
             io::ErrorKind::NotFound => StorageError::NotFound(path.clone()),
             _ => io_error("reading", &local, err),
         })?;
@@ -155,7 +155,7 @@ impl Storage for LocalStorage {
         ));
         let written = self
             .write_temp(&temp, data)
-            .and_then(|()| fs::rename(&temp, &local));
+            .and_then(|()| replacing(|| fs::rename(&temp, &local)));
         if let Err(err) = written {
             // Best effort: a leftover is skipped by `list` and harmless.
             let _ = fs::remove_file(&temp);
@@ -171,6 +171,24 @@ impl Storage for LocalStorage {
                 Err(io_error("removing", &local, err))
             }
             _ => Ok(()),
+        }
+    }
+}
+
+/// Runs `io` again while Windows refuses it because another writer is
+/// replacing the same file: until the old file is gone, opening it or
+/// renaming onto it is "access denied". Elsewhere it runs once.
+fn replacing<T>(mut io: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut tries = 0;
+    loop {
+        match io() {
+            Err(err)
+                if cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied && tries < 50 =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
         }
     }
 }
