@@ -1,0 +1,129 @@
+//! Everything that differs per platform. Linux first (ADR 0007): elsewhere
+//! the device's state is unknown and the service hooks do nothing, so the
+//! rest of sietch builds and runs unchanged.
+
+mod power;
+
+use std::time::Duration;
+
+use sietch_sched::Conditions;
+
+pub use power::ac_power_from;
+
+/// Whether the computer is on AC power, from `/sys/class/power_supply`.
+/// `None` when it can't tell.
+pub fn ac_power() -> Option<bool> {
+    if cfg!(target_os = "linux") {
+        ac_power_from(std::path::Path::new("/sys/class/power_supply"))
+    } else {
+        None
+    }
+}
+
+/// Whether the network is metered, from NetworkManager. `None` without
+/// NetworkManager, or off Linux.
+pub async fn metered() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::metered().await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The device's state, as far as it can be read.
+pub async fn conditions() -> Conditions {
+    Conditions {
+        ac_power: ac_power(),
+        metered: metered().await,
+    }
+}
+
+/// The listening socket systemd passed in, with socket activation.
+#[cfg(unix)]
+pub fn activation_socket() -> std::io::Result<Option<std::os::unix::net::UnixListener>> {
+    #[cfg(target_os = "linux")]
+    {
+        listenfd::ListenFd::from_env().take_unix_listener(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(None)
+    }
+}
+
+/// Tells systemd the service is ready (`Type=notify`). Does nothing outside
+/// systemd.
+pub fn notify_ready() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
+    }
+}
+
+/// Tells systemd the service is stopping.
+pub fn notify_stopping() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
+    }
+}
+
+/// How often systemd's watchdog wants to hear from the service, if it's on.
+pub fn watchdog_interval() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    {
+        sd_notify::watchdog_enabled()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Tells systemd's watchdog the service is alive.
+pub fn notify_watchdog() {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Watchdog]);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::time::Duration;
+
+    use zbus::OwnedVariant;
+
+    /// NetworkManager's `NMMetered`: 1 yes, 2 no, 3 guessed yes, 4 guessed
+    /// no, 0 unknown.
+    pub async fn metered() -> Option<bool> {
+        let ask = async {
+            let bus = zbus::Connection::system().await.ok()?;
+            let reply = bus
+                .call_method(
+                    Some("org.freedesktop.NetworkManager"),
+                    "/org/freedesktop/NetworkManager",
+                    Some("org.freedesktop.DBus.Properties"),
+                    "Get",
+                    &("org.freedesktop.NetworkManager", "Metered"),
+                )
+                .await
+                .ok()?;
+            let value: OwnedVariant = reply.body().deserialize().ok()?;
+            u32::try_from(value).ok()
+        };
+        // A wedged bus must not stall the daemon.
+        let state = tokio::time::timeout(Duration::from_secs(5), ask)
+            .await
+            .ok()
+            .flatten()?;
+        match state {
+            1 | 3 => Some(true),
+            2 | 4 => Some(false),
+            _ => None,
+        }
+    }
+}

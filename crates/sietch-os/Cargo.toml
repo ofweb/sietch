@@ -1,0 +1,21 @@
+[package]
+name = "sietch-os"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sietch-sched.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+listenfd.workspace = true
+sd-notify.workspace = true
+tokio.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

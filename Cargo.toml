@@ -29,6 +29,10 @@ regex = { version = "1.13", default-features = false, features = ["std", "perf",
 # Pinned exactly: repositories must stay readable by plain restic (ADR 0005),
 # so every rustic update is a deliberate, tested change.
 rustic_core = "=0.14.0"
+sd-notify = "0.5"
+listenfd = "1.0"
+zbus = { version = "6.6", default-features = false, features = ["tokio"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "io-util", "process", "signal", "sync", "time", "fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -47,6 +51,8 @@ sietch-secrets = { path = "crates/sietch-secrets" }
 sietch-sched = { path = "crates/sietch-sched" }
 sietch-proto = { path = "crates/sietch-proto" }
 sietch-store = { path = "crates/sietch-store" }
+sietch-os = { path = "crates/sietch-os" }
+sietch-daemon = { path = "crates/sietch-daemon" }
 
 # rustic hashes, encrypts and compresses: unoptimised, a test backup of a few
 # megabytes takes many seconds. Dependencies change rarely, so optimising

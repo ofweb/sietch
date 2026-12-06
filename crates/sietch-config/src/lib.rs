@@ -16,7 +16,10 @@ pub use sietch_sched::{Schedule, When};
 pub use sietch_types::JobPriority;
 use sietch_types::{DestinationId, PlanId, PluginId, Retention, SecretRef};
 
-pub use edit::{EditError, move_rule, set_rule_enabled};
+pub use edit::{
+    EditError, add_destination, defines_destination, move_rule, remove_destination,
+    set_rule_enabled,
+};
 
 /// Top-level sietch configuration, from one file or several merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -1,0 +1,30 @@
+[package]
+name = "sietch-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff = { workspace = true, features = ["default"] }
+serde.workspace = true
+serde_json.workspace = true
+sietch-config.workspace = true
+sietch-os.workspace = true
+sietch-proto.workspace = true
+sietch-repo.workspace = true
+sietch-rules.workspace = true
+sietch-sched.workspace = true
+sietch-secrets.workspace = true
+sietch-store.workspace = true
+sietch-types.workspace = true
+sietch-walk.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

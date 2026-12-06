@@ -1,0 +1,152 @@
+//! `sietch daemon`: starting, serving and stopping.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sietch_proto::Failure;
+use sietch_secrets::{Env, Resolver};
+use sietch_store::Store;
+use tokio::net::UnixListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
+
+use crate::core::Core;
+use crate::host::{Host, SystemHost, TestHost};
+use crate::runner::ProcessRunner;
+use crate::{Paths, server};
+
+/// How many jobs run at once, on different destinations.
+const LIMIT: usize = 2;
+
+/// Runs the daemon until it's told to stop.
+pub fn run(paths: Paths) -> Result<(), Failure> {
+    tokio::runtime::Runtime::new()
+        .map_err(|err| crate::failure("can't start the daemon", &err))?
+        .block_on(serve(paths))
+}
+
+fn io_failure(message: String) -> impl FnOnce(std::io::Error) -> Failure {
+    move |err| crate::failure(message, &err)
+}
+
+/// The socket systemd handed over, or one of our own.
+fn listener(paths: &Paths) -> Result<(UnixListener, bool), Failure> {
+    let failed = || format!("can't listen on {}", paths.socket.display());
+    if let Some(socket) = sietch_os::activation_socket().map_err(io_failure(failed()))? {
+        socket.set_nonblocking(true).map_err(io_failure(failed()))?;
+        return Ok((
+            UnixListener::from_std(socket).map_err(io_failure(failed()))?,
+            false,
+        ));
+    }
+    if let Some(dir) = paths.socket.parent() {
+        fs::create_dir_all(dir).map_err(io_failure(failed()))?;
+        // Only this user may talk to the daemon.
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .map_err(io_failure(failed()))?;
+    }
+    // The lock is held, so a socket file left behind is from a daemon that
+    // died.
+    let _ = fs::remove_file(&paths.socket);
+    Ok((
+        UnixListener::bind(&paths.socket).map_err(io_failure(failed()))?,
+        true,
+    ))
+}
+
+async fn serve(paths: Paths) -> Result<(), Failure> {
+    fs::create_dir_all(&paths.data_dir).map_err(io_failure(format!(
+        "can't create {}",
+        paths.data_dir.display()
+    )))?;
+    let lock_path = paths.data_dir.join("daemon.lock");
+    let lock = fs::File::create(&lock_path)
+        .map_err(io_failure(format!("can't create {}", lock_path.display())))?;
+    if lock.try_lock().is_err() {
+        return Err(Failure::new(format!(
+            "another sietch daemon is already running for {}",
+            paths.data_dir.display()
+        )));
+    }
+    let store = Store::open(&paths.data_dir.join("local.db"))
+        .map_err(|err| crate::failure("can't open the local database", &err))?;
+    let (listener, bound) = listener(&paths)?;
+    let exe = std::env::current_exe()
+        .map_err(|err| crate::failure("can't find the sietch binary", &err))?;
+    let secrets = Arc::new(Resolver::new(Env::process()));
+    let runner = ProcessRunner::new(
+        exe,
+        paths.config_dir.clone(),
+        paths.home.clone(),
+        Arc::clone(&secrets),
+    );
+    let watchdog = sietch_os::watchdog_interval();
+    let result = match TestHost::from_env() {
+        Some(host) => main_loop(host, runner, store, &paths, secrets, listener, watchdog).await,
+        None => {
+            let tick = watchdog.map_or(Duration::from_secs(30), |w| {
+                (w / 2).min(Duration::from_secs(30))
+            });
+            let host = SystemHost::start(tick);
+            main_loop(host, runner, store, &paths, secrets, listener, watchdog).await
+        }
+    };
+    sietch_os::notify_stopping();
+    if bound {
+        let _ = fs::remove_file(&paths.socket);
+    }
+    drop(lock);
+    result
+}
+
+async fn main_loop<H: Host>(
+    host: H,
+    runner: ProcessRunner,
+    store: Store,
+    paths: &Paths,
+    secrets: Arc<Resolver>,
+    listener: UnixListener,
+    watchdog: Option<Duration>,
+) -> Result<(), Failure> {
+    let (to_core, mut messages) = mpsc::unbounded_channel();
+    let mut core = Core::new(
+        host,
+        runner,
+        store,
+        paths.clone(),
+        secrets,
+        to_core.clone(),
+        LIMIT,
+    )?;
+    tokio::spawn(server::serve(listener, to_core));
+    let stop_failed = |err| crate::failure("can't listen for signals", &err);
+    let mut terminate = signal(SignalKind::terminate()).map_err(stop_failed)?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(stop_failed)?;
+    let mut ticks = tokio::time::interval(core.tick_interval());
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    sietch_os::notify_ready();
+    eprintln!("sietch daemon listening on {}", paths.socket.display());
+    let mut last_watchdog = Instant::now();
+    loop {
+        tokio::select! {
+            message = messages.recv() => match message {
+                Some(message) => core.handle(message),
+                None => break,
+            },
+            _ = ticks.tick() => core.tick(),
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
+        }
+        if let Some(interval) = watchdog
+            && last_watchdog.elapsed() >= interval / 2
+        {
+            sietch_os::notify_watchdog();
+            last_watchdog = Instant::now();
+        }
+    }
+    eprintln!("sietch daemon stopping");
+    Ok(())
+}

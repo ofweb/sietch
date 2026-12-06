@@ -378,6 +378,22 @@ impl Store {
         )
     }
 
+    /// The latest finished job that did `kind`'s work.
+    pub fn last_finished(&self, kind: &JobKind) -> Result<Option<JobRecord>, StoreError> {
+        let kind = serde_json::to_string(kind).map_err(|err| StoreError::Corrupt {
+            what: "job",
+            problem: err.to_string(),
+        })?;
+        Ok(self
+            .query_jobs(
+                "WHERE kind = ?1 AND state NOT IN ('waiting', 'running')
+                 ORDER BY finished_at DESC, id DESC LIMIT 1",
+                [kind],
+            )?
+            .into_iter()
+            .next())
+    }
+
     pub fn plan(&self, plan: &PlanId) -> Result<PlanRecord, StoreError> {
         let row = self
             .conn
@@ -558,6 +574,9 @@ mod tests {
         assert_eq!(done[2].summary, Some(summary));
         assert_eq!(done[2].started_at, Some(T));
         assert_eq!(done[1].error.as_deref(), Some("disk unplugged"));
+        let last = store.last_finished(&run("b")).unwrap().unwrap();
+        assert_eq!(last.id, b.id);
+        assert_eq!(store.last_finished(&run("z")).unwrap(), None);
         assert!(store.load_queue(1).unwrap().is_idle());
     }
 

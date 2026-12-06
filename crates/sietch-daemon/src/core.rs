@@ -1,0 +1,743 @@
+//! The core: the one owner of the queue, the schedules and `local.db`.
+//! Everything reaches it as a [`CoreMsg`]; long work runs elsewhere and
+//! comes back as one.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use sietch_config::Loaded;
+use sietch_proto::{
+    Event, Failure, JobResult, JobState, JobView, PlanView, ProgressView, QueueView, Reply,
+    Request, Response, StatusView,
+};
+use sietch_sched::{
+    Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run,
+};
+use sietch_secrets::Resolver;
+use sietch_store::{JobRecord, Outcome, Store};
+use sietch_types::{DestinationId, JobId, JobPriority, UnixTime};
+use tokio::sync::mpsc;
+
+use crate::host::Host;
+use crate::ops;
+use crate::runner::{Runner, WorkOrder};
+use crate::{Paths, config};
+
+/// How many finished jobs the queue view shows.
+const FINISHED_SHOWN: usize = 20;
+
+/// Where replies to one request go.
+pub type Replier = mpsc::UnboundedSender<Reply>;
+pub type CoreSender = mpsc::UnboundedSender<CoreMsg>;
+
+pub enum CoreMsg {
+    Request {
+        request: Request,
+        reply: Replier,
+    },
+    Progress {
+        job: JobId,
+        progress: ProgressView,
+    },
+    Finished {
+        job: JobId,
+        result: Result<JobResult, Failure>,
+    },
+}
+
+fn done(reply: &Replier, response: Response) {
+    let _ = reply.send(Reply::Done(Box::new(response)));
+}
+
+fn fail(reply: &Replier, failure: Failure) {
+    let _ = reply.send(Reply::Error(failure));
+}
+
+fn store_failed(err: &sietch_store::StoreError) -> Failure {
+    crate::failure("the local database failed", err)
+}
+
+/// The config as last read: the files' text, and the last version that
+/// loaded.
+struct ConfigState {
+    files: Vec<(PathBuf, String)>,
+    loaded: Option<Arc<Loaded>>,
+    problem: Option<Failure>,
+}
+
+pub struct Core<H: Host, R: Runner> {
+    host: H,
+    runner: R,
+    store: Store,
+    queue: Queue,
+    paths: Paths,
+    secrets: Arc<Resolver>,
+    to_core: CoreSender,
+    config: ConfigState,
+    progress: HashMap<JobId, ProgressView>,
+    followers: HashMap<JobId, Vec<Replier>>,
+}
+
+impl<H: Host, R: Runner> Core<H, R> {
+    /// A core over `store`, resuming the queue it holds. `to_core` is where
+    /// jobs report back.
+    pub fn new(
+        host: H,
+        runner: R,
+        mut store: Store,
+        paths: Paths,
+        secrets: Arc<Resolver>,
+        to_core: CoreSender,
+        limit: usize,
+    ) -> Result<Self, Failure> {
+        let queue = store.load_queue(limit).map_err(|e| store_failed(&e))?;
+        let mut core = Self {
+            host,
+            runner,
+            store,
+            queue,
+            paths,
+            secrets,
+            to_core,
+            config: ConfigState {
+                files: Vec::new(),
+                loaded: None,
+                problem: None,
+            },
+            progress: HashMap::new(),
+            followers: HashMap::new(),
+        };
+        core.refresh_config();
+        Ok(core)
+    }
+
+    pub fn tick_interval(&self) -> std::time::Duration {
+        self.host.tick()
+    }
+
+    /// Re-reads the config files, and loads them if they changed.
+    fn refresh_config(&mut self) {
+        match config::read_sources(&self.paths.config_dir, &self.paths.home) {
+            Ok(files) if files == self.config.files => {}
+            Ok(files) => {
+                match config::load(&self.paths.config_dir, &self.paths.home, &files, None) {
+                    Ok(loaded) => {
+                        self.config.loaded = Some(Arc::new(loaded));
+                        self.config.problem = None;
+                    }
+                    Err(problem) => {
+                        eprintln!("config: {}", problem.one_line());
+                        self.config.problem = Some(problem);
+                    }
+                }
+                self.config.files = files;
+            }
+            Err(problem) => {
+                self.config.files.clear();
+                self.config.problem = Some(problem);
+            }
+        }
+    }
+
+    pub fn handle(&mut self, msg: CoreMsg) {
+        match msg {
+            CoreMsg::Request { request, reply } => {
+                self.refresh_config();
+                self.request(request, &reply);
+            }
+            CoreMsg::Progress { job, progress } => {
+                if let Some(followers) = self.followers.get_mut(&job) {
+                    followers.retain(|f| !f.is_closed());
+                }
+                for follower in self.followers.get(&job).into_iter().flatten() {
+                    let _ = follower.send(Reply::Event(Event::Progress {
+                        job,
+                        progress: progress.clone(),
+                    }));
+                }
+                self.progress.insert(job, progress);
+            }
+            CoreMsg::Finished { job, result } => self.finished(job, result),
+        }
+        self.start_jobs();
+    }
+
+    /// Queues the plans that are due, and starts what can start.
+    pub fn tick(&mut self) {
+        self.refresh_config();
+        let Some(loaded) = self.config.loaded.clone() else {
+            return;
+        };
+        let now = self.host.now();
+        let tz = self.host.time_zone();
+        for (plan, config) in &loaded.config.plan {
+            let kind = JobKind::Run { plan: plan.clone() };
+            if self.queue.has(&kind) {
+                continue;
+            }
+            let history = match self.store.plan(plan) {
+                Ok(record) => record.history,
+                Err(err) => {
+                    eprintln!("{}", store_failed(&err).one_line());
+                    continue;
+                }
+            };
+            if next_run(config.schedule, history, &tz).is_due(now)
+                && let Err(failure) = self.enqueue(kind, config.priority)
+            {
+                eprintln!("{}", failure.one_line());
+            }
+        }
+        self.start_jobs();
+    }
+
+    fn enqueue(&mut self, kind: JobKind, priority: JobPriority) -> Result<(Job, bool), Failure> {
+        if let Some(existing) = self.queue.coalesced(&kind) {
+            let job = self
+                .queue
+                .waiting()
+                .find(|(j, _)| j.id == existing)
+                .map(|(j, _)| j.clone())
+                .ok_or_else(|| Failure::new("the queue lost a job"))?;
+            return Ok((job, true));
+        }
+        let now = self.host.now();
+        let job = self
+            .store
+            .add_job(&kind, priority, now)
+            .map_err(|e| store_failed(&e))?;
+        let pushed = self.queue.push(job.clone());
+        debug_assert_eq!(pushed, Pushed::Added);
+        self.save_queue();
+        Ok((job, false))
+    }
+
+    fn save_queue(&mut self) {
+        if let Err(err) = self.store.save_queue(&self.queue) {
+            eprintln!("{}", store_failed(&err).one_line());
+        }
+    }
+
+    fn loaded(&self) -> Result<Arc<Loaded>, Failure> {
+        self.config.loaded.clone().ok_or_else(|| {
+            self.config
+                .problem
+                .clone()
+                .unwrap_or_else(|| Failure::new("the config hasn't been read yet"))
+        })
+    }
+
+    /// The destination a job uses, so two jobs never write to one at once.
+    fn destination_of(loaded: Option<&Loaded>, job: &Job) -> Option<DestinationId> {
+        match &job.kind {
+            JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
+                .and_then(|l| l.config.plan.get(plan))
+                .map(|p| p.destination.clone()),
+            JobKind::Restore { destination, .. } => destination.clone(),
+        }
+    }
+
+    fn unmet_for(loaded: Option<&Loaded>, conditions: Conditions, job: &Job) -> Option<Unmet> {
+        match &job.kind {
+            JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
+                .and_then(|l| l.config.plan.get(plan))
+                .and_then(|p| p.when.unmet(conditions)),
+            // Getting files back doesn't wait.
+            JobKind::Restore { .. } => None,
+        }
+    }
+
+    fn start_jobs(&mut self) {
+        let conditions = self.host.conditions();
+        let now = self.host.now();
+        let mut changed = false;
+        loop {
+            let loaded = self.config.loaded.clone();
+            let started = self
+                .queue
+                .start_next(
+                    |job| Self::destination_of(loaded.as_deref(), job),
+                    |job| Self::unmet_for(loaded.as_deref(), conditions, job),
+                )
+                .cloned();
+            let Some(job) = started else { break };
+            changed = true;
+            if let Err(err) = self.store.job_started(job.id, now) {
+                eprintln!("{}", store_failed(&err).one_line());
+            }
+            for follower in self.followers.get(&job.id).into_iter().flatten() {
+                let _ = follower.send(Reply::Event(Event::Started { job: job.id }));
+            }
+            match self.order(&job, now) {
+                Ok(order) => self.runner.start(order, self.to_core.clone()),
+                Err(failure) => self.finished(job.id, Err(failure)),
+            }
+        }
+        if changed {
+            self.save_queue();
+        }
+    }
+
+    fn order(&self, job: &Job, now: UnixTime) -> Result<WorkOrder, Failure> {
+        let loaded = self.loaded()?;
+        let destination =
+            Self::destination_of(Some(&loaded), job).ok_or_else(|| match job.kind.plan() {
+                Some(plan) => ops::unknown_plan(&loaded.config, plan),
+                None => Failure::new("the job has no destination"),
+            })?;
+        let dest = loaded.config.destination.get(&destination).ok_or_else(|| {
+            Failure::new(format!("there is no destination `{destination}` any more"))
+        })?;
+        Ok(WorkOrder {
+            job: job.clone(),
+            destination,
+            password: dest.password.clone(),
+            now,
+        })
+    }
+
+    fn finished(&mut self, id: JobId, result: Result<JobResult, Failure>) {
+        let cancelling = self
+            .queue
+            .running()
+            .any(|(job, cancelling)| job.id == id && cancelling);
+        let Some(job) = self.queue.finish(id) else {
+            return;
+        };
+        self.progress.remove(&id);
+        let now = self.host.now();
+        let outcome = match result {
+            _ if cancelling => Outcome::Cancelled,
+            Ok(result) => {
+                let summary = serde_json::to_value(&result).unwrap_or_default();
+                if result.is_incomplete() {
+                    Outcome::Incomplete { summary }
+                } else {
+                    Outcome::Succeeded { summary }
+                }
+            }
+            Err(failure) => Outcome::Failed {
+                error: serde_json::to_string(&failure).unwrap_or(failure.message),
+            },
+        };
+        if let Err(err) = self.store.job_finished(id, now, &outcome) {
+            eprintln!("{}", store_failed(&err).one_line());
+        }
+        let succeeded = matches!(
+            outcome,
+            Outcome::Succeeded { .. } | Outcome::Incomplete { .. }
+        );
+        match &job.kind {
+            JobKind::Run { plan } => {
+                let started = self
+                    .store
+                    .job(id)
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.started_at)
+                    .unwrap_or(now);
+                if let Err(err) = self.store.plan_ran(plan, started, &outcome) {
+                    eprintln!("{}", store_failed(&err).one_line());
+                }
+                let config = self
+                    .config
+                    .loaded
+                    .as_ref()
+                    .and_then(|l| l.config.plan.get(plan).cloned());
+                let last_cleanup = self.store.plan(plan).ok().and_then(|r| r.last_cleanup);
+                if succeeded
+                    && let Some(config) = config
+                    && config.retention.is_some()
+                    && cleanup_due(last_cleanup, now)
+                {
+                    let cleanup = JobKind::Cleanup {
+                        plan: plan.clone(),
+                        dry_run: false,
+                    };
+                    if let Err(failure) = self.enqueue(cleanup, config.priority) {
+                        eprintln!("{}", failure.one_line());
+                    }
+                }
+            }
+            JobKind::Cleanup {
+                plan,
+                dry_run: false,
+            } if succeeded => {
+                if let Err(err) = self.store.plan_cleaned_up(plan, now) {
+                    eprintln!("{}", store_failed(&err).one_line());
+                }
+            }
+            JobKind::Cleanup { .. } | JobKind::Restore { .. } => {}
+        }
+        self.notify_finished(id);
+    }
+
+    fn notify_finished(&mut self, id: JobId) {
+        let Some(followers) = self.followers.remove(&id) else {
+            return;
+        };
+        match self.view(id) {
+            Ok(Some(job)) => {
+                for follower in followers {
+                    done(&follower, Response::Finished { job: job.clone() });
+                }
+            }
+            Ok(None) => {}
+            Err(failure) => {
+                for follower in followers {
+                    fail(&follower, failure.clone());
+                }
+            }
+        }
+    }
+
+    /// A job as clients see it.
+    fn job_view(&self, record: JobRecord) -> JobView {
+        let loaded = self.config.loaded.clone();
+        let conditions = self.host.conditions();
+        let mut position = None;
+        let mut blocked = None;
+        let mut cancelling = false;
+        if record.state == JobState::Waiting
+            && let Some((job, at)) = self.queue.waiting().find(|(j, _)| j.id == record.id)
+        {
+            position = Some(at);
+            blocked = Some(self.queue.blocked(
+                job,
+                |j| Self::destination_of(loaded.as_deref(), j),
+                |j| Self::unmet_for(loaded.as_deref(), conditions, j),
+            ));
+        }
+        if record.state == JobState::Running {
+            cancelling = self
+                .queue
+                .running()
+                .any(|(job, c)| job.id == record.id && c);
+        }
+        let error = record.error.map(|text| {
+            serde_json::from_str::<Failure>(&text).unwrap_or_else(|_| Failure::new(text))
+        });
+        let result = record
+            .summary
+            .and_then(|summary| serde_json::from_value(summary).ok());
+        JobView {
+            id: record.id,
+            progress: self.progress.get(&record.id).cloned(),
+            kind: record.kind,
+            priority: record.priority,
+            queued_as: record.queued_as,
+            state: record.state,
+            position,
+            blocked,
+            interrupted: record.interrupted,
+            cancelling,
+            created_at: record.created_at,
+            started_at: record.started_at,
+            finished_at: record.finished_at,
+            result,
+            error,
+        }
+    }
+
+    fn view(&self, id: JobId) -> Result<Option<JobView>, Failure> {
+        let record = self.store.job(id).map_err(|e| store_failed(&e))?;
+        Ok(record.map(|r| self.job_view(r)))
+    }
+
+    fn views(&self, ids: impl Iterator<Item = JobId>) -> Result<Vec<JobView>, Failure> {
+        let mut views = Vec::new();
+        for id in ids {
+            views.extend(self.view(id)?);
+        }
+        Ok(views)
+    }
+
+    fn queue_view(&self) -> Result<QueueView, Failure> {
+        let running = self.views(self.queue.running().map(|(j, _)| j.id))?;
+        let waiting = self.views(self.queue.waiting().map(|(j, _)| j.id))?;
+        let finished = self
+            .store
+            .finished_jobs(FINISHED_SHOWN)
+            .map_err(|e| store_failed(&e))?
+            .into_iter()
+            .map(|record| self.job_view(record))
+            .collect();
+        Ok(QueueView {
+            paused: self.queue.is_paused(),
+            running,
+            waiting,
+            finished,
+        })
+    }
+
+    fn status(&self) -> Result<StatusView, Failure> {
+        let tz = self.host.time_zone();
+        let mut plans = Vec::new();
+        if let Some(loaded) = &self.config.loaded {
+            for (plan, config) in &loaded.config.plan {
+                let record = self.store.plan(plan).map_err(|e| store_failed(&e))?;
+                let kind = JobKind::Run { plan: plan.clone() };
+                let current = self
+                    .queue
+                    .running()
+                    .map(|(j, _)| j)
+                    .chain(self.queue.waiting().map(|(j, _)| j))
+                    .find(|j| j.kind == kind)
+                    .map(|j| j.id);
+                let job = match current {
+                    Some(id) => self.view(id)?,
+                    None => None,
+                };
+                let last_error = if record.history.failures > 0 {
+                    self.store
+                        .last_finished(&kind)
+                        .map_err(|e| store_failed(&e))?
+                        .and_then(|r| self.job_view(r).error)
+                } else {
+                    None
+                };
+                plans.push(PlanView {
+                    plan: plan.clone(),
+                    destination: config.destination.clone(),
+                    schedule: config.schedule.to_string(),
+                    last_attempt: record.history.last_attempt,
+                    last_success: record.last_success,
+                    failures: record.history.failures,
+                    next: next_run(config.schedule, record.history, &tz),
+                    job,
+                    last_error,
+                });
+            }
+        }
+        Ok(StatusView {
+            now: self.host.now(),
+            paused: self.queue.is_paused(),
+            conditions: self.host.conditions(),
+            plans,
+            config_problem: self.config.problem.clone(),
+        })
+    }
+
+    /// Checks a job asked for, filling in what it leaves out, and the
+    /// priority it gets unless one is asked for.
+    fn checked(&self, kind: JobKind) -> Result<(JobKind, JobPriority), Failure> {
+        let loaded = self.loaded()?;
+        let config = &loaded.config;
+        let plan_of = |plan| {
+            config
+                .plan
+                .get(plan)
+                .ok_or_else(|| ops::unknown_plan(config, plan))
+        };
+        match kind {
+            JobKind::Run { ref plan } => Ok((kind.clone(), plan_of(plan)?.priority)),
+            JobKind::Cleanup { ref plan, .. } => {
+                let plan_config = plan_of(plan)?;
+                if plan_config.retention.is_none() {
+                    return Err(Failure::new(format!(
+                        "plan `{plan}` has no retention, so cleanup would remove nothing; add \
+                         one, like `retention = {{ daily = 7, weekly = 4 }}`"
+                    )));
+                }
+                Ok((kind.clone(), plan_config.priority))
+            }
+            JobKind::Restore {
+                snapshot,
+                plan,
+                destination,
+                paths,
+                to,
+            } => {
+                let destination = match (destination, &plan) {
+                    (Some(dest), _) => dest,
+                    (None, Some(plan)) => plan_of(plan)?.destination.clone(),
+                    (None, None) if config.destination.len() == 1 => {
+                        config.destination.keys().next().cloned().expect("one")
+                    }
+                    (None, None) => {
+                        return Err(Failure::new(
+                            "say which destination to restore from, with --dest or --plan",
+                        ));
+                    }
+                };
+                if !config.destination.contains_key(&destination) {
+                    return Err(Failure::new(format!(
+                        "there is no destination `{destination}`"
+                    )));
+                }
+                if !std::path::Path::new(&to).is_absolute() {
+                    return Err(Failure::new(format!(
+                        "the folder to restore into must be absolute, not `{to}`"
+                    )));
+                }
+                Ok((
+                    JobKind::Restore {
+                        snapshot,
+                        plan,
+                        destination: Some(destination),
+                        paths,
+                        to,
+                    },
+                    JobPriority::Urgent,
+                ))
+            }
+        }
+    }
+
+    fn follow(&mut self, id: JobId, reply: &Replier) -> Result<(), Failure> {
+        let view = self
+            .view(id)?
+            .ok_or_else(|| Failure::new(format!("there's no job {id}")))?;
+        if view.state.is_finished() {
+            done(reply, Response::Finished { job: view });
+        } else {
+            if view.state == JobState::Running {
+                let _ = reply.send(Reply::Event(Event::Started { job: id }));
+            }
+            self.followers.entry(id).or_default().push(reply.clone());
+        }
+        Ok(())
+    }
+
+    /// Answers a request. Quick ones are answered here; ones that wait for
+    /// a job are answered when it ends; slow ones on a thread of their own.
+    fn request(&mut self, request: Request, reply: &Replier) {
+        match self.answer(request, reply) {
+            Ok(Some(response)) => done(reply, response),
+            Ok(None) => {}
+            Err(failure) => fail(reply, failure),
+        }
+    }
+
+    fn queue_changed(&mut self) -> Result<Option<Response>, Failure> {
+        self.save_queue();
+        self.queue_view().map(|q| Some(Response::Queue(q)))
+    }
+
+    fn answer(&mut self, request: Request, reply: &Replier) -> Result<Option<Response>, Failure> {
+        let queue_failed = |err: sietch_sched::QueueError| Failure::new(err.to_string());
+        match request {
+            Request::Status => self.status().map(|s| Some(Response::Status(s))),
+            Request::Queue => self.queue_view().map(|q| Some(Response::Queue(q))),
+            Request::Enqueue {
+                job,
+                priority,
+                wait,
+            } => {
+                let (kind, own) = self.checked(job)?;
+                let (job, already_waiting) = self.enqueue(kind, priority.unwrap_or(own))?;
+                if wait {
+                    let _ = reply.send(Reply::Event(Event::Queued {
+                        job: job.id,
+                        already_waiting,
+                    }));
+                    self.follow(job.id, reply)?;
+                    return Ok(None);
+                }
+                let view = self
+                    .view(job.id)?
+                    .ok_or_else(|| Failure::new("the queue lost a job"))?;
+                Ok(Some(Response::Queued {
+                    job: view,
+                    already_waiting,
+                }))
+            }
+            Request::Wait { job } => self.follow(job, reply).map(|()| None),
+            Request::Move { job, to } => {
+                self.queue.move_job(job, to).map_err(queue_failed)?;
+                self.queue_changed()
+            }
+            Request::Prioritize { job, priority } => {
+                self.queue
+                    .set_priority(job, priority)
+                    .map_err(queue_failed)?;
+                self.queue_changed()
+            }
+            Request::Cancel { job } => {
+                match self.queue.cancel(job).map_err(queue_failed)? {
+                    Cancelled::Running => self.runner.cancel(job),
+                    Cancelled::Waiting(_) => {
+                        let now = self.host.now();
+                        self.store
+                            .job_finished(job, now, &Outcome::Cancelled)
+                            .map_err(|e| store_failed(&e))?;
+                        self.notify_finished(job);
+                    }
+                }
+                self.queue_changed()
+            }
+            Request::Retry { job } => {
+                let record = self
+                    .store
+                    .job(job)
+                    .map_err(|e| store_failed(&e))?
+                    .ok_or_else(|| Failure::new(format!("there's no job {job}")))?;
+                if !record.state.is_finished() {
+                    return Err(Failure::new(format!(
+                        "job {job} is {}; only a finished job can be retried",
+                        record.state
+                    )));
+                }
+                let (kind, _) = self.checked(record.kind)?;
+                let (job, already_waiting) = self.enqueue(kind, record.queued_as)?;
+                let view = self
+                    .view(job.id)?
+                    .ok_or_else(|| Failure::new("the queue lost a job"))?;
+                Ok(Some(Response::Queued {
+                    job: view,
+                    already_waiting,
+                }))
+            }
+            Request::Pause => {
+                self.queue.set_paused(true);
+                self.queue_changed()
+            }
+            Request::Resume => {
+                self.queue.set_paused(false);
+                self.queue_changed()
+            }
+            Request::DestList => self.off_core(reply, ops::dest_list),
+            Request::DestInit {
+                destination,
+                new_chunker_params,
+            } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    ops::dest_init(paths, &secrets, &destination, new_chunker_params)
+                })
+            }
+            Request::DestAdd {
+                destination,
+                path,
+                password,
+            } => self.off_core(reply, move |paths| {
+                ops::dest_add(paths, &destination, &path, &password)
+            }),
+            Request::DestRemove { destination } => {
+                self.off_core(reply, move |paths| ops::dest_remove(paths, &destination))
+            }
+            Request::Snapshots { plan, destination } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    ops::snapshots(paths, &secrets, plan.as_ref(), destination.as_ref())
+                })
+            }
+        }
+    }
+
+    /// Answers on a thread of its own, so the core keeps going.
+    fn off_core(
+        &self,
+        reply: &Replier,
+        work: impl FnOnce(&Paths) -> Result<Response, Failure> + Send + 'static,
+    ) -> Result<Option<Response>, Failure> {
+        let paths = self.paths.clone();
+        let reply = reply.clone();
+        std::thread::spawn(move || match work(&paths) {
+            Ok(response) => done(&reply, response),
+            Err(failure) => fail(&reply, failure),
+        });
+        Ok(None)
+    }
+}

@@ -209,15 +209,25 @@ impl Queue {
         self.waiting.partition_point(|j| j.priority < priority)
     }
 
+    /// The waiting job that already does the work of `kind`, if any.
+    pub fn coalesced(&self, kind: &JobKind) -> Option<JobId> {
+        self.waiting
+            .iter()
+            .find(|w| kind.coalesces_with(&w.kind))
+            .map(|w| w.id)
+    }
+
+    /// Whether a job of `kind` is waiting or running.
+    pub fn has(&self, kind: &JobKind) -> bool {
+        self.waiting.iter().any(|j| &j.kind == kind)
+            || self.running.iter().any(|s| &s.job.kind == kind)
+    }
+
     /// Adds `job` at the end of its priority, unless the same work is
     /// already waiting.
     pub fn push(&mut self, job: Job) -> Pushed {
-        if let Some(existing) = self
-            .waiting
-            .iter()
-            .find(|w| job.kind.coalesces_with(&w.kind))
-        {
-            return Pushed::AlreadyWaiting(existing.id);
+        if let Some(existing) = self.coalesced(&job.kind) {
+            return Pushed::AlreadyWaiting(existing);
         }
         let at = self.group_end(job.priority);
         self.waiting.insert(at, job);

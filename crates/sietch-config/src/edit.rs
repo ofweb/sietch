@@ -12,6 +12,10 @@ pub enum EditError {
     NoRules,
     #[error("the file has {len} rules; there is no rule at index {index}")]
     OutOfRange { index: usize, len: usize },
+    #[error("destination `{0}` is already defined")]
+    DestinationExists(String),
+    #[error("the file doesn't define destination `{0}`")]
+    NoDestination(String),
 }
 
 fn rules_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, EditError> {
@@ -64,6 +68,66 @@ pub fn set_rule_enabled(text: &str, index: usize, enabled: bool) -> Result<Strin
         rule.remove("enabled");
     } else {
         rule.insert("enabled", value(false));
+    }
+    Ok(doc.to_string())
+}
+
+/// Whether `text` defines `[destination.<id>]`.
+pub fn defines_destination(text: &str, id: &str) -> bool {
+    parse(text).is_ok_and(|doc| {
+        doc.get("destination")
+            .and_then(toml_edit::Item::as_table_like)
+            .is_some_and(|t| t.contains_key(id))
+    })
+}
+
+/// Adds `[destination.<id>]` with `plugin`, then `settings` in order, then
+/// `password`, at the end of the file.
+pub fn add_destination(
+    text: &str,
+    id: &str,
+    plugin: &str,
+    settings: &[(&str, &str)],
+    password: &str,
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    if defines_destination(text, id) {
+        return Err(EditError::DestinationExists(id.to_owned()));
+    }
+    let destinations = doc
+        .entry("destination")
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        })
+        .as_table_mut()
+        .ok_or_else(|| EditError::Parse("`destination` must be a table".to_owned()))?;
+    let mut table = Table::new();
+    table.insert("plugin", value(plugin));
+    for (key, setting) in settings {
+        table.insert(key, value(*setting));
+    }
+    table.insert("password", value(password));
+    if !text.is_empty() && !text.ends_with("\n\n") {
+        table.decor_mut().set_prefix("\n");
+    }
+    destinations.insert(id, toml_edit::Item::Table(table));
+    Ok(doc.to_string())
+}
+
+/// Removes `[destination.<id>]` and the comments above it.
+pub fn remove_destination(text: &str, id: &str) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let destinations = doc
+        .get_mut("destination")
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoDestination(id.to_owned()))?;
+    destinations
+        .remove(id)
+        .ok_or_else(|| EditError::NoDestination(id.to_owned()))?;
+    if destinations.is_empty() && destinations.is_implicit() {
+        doc.remove("destination");
     }
     Ok(doc.to_string())
 }
@@ -133,5 +197,46 @@ action = "exclude"
         let off = set_rule_enabled(TEXT, 1, false).unwrap();
         assert!(off.contains("action = \"exclude\"\nenabled = false\n"));
         assert_eq!(set_rule_enabled(&off, 1, true).unwrap(), TEXT);
+    }
+
+    #[test]
+    fn destinations_are_added_and_removed_keeping_the_rest() {
+        let text = "# Where backups go.\n[destination.usb]\nplugin = \"local\"   # built in\npath = \"/mnt/usb\"\npassword = \"env://PW\"\n\n# Plans.\n[plan.p]\ndestination = \"usb\"\nschedule = \"daily\"\n";
+        let added = add_destination(
+            text,
+            "nas",
+            "local",
+            &[("path", "/mnt/nas")],
+            "op://v/nas/pw",
+        )
+        .unwrap();
+        // It goes after the other destinations, not at the end of the file.
+        assert_eq!(
+            added,
+            text.replace(
+                "\n# Plans.",
+                "\n[destination.nas]\nplugin = \"local\"\npath = \"/mnt/nas\"\npassword = \"op://v/nas/pw\"\n\n# Plans."
+            )
+        );
+        assert!(defines_destination(&added, "nas"));
+        assert_eq!(
+            add_destination(&added, "usb", "local", &[], "env://X"),
+            Err(EditError::DestinationExists("usb".into()))
+        );
+        assert_eq!(remove_destination(&added, "nas").unwrap(), text);
+        let without_usb = remove_destination(text, "usb").unwrap();
+        assert_eq!(
+            without_usb,
+            "\n# Plans.\n[plan.p]\ndestination = \"usb\"\nschedule = \"daily\"\n"
+        );
+        assert_eq!(
+            remove_destination(&without_usb, "usb"),
+            Err(EditError::NoDestination("usb".into()))
+        );
+        let first = add_destination("", "usb", "local", &[("path", "/x")], "env://PW").unwrap();
+        assert_eq!(
+            first,
+            "[destination.usb]\nplugin = \"local\"\npath = \"/x\"\npassword = \"env://PW\"\n"
+        );
     }
 }

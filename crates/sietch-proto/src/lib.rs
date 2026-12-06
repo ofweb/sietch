@@ -141,6 +141,12 @@ pub enum Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    /// The job that does the work: a new one, or the same work already
+    /// waiting.
+    Queued {
+        job: JobId,
+        already_waiting: bool,
+    },
     /// The job the request is following started.
     Started {
         job: JobId,
