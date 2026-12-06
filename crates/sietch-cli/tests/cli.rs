@@ -296,6 +296,7 @@ password = "env://NAS_PASSWORD"
 [plan.docs]
 destination = "nas"
 schedule = "daily"
+retention = { last = 1 }
 
 [[rule]]
 name = "documents"
@@ -351,7 +352,7 @@ fn restic_ls(repo: &Path, password: &str, below: &Path) -> Option<Vec<String>> {
 }
 
 #[test]
-fn run_backs_up_exactly_the_rule_selection() {
+fn back_up_list_restore_and_clean_up() {
     let sandbox = Sandbox::new("run");
     sandbox.write_config(RUN_CONFIG);
     let home = sandbox.home().join("home");
@@ -481,6 +482,45 @@ fn run_backs_up_exactly_the_rule_selection() {
     );
     assert!(!out.status.success());
     assert!(stderr(&out).contains("isn't empty"), "{}", stderr(&out));
+
+    // Retention keeps the last snapshot only.
+    let out = sandbox.sietch_with(&["cleanup", "docs", "--dry-run"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains(
+            "Would remove 1 snapshot of plan `docs` in `nas`, keeping 1 snapshot (1 last)"
+        ),
+        "{}",
+        stdout(&out)
+    );
+    let cleaned = json(&sandbox.sietch_with(&["cleanup", "docs", "--json"], &password));
+    assert_eq!(cleaned["removed"][0]["id"], listed[0]["id"]);
+    assert_eq!(cleaned["kept"][0]["id"], listed[1]["id"]);
+    let left = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    if let Some(check) = restic_check(&home.join("nas/sietch"), "nas pw") {
+        assert!(check.contains("no errors were found"), "{check}");
+    }
+}
+
+fn restic_check(repo: &Path, password: &str) -> Option<String> {
+    match Command::new("restic")
+        .args(["--no-cache", "--repo"])
+        .arg(repo)
+        .args(["check", "--read-data"])
+        .env("RESTIC_PASSWORD", password)
+        .output()
+    {
+        Ok(out) => {
+            assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+            Some(stdout(&out))
+        }
+        Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+            eprintln!("skipping the plain restic check: {err}");
+            None
+        }
+        Err(err) => panic!("restic is required here: {err}"),
+    }
 }
 
 /// Files below `dir`, relative to `base`, sorted.

@@ -178,7 +178,7 @@ pub fn restore(env: &Env, args: &RestoreArgs) -> Result<(), Exn<CliError>> {
 }
 
 /// A time as the person reading it lives it.
-fn local_time(time: UnixTime) -> String {
+pub fn local_time(time: UnixTime) -> String {
     jiff::Timestamp::from_second(time.as_secs()).map_or_else(
         |_| time.as_secs().to_string(),
         |ts| {

@@ -12,7 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sietch_rules::{Engine, RuleSpec, RuleTest, TestSpec};
-use sietch_types::{DestinationId, PlanId, PluginId, SecretRef};
+use sietch_types::{DestinationId, PlanId, PluginId, Retention, SecretRef};
 
 pub use edit::{EditError, move_rule, set_rule_enabled};
 
@@ -96,6 +96,9 @@ pub struct PlanConfig {
     pub schedule: String,
     #[serde(default)]
     pub priority: JobPriority,
+    /// Which snapshots cleanup keeps. Without it, cleanup removes nothing.
+    #[serde(default)]
+    pub retention: Option<Retention>,
 }
 
 /// One config file's name (as shown in messages) and text.
@@ -246,6 +249,12 @@ impl Config {
                 if let Some(first) = defined_in.insert(format!("plan.{id}"), source.name) {
                     problems.push(file_only(format!(
                         "plan `{id}` is already defined in {first}"
+                    )));
+                }
+                if plan.retention == Some(Retention::default()) {
+                    problems.push(file_only(format!(
+                        "plan `{id}`: the retention keeps nothing; set at least one of last, \
+                         hourly, daily, weekly, monthly or yearly"
                     )));
                 }
                 config.plan.insert(id, plan);
@@ -559,6 +568,43 @@ action = "exclude"
             messages(&err),
             [
                 "sietch.toml:1: destination `b2`: storage plugin `b2` isn't available: only `local` is built in so far"
+            ]
+        );
+    }
+
+    #[test]
+    fn plans_keep_what_their_retention_says() {
+        let dest =
+            "[destination.usb]\nplugin = \"local\"\npath = \"/usb\"\npassword = \"env://P\"\n";
+        let config = Config::from_toml(
+            &format!(
+                "{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"daily\"\n\
+                 retention = {{ last = 3, daily = 7 }}\n"
+            ),
+            HOME,
+        )
+        .unwrap();
+        let plan = &config.config.plan[&PlanId::new("daily").unwrap()];
+        assert_eq!(
+            plan.retention,
+            Some(Retention {
+                last: Some(3),
+                daily: Some(7),
+                ..Retention::default()
+            })
+        );
+
+        let err = Config::from_toml(
+            &format!(
+                "{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"daily\"\nretention = {{}}\n"
+            ),
+            HOME,
+        )
+        .unwrap_err();
+        assert_eq!(
+            messages(&err),
+            [
+                "sietch.toml:1: plan `daily`: the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly"
             ]
         );
     }

@@ -174,7 +174,7 @@ impl Repo {
     }
 }
 
-fn time_of(time: UnixTime) -> Result<rustic_core::jiff::Zoned, RepoError> {
+pub(crate) fn time_of(time: UnixTime) -> Result<rustic_core::jiff::Zoned, RepoError> {
     rustic_core::jiff::Timestamp::from_second(time.as_secs())
         .map(|ts| ts.to_zoned(rustic_core::jiff::tz::TimeZone::UTC))
         .map_err(|err| RepoError::InvalidTime(err.to_string()))

@@ -56,6 +56,10 @@ pub enum RepoError {
     NotInSnapshot(String),
     #[error("{} isn't empty; restore into a new or empty folder", .0.display())]
     TargetNotEmpty(std::path::PathBuf),
+    #[error(
+        "the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly"
+    )]
+    KeepsNothing,
     #[error("nothing is selected to back up")]
     NothingSelected,
     #[error("`{0}` isn't a time a snapshot can have")]

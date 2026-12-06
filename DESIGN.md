@@ -280,6 +280,10 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   device (later also the home lab) holds keys that can delete. It runs
   cleanup (rustic's two-phase prune: mark, then delete on a later run, so
   backups running meanwhile are safe) and scheduled checks.
+- **Retention means what it means in restic**: `daily = 7` keeps the newest
+  snapshot of each of the last 7 days that have one, judged per device
+  (host), and only among the plan's own snapshots. A retention that keeps
+  nothing is a config error, not a way to delete everything.
 - **Held runs**: a run where a large share of files changed or became
   unreadable is published as **held** and raises an alert. Cleanup keeps
   every snapshot before a held run until the administrator releases it.

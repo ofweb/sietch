@@ -176,7 +176,7 @@ fn size(bytes: u64) -> RusticResult<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, process::Command};
+    use std::{fs, path::Path};
 
     use rustic_core::{
         BackupOptions, CheckOptions, ConfigOptions, Credentials, KeyOptions, PathList, Repository,
@@ -200,32 +200,8 @@ mod tests {
         fs::write(root.join("docs/photo.raw"), noise).unwrap();
     }
 
-    /// Runs plain restic against the repository, if it is installed. CI sets
-    /// `SIETCH_REQUIRE_RESTIC` so a missing restic fails there instead of
-    /// skipping.
     fn restic(repo: &Path, args: &[&str]) -> Option<String> {
-        let output = match Command::new("restic")
-            .arg("--repo")
-            .arg(repo)
-            .args(args)
-            .env("RESTIC_PASSWORD", PASSWORD)
-            .env("RESTIC_CACHE_DIR", repo.with_extension("cache"))
-            .output()
-        {
-            Ok(output) => output,
-            Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
-                eprintln!("skipping the plain restic check: {err}");
-                return None;
-            }
-            Err(err) => panic!("restic is required here: {err}"),
-        };
-        assert!(
-            output.status.success(),
-            "restic {args:?} failed:\n{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        crate::testing::restic(repo, PASSWORD, args)
     }
 
     #[test]

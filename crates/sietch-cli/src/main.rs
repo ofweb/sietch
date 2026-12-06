@@ -1,5 +1,6 @@
 //! The `sietch` CLI and daemon entry point.
 
+mod cleanup_cmd;
 mod dest_cmd;
 mod explain_cmd;
 mod files;
@@ -35,6 +36,9 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Remove the snapshots a plan's retention doesn't keep, and the data
+    /// only they used.
+    Cleanup(cleanup_cmd::CleanupArgs),
     /// List destinations and create their repositories.
     #[command(subcommand)]
     Dest(dest_cmd::DestCommand),
@@ -119,6 +123,7 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         ),
     };
     match command {
+        Command::Cleanup(args) => cleanup_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Dest(command) => dest_cmd::run(&env, command).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),

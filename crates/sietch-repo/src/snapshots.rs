@@ -35,14 +35,14 @@ pub struct RestoreSummary {
     pub size: ByteSize,
 }
 
-fn plan_of(snap: &SnapshotFile) -> Option<PlanId> {
+pub(crate) fn plan_of(snap: &SnapshotFile) -> Option<PlanId> {
     snap.tags
         .iter()
         .find_map(|tag| tag.strip_prefix(PLAN_TAG))
         .and_then(|plan| PlanId::new(plan).ok())
 }
 
-fn info(snap: &SnapshotFile) -> SnapshotInfo {
+pub(crate) fn info(snap: &SnapshotFile) -> SnapshotInfo {
     let summary = snap.summary.clone().unwrap_or_default();
     SnapshotInfo {
         id: snap.id.to_string(),
