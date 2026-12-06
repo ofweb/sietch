@@ -20,6 +20,7 @@ use std::{
 use rustic_core::{
     BackupOptions, ErrorKind, LocalSourceSaveOptions, ParentOptions, ReadSource, ReadSourceEntry,
     ReadSourceOpen, RusticError, RusticResult, SnapshotGroupCriterion, SnapshotOptions,
+    repofile::Node,
 };
 use sietch_types::{ByteSize, PlanId, UnixTime};
 
@@ -222,6 +223,7 @@ impl ReadSource for Source {
         }
         Box::new(Entries {
             paths: self.paths.clone().into_iter(),
+            folders: wanted.keys().cloned().collect(),
             wanted,
             listed: HashMap::new(),
             progress: self.progress.clone(),
@@ -241,6 +243,8 @@ struct Entries {
     wanted: HashMap<PathBuf, HashSet<OsString>>,
     /// Folders listed and not yet done with, and their selected entries.
     listed: HashMap<PathBuf, Result<HashMap<OsString, ignore::DirEntry>, String>>,
+    /// Paths with entries below them.
+    folders: HashSet<PathBuf>,
     progress: Arc<Progress>,
 }
 
@@ -283,15 +287,39 @@ impl Entries {
         path: &Path,
         found: ignore::DirEntry,
     ) -> RusticResult<ReadSourceEntry<OpenFile>> {
-        let entry = LocalSourceSaveOptions::default()
+        let mut entry = LocalSourceSaveOptions::default()
             .map_entry(found)
             .map_err(|err| source_error(path, err))?;
+        // A symlink with entries below it is one the roots are reached
+        // through (macOS's /var leads to /private/var): it's recorded as the
+        // folder it leads to, the way a walk that starts there sees it.
+        if !entry.node.is_dir() && self.folders.contains(path) {
+            let real = std::fs::canonicalize(path).map_err(|err| source_error(path, err))?;
+            let followed = ignore::WalkBuilder::new(real)
+                .standard_filters(false)
+                .max_depth(Some(0))
+                .build()
+                .next();
+            if let Some(Ok(followed)) = followed {
+                let followed = LocalSourceSaveOptions::default()
+                    .map_entry(followed)
+                    .map_err(|err| source_error(path, err))?;
+                // Under its own name, not its target's.
+                entry.node = Node::new_node(
+                    path.file_name().unwrap_or_default(),
+                    followed.node.node_type,
+                    followed.node.meta,
+                );
+            }
+        }
+        // Folders are listed by their real path, but the snapshot keeps the
+        // path the plan names.
         let open = entry.node.is_file().then(|| OpenFile {
-            path: entry.path.clone(),
+            path: path.to_path_buf(),
             progress: self.progress.clone(),
         });
         Ok(ReadSourceEntry {
-            path: entry.path,
+            path: path.to_path_buf(),
             node: entry.node,
             open,
         })
@@ -304,7 +332,14 @@ fn list(
     wanted: &HashSet<OsString>,
 ) -> Result<HashMap<OsString, ignore::DirEntry>, String> {
     let mut found = HashMap::new();
-    let walk = ignore::WalkBuilder::new(dir)
+    // A walk doesn't look inside a symlink it starts at, and folders above
+    // the roots can be symlinks (macOS's /var).
+    let real = match std::fs::canonicalize(dir) {
+        Ok(real) => real,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(err) => return Err(err.to_string()),
+    };
+    let walk = ignore::WalkBuilder::new(real)
         .standard_filters(false)
         .follow_links(false)
         .max_depth(Some(1))
@@ -402,7 +437,10 @@ mod tests {
 
     fn setup() -> Setup {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("home");
+        // Reached through a symlink, as macOS's temporary folders are.
+        fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("via")).unwrap();
+        let src = dir.path().join("via/home");
         for file in [
             "docs/a.txt",
             "docs/[draft] *final*?.txt",
