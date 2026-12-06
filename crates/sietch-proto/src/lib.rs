@@ -11,9 +11,9 @@ mod views;
 
 use serde::{Deserialize, Serialize};
 use sietch_sched::{JobKind, Move};
-use sietch_types::{DestinationId, JobId, JobPriority, PlanId, SecretRef};
+use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, SecretRef};
 
-pub use catalog::{CatalogEntry, DeviceSync, FileVersion};
+pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use views::{
     DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
@@ -95,6 +95,28 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<DestinationId>,
     },
+    /// Reads every device's new records from the destinations, and writes
+    /// this device's.
+    Sync,
+    /// What a folder holds in the latest runs, from the catalog.
+    Ls {
+        /// Absolute; `/` if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<PlanId>,
+        /// This device if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// Every version of a path the catalog knows.
+    History {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<PlanId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
 }
 
 impl Request {
@@ -117,6 +139,9 @@ impl Request {
         "dest_add",
         "dest_remove",
         "snapshots",
+        "sync",
+        "ls",
+        "history",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -136,6 +161,9 @@ impl Request {
             Self::DestAdd { .. } => "dest_add",
             Self::DestRemove { .. } => "dest_remove",
             Self::Snapshots { .. } => "snapshots",
+            Self::Sync => "sync",
+            Self::Ls { .. } => "ls",
+            Self::History { .. } => "history",
         }
     }
 }
@@ -178,6 +206,19 @@ pub enum Response {
         /// still listed.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         problems: Vec<Failure>,
+    },
+    Synced {
+        destinations: Vec<DestinationSync>,
+    },
+    Listing {
+        device: DeviceId,
+        path: String,
+        entries: Vec<CatalogEntry>,
+    },
+    History {
+        device: DeviceId,
+        path: String,
+        versions: Vec<FileVersion>,
     },
     Ok,
 }

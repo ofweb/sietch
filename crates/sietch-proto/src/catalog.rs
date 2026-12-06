@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 use sietch_catalog::FileKind;
-use sietch_types::{ByteSize, DeviceId, PlanId, UnixTime};
+use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
+
+use crate::Failure;
 
 /// A path as a plan's latest run holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +45,22 @@ pub struct FileVersion {
     pub until: Option<UnixTime>,
 }
 
-/// What `sync` did with one device's records.
+/// What `sync` did with one destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DestinationSync {
+    pub destination: DestinationId,
+    /// This device's records written to it.
+    pub published: u64,
+    /// Each device whose records it holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceSync>,
+    /// Why it couldn't be read or written; the other destinations still
+    /// were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Failure>,
+}
+
+/// What `sync` did with one device's records in one destination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSync {
     pub device: DeviceId,
@@ -52,4 +69,8 @@ pub struct DeviceSync {
     pub position: Option<u64>,
     /// Records applied in this sync.
     pub applied: u64,
+    /// Why the next record wasn't applied: the device's records stop
+    /// there until it is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }

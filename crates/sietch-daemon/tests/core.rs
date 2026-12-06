@@ -13,7 +13,7 @@ use sietch_proto::{
 use sietch_sched::{Blocked, Conditions, JobKind, Move, Next, Unmet};
 use sietch_secrets::{Env, Resolver};
 use sietch_store::Store;
-use sietch_types::{ByteSize, DestinationId, JobId, JobPriority, PlanId, UnixTime};
+use sietch_types::{ByteSize, DestinationId, DeviceId, JobId, JobPriority, PlanId, UnixTime};
 use tokio::sync::mpsc;
 
 /// 2026-06-01 00:00 UTC, a Monday.
@@ -95,6 +95,9 @@ impl Runner for FakeRunner {
 }
 
 const CONFIG: &str = r#"
+[device]
+id = "laptop"
+
 [destination.usb]
 plugin   = "local"
 path     = "/mnt/usb"
@@ -147,6 +150,11 @@ impl Setup {
         std::fs::create_dir_all(&paths.config_dir).unwrap();
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         std::fs::write(paths.config_dir.join("sietch.toml"), CONFIG).unwrap();
+        // The device knows its records: none, it's new.
+        sietch_daemon::open_shared(&paths.data_dir, DeviceId::new("laptop").unwrap())
+            .unwrap()
+            .start_new_device()
+            .unwrap();
         Self {
             _dir: dir,
             paths,

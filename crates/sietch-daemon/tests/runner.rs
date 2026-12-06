@@ -70,7 +70,9 @@ async fn run(
                 assert_eq!(job, JobId::new(id));
                 return (progress, result);
             }
-            CoreMsg::Request { .. } => panic!("the runner doesn't make requests"),
+            CoreMsg::Request { .. } | CoreMsg::Records(_) => {
+                panic!("the runner only reports on its jobs")
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 
 use crate::host::Host;
 use crate::ops;
+use crate::records::{self, RecordsCache, RecordsPass, RecordsReport};
 use crate::runner::{Runner, WorkOrder};
 use crate::{Paths, config};
 
@@ -44,6 +45,27 @@ pub enum CoreMsg {
         job: JobId,
         result: Result<JobResult, Failure>,
     },
+    /// A pass over the destinations' records has ended.
+    Records(Box<RecordsReport>),
+}
+
+/// How often the destinations are read for other devices' records, and
+/// this device's are written again where they failed to.
+const RECORDS_EVERY: i64 = 10 * 60;
+
+/// The passes over the destinations' records: one at a time.
+#[derive(Default)]
+struct RecordsState {
+    running: bool,
+    /// Asked for while one runs: another follows.
+    again: bool,
+    /// Who waits for the running pass, and for the next.
+    waiting: Vec<Replier>,
+    next_waiting: Vec<Replier>,
+    cache: Option<RecordsCache>,
+    due: Option<UnixTime>,
+    /// The last pass's problems, as logged.
+    problems: Vec<String>,
 }
 
 fn done(reply: &Replier, response: Response) {
@@ -62,19 +84,24 @@ fn shared_failed(err: &SharedError) -> Failure {
     crate::failure("the shared database failed", err)
 }
 
-/// Opens `shared.db` as `device`. A device that has no records yet starts
-/// its own.
 fn open_shared(paths: &Paths, device: DeviceId) -> Result<Shared, Failure> {
-    let mut shared = crate::open_shared(&paths.data_dir, device)?;
-    let device = shared.device().clone();
-    if shared
-        .position(&device)
-        .map_err(|e| shared_failed(&e))?
-        .is_none()
-    {
-        shared.start_new_device().map_err(|e| shared_failed(&e))?;
+    crate::open_shared(&paths.data_dir, device)
+}
+
+/// A path as the catalog has it: absolute, `/`-separated, without a
+/// trailing `/`.
+fn catalog_path(path: &str) -> Result<String, Failure> {
+    if !path.starts_with('/') {
+        return Err(Failure::new(format!(
+            "`{path}` isn't absolute; the catalog's paths start with `/`"
+        )));
     }
-    Ok(shared)
+    let trimmed = path.trim_end_matches('/');
+    Ok(if trimmed.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    })
 }
 
 /// The config as last read: the files' text, and the last version that
@@ -98,6 +125,7 @@ pub struct Core<H: Host, R: Runner> {
     config: ConfigState,
     progress: HashMap<JobId, ProgressView>,
     followers: HashMap<JobId, Vec<Replier>>,
+    records: RecordsState,
 }
 
 impl<H: Host, R: Runner> Core<H, R> {
@@ -137,8 +165,10 @@ impl<H: Host, R: Runner> Core<H, R> {
             },
             progress: HashMap::new(),
             followers: HashMap::new(),
+            records: RecordsState::default(),
         };
         core.refresh_config();
+        core.start_records(Vec::new());
         Ok(core)
     }
 
@@ -195,14 +225,122 @@ impl<H: Host, R: Runner> Core<H, R> {
                 }
                 self.progress.insert(job, progress);
             }
-            CoreMsg::Finished { job, result } => self.finished(job, result),
+            CoreMsg::Finished { job, result } => {
+                self.finished(job, result);
+                // The run is in the catalog: publish it.
+                self.start_records(Vec::new());
+            }
+            CoreMsg::Records(report) => self.records_done(*report),
         }
         self.start_jobs();
+    }
+
+    /// Whether this device knows where its own records are, so the next
+    /// one it writes follows on. Until then, jobs wait.
+    fn knows_own_records(&self) -> bool {
+        matches!(self.shared.position(self.shared.device()), Ok(Some(_)))
+    }
+
+    /// Starts a pass over the destinations' records, or another one after
+    /// the one running. `waiting` get its report.
+    fn start_records(&mut self, waiting: Vec<Replier>) {
+        if self.records.running {
+            self.records.again = true;
+            self.records.next_waiting.extend(waiting);
+            return;
+        }
+        let Some(loaded) = self.config.loaded.clone() else {
+            let failure = self
+                .config
+                .problem
+                .clone()
+                .unwrap_or_else(|| Failure::new("the config hasn't been read yet"));
+            for reply in waiting {
+                fail(&reply, failure.clone());
+            }
+            return;
+        };
+        let key = match crate::device_key(&self.paths.config_dir) {
+            Ok(key) => key,
+            Err(failure) => {
+                eprintln!("{}", failure.one_line());
+                for reply in waiting {
+                    fail(&reply, failure.clone());
+                }
+                return;
+            }
+        };
+        let pass = RecordsPass {
+            device: self.shared.device().clone(),
+            key,
+            data_dir: self.paths.data_dir.clone(),
+            home: self.paths.home.clone(),
+            destinations: loaded
+                .config
+                .destination
+                .iter()
+                .map(|(id, config)| (id.clone(), config.clone()))
+                .collect(),
+            secrets: Arc::clone(&self.secrets),
+            cache: self.records.cache.take().unwrap_or_default(),
+        };
+        self.records.running = true;
+        self.records.waiting = waiting;
+        let to_core = self.to_core.clone();
+        std::thread::spawn(move || {
+            let report = records::run(pass);
+            let _ = to_core.send(CoreMsg::Records(Box::new(report)));
+        });
+    }
+
+    fn records_done(&mut self, report: RecordsReport) {
+        self.records.running = false;
+        self.records.cache = Some(report.cache);
+        self.records.due = Some(UnixTime::from_secs(
+            self.host.now().as_secs() + RECORDS_EVERY,
+        ));
+        let mut problems = Vec::new();
+        for sync in &report.destinations {
+            if let Some(problem) = &sync.problem {
+                problems.push(format!("records: {}", problem.one_line()));
+            }
+            for device in &sync.devices {
+                if let Some(problem) = &device.problem {
+                    problems.push(format!(
+                        "records: device `{}` in `{}`: {problem}",
+                        device.device, sync.destination
+                    ));
+                }
+            }
+        }
+        // Said once, not every pass.
+        if problems != self.records.problems {
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            self.records.problems = problems;
+        }
+        for reply in std::mem::take(&mut self.records.waiting) {
+            done(
+                &reply,
+                Response::Synced {
+                    destinations: report.destinations.clone(),
+                },
+            );
+        }
+        if std::mem::take(&mut self.records.again) {
+            let waiting = std::mem::take(&mut self.records.next_waiting);
+            self.start_records(waiting);
+        }
     }
 
     /// Queues the plans that are due, and starts what can start.
     pub fn tick(&mut self) {
         self.refresh_config();
+        let records_due = self.records.due.is_none_or(|due| self.host.now() >= due);
+        if !self.records.running && (records_due || !self.knows_own_records()) {
+            self.start_records(Vec::new());
+        }
         let Some(loaded) = self.config.loaded.clone() else {
             return;
         };
@@ -293,6 +431,9 @@ impl<H: Host, R: Runner> Core<H, R> {
     }
 
     fn start_jobs(&mut self) {
+        if !self.knows_own_records() {
+            return;
+        }
         let conditions = self.host.conditions();
         let now = self.host.now();
         let mut changed = false;
@@ -564,6 +705,8 @@ impl<H: Host, R: Runner> Core<H, R> {
         }
         Ok(StatusView {
             now: self.host.now(),
+            device: self.shared.device().clone(),
+            reading_own_records: !self.knows_own_records(),
             paused: self.queue.is_paused(),
             conditions: self.host.conditions(),
             plans,
@@ -679,6 +822,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             } => {
                 let (kind, own) = self.checked(job)?;
                 let (job, already_waiting) = self.enqueue(kind, priority.unwrap_or(own))?;
+                if !self.knows_own_records() && !self.records.running {
+                    self.start_records(Vec::new());
+                }
                 if wait {
                     let _ = reply.send(Reply::Event(Event::Queued {
                         job: job.id,
@@ -755,8 +901,17 @@ impl<H: Host, R: Runner> Core<H, R> {
                 new_chunker_params,
             } => {
                 let secrets = Arc::clone(&self.secrets);
+                let to_core = self.to_core.clone();
                 self.off_core(reply, move |paths| {
-                    ops::dest_init(paths, &secrets, &destination, new_chunker_params)
+                    let response =
+                        ops::dest_init(paths, &secrets, &destination, new_chunker_params)?;
+                    // A new repository can take this device's records.
+                    let (reply, _) = mpsc::unbounded_channel();
+                    let _ = to_core.send(CoreMsg::Request {
+                        request: Request::Sync,
+                        reply,
+                    });
+                    Ok(response)
                 })
             }
             Request::DestAdd {
@@ -775,7 +930,55 @@ impl<H: Host, R: Runner> Core<H, R> {
                     ops::snapshots(paths, &secrets, plan.as_ref(), destination.as_ref())
                 })
             }
+            Request::Sync => {
+                self.start_records(vec![reply.clone()]);
+                Ok(None)
+            }
+            Request::Ls { path, plan, device } => {
+                self.listing(path, plan.as_ref(), device).map(Some)
+            }
+            Request::History { path, plan, device } => {
+                self.history(&path, plan.as_ref(), device).map(Some)
+            }
         }
+    }
+
+    fn listing(
+        &self,
+        path: Option<String>,
+        plan: Option<&PlanId>,
+        device: Option<DeviceId>,
+    ) -> Result<Response, Failure> {
+        let device = device.unwrap_or_else(|| self.shared.device().clone());
+        let path = catalog_path(path.as_deref().unwrap_or("/"))?;
+        let entries = self
+            .shared
+            .ls(&device, &path, plan)
+            .map_err(|e| shared_failed(&e))?;
+        Ok(Response::Listing {
+            device,
+            path,
+            entries,
+        })
+    }
+
+    fn history(
+        &self,
+        path: &str,
+        plan: Option<&PlanId>,
+        device: Option<DeviceId>,
+    ) -> Result<Response, Failure> {
+        let device = device.unwrap_or_else(|| self.shared.device().clone());
+        let path = catalog_path(path)?;
+        let versions = self
+            .shared
+            .history(&device, &path, plan)
+            .map_err(|e| shared_failed(&e))?;
+        Ok(Response::History {
+            device,
+            path,
+            versions,
+        })
     }
 
     /// Answers on a thread of its own, so the core keeps going.

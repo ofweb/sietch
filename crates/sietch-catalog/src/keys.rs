@@ -9,6 +9,8 @@ use sha2::Sha256;
 
 /// What a device key file starts with, so a stray file isn't taken for one.
 const KEY_FILE_HEADER: &str = "sietch device key v1";
+/// What a published public key starts with.
+const PUBLIC_FILE_HEADER: &str = "sietch device public key v1";
 
 /// Encrypts records. Every device that can open the repository derives the
 /// same key, and it differs from every key restic uses, so a record can't be
@@ -102,6 +104,22 @@ impl PublicKey {
         self.0.to_bytes()
     }
 
+    /// The text of the file a device publishes its key in.
+    pub fn to_file(self) -> String {
+        format!("{PUBLIC_FILE_HEADER}\n{self}\n")
+    }
+
+    pub fn from_file(text: &str) -> Result<Self, KeyError> {
+        let mut lines = text.lines();
+        if lines.next() != Some(PUBLIC_FILE_HEADER) {
+            return Err(KeyError::NotAKeyFile);
+        }
+        let mut bytes = [0_u8; 32];
+        hex::decode_to_slice(lines.next().unwrap_or_default().trim(), &mut bytes)
+            .map_err(|_| KeyError::Malformed)?;
+        Self::from_bytes(&bytes)
+    }
+
     pub(crate) fn verify(&self, message: &[u8], signature: &[u8; 64]) -> bool {
         self.0
             .verify(message, &Signature::from_bytes(signature))
@@ -133,6 +151,18 @@ mod tests {
         assert!(matches!(
             DeviceKey::from_file("sietch device key v1\nabc\n"),
             Err(KeyError::Malformed)
+        ));
+    }
+
+    #[test]
+    fn a_public_key_file_round_trips() {
+        let public = DeviceKey::from_seed([7; 32]).public();
+        let text = public.to_file();
+        assert!(text.starts_with("sietch device public key v1\n"));
+        assert_eq!(PublicKey::from_file(&text).unwrap(), public);
+        assert!(matches!(
+            PublicKey::from_file(&DeviceKey::from_seed([7; 32]).to_file()),
+            Err(KeyError::NotAKeyFile)
         ));
     }
 

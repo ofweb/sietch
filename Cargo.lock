@@ -2336,6 +2336,7 @@ dependencies = [
  "jiff 0.2.46",
  "serde",
  "serde_json",
+ "sietch-catalog",
  "sietch-config",
  "sietch-daemon",
  "sietch-proto",

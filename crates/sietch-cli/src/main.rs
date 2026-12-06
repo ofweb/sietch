@@ -1,5 +1,6 @@
 //! The `sietch` CLI and daemon entry point.
 
+mod catalog_cmd;
 mod cleanup_cmd;
 mod client;
 mod daemon_cmd;
@@ -67,6 +68,13 @@ enum Command {
     Restore(snapshots_cmd::RestoreArgs),
     /// Each plan: its last run, its next run, and what it waits for.
     Status(status_cmd::StatusArgs),
+    /// Read every device's catalog from the destinations, and write this
+    /// device's.
+    Sync(catalog_cmd::SyncArgs),
+    /// List a folder as the latest backups have it, from the catalog.
+    Ls(catalog_cmd::LsArgs),
+    /// Every backed-up version of a file or folder, from the catalog.
+    History(catalog_cmd::HistoryArgs),
     /// What runs, what waits, and in which order; change it.
     Queue(queue_cmd::QueueArgs),
     /// Does one job for the daemon; not for people.
@@ -87,6 +95,9 @@ impl Command {
             Self::Queue(args) => args.request(),
             Self::Dest(command) => command.request(),
             Self::Snapshots(args) => args.request(),
+            Self::Sync(args) => args.request(),
+            Self::Ls(args) => args.request(home)?,
+            Self::History(args) => args.request(home)?,
             Self::Daemon(_)
             | Self::Explain(_)
             | Self::Preview(_)
@@ -176,6 +187,9 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         }
         Command::Restore(args) => snapshots_cmd::restore(&env, &args),
         Command::Status(args) => status_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Sync(args) => catalog_cmd::sync(&env, &args),
+        Command::Ls(args) => catalog_cmd::ls(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::History(args) => catalog_cmd::history(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Queue(args) => queue_cmd::run(&env, &args),
         Command::Worker => unreachable!("handled above"),
     }
@@ -239,6 +253,9 @@ mod tests {
             "dest add usb --path /mnt/usb --password env://PW",
             "dest rm usb",
             "snapshots --plan docs",
+            "sync",
+            "ls ~/docs --plan docs --device desk",
+            "history /home/u/docs/a.txt",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {
@@ -287,6 +304,22 @@ mod tests {
         };
         assert_eq!(paths, ["/home/u/a"]);
         assert_eq!(to, "/tmp/x");
+        assert_eq!(
+            request("ls ~/docs --device desk"),
+            Request::Ls {
+                path: Some("/home/u/docs".to_owned()),
+                plan: None,
+                device: Some(sietch_types::DeviceId::new("desk").unwrap()),
+            }
+        );
+        assert_eq!(
+            request("ls"),
+            Request::Ls {
+                path: None,
+                plan: None,
+                device: None,
+            }
+        );
     }
 
     #[test]

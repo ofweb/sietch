@@ -4,7 +4,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sietch_sched::{Blocked, Conditions, JobKind, Next};
-use sietch_types::{ByteSize, DestinationId, JobId, JobPriority, PlanId, Retention, UnixTime};
+use sietch_types::{
+    ByteSize, DestinationId, DeviceId, JobId, JobPriority, PlanId, Retention, UnixTime,
+};
 
 use crate::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 
@@ -45,6 +47,12 @@ impl fmt::Display for Failure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusView {
     pub now: UnixTime,
+    /// This device, as the catalog knows it.
+    pub device: DeviceId,
+    /// Jobs wait until the device has read its own records, so its next
+    /// ones follow on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reading_own_records: bool,
     pub paused: bool,
     pub conditions: Conditions,
     pub plans: Vec<PlanView>,

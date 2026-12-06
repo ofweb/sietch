@@ -15,7 +15,8 @@ use rusqlite::session::{ChangesetIter, ConflictAction, Session};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sietch_catalog::{
-    ChainHash, ContentHash, Current, FileChanges, FileKind, Header, Kind, Listed, is_checkpoint,
+    ChainHash, ContentHash, Current, FileChanges, FileKind, Header, Kind, Listed, PublicKey,
+    is_checkpoint,
 };
 use sietch_proto::{CatalogEntry, Failure, FileVersion};
 use sietch_sched::History;
@@ -90,6 +91,11 @@ CREATE TABLE position (
     chain           BLOB    NOT NULL,
     last_checkpoint INTEGER
 );
+-- Not shared: each device's public key, trusted the first time it's seen.
+CREATE TABLE device_key (
+    device          TEXT    PRIMARY KEY,
+    public          BLOB    NOT NULL
+);
 -- Not shared: this device's records, until every destination has them. A
 -- checkpoint makes the ones before it unnecessary.
 CREATE TABLE outbox (
@@ -116,6 +122,11 @@ pub enum SharedError {
     NotSynced,
     #[error("{0}")]
     Refused(#[from] Refusal),
+    #[error(
+        "device `{device}` signs with a different key than before: another computer may be \
+         using its id"
+    )]
+    KeyChanged { device: DeviceId },
 }
 
 /// Why a record wasn't applied.
@@ -337,6 +348,47 @@ impl Shared {
 
     /// Records that this device has no records anywhere yet: it starts its
     /// own from the first. Does nothing once it has a position.
+    /// The key `device` signs with, if it has been seen.
+    pub fn device_key(&self, device: &DeviceId) -> Result<Option<PublicKey>, SharedError> {
+        let bytes: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT public FROM device_key WHERE device = ?1",
+                [device.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        bytes
+            .map(|bytes| {
+                <[u8; 32]>::try_from(bytes.as_slice())
+                    .ok()
+                    .and_then(|bytes| PublicKey::from_bytes(&bytes).ok())
+                    .ok_or(SharedError::Corrupt {
+                        what: "device key",
+                        problem: format!("{} bytes", bytes.len()),
+                    })
+            })
+            .transpose()
+    }
+
+    /// Remembers the key `device` signs with. Once known, a device's key
+    /// can't change.
+    pub fn trust_device_key(&self, device: &DeviceId, key: PublicKey) -> Result<(), SharedError> {
+        match self.device_key(device)? {
+            Some(known) if known == key => Ok(()),
+            Some(_) => Err(SharedError::KeyChanged {
+                device: device.clone(),
+            }),
+            None => {
+                self.conn.execute(
+                    "INSERT INTO device_key (device, public) VALUES (?1, ?2)",
+                    params![device.as_str(), key.to_bytes().to_vec()],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
     pub fn start_new_device(&mut self) -> Result<(), SharedError> {
         self.conn.execute(
             "INSERT INTO position (device, sequence, chain, last_checkpoint)
@@ -1051,6 +1103,22 @@ mod tests {
         for record in from.outbox(sequence).unwrap() {
             to.apply(&record.header, &record.body).unwrap();
         }
+    }
+
+    #[test]
+    fn a_device_key_is_trusted_once_and_then_held_to() {
+        let shared = Shared::open_in_memory(DeviceId::new("laptop").unwrap(), "0").unwrap();
+        let desk = DeviceId::new("desk").unwrap();
+        let key = sietch_catalog::DeviceKey::from_seed([1; 32]).public();
+        assert_eq!(shared.device_key(&desk).unwrap(), None);
+        shared.trust_device_key(&desk, key).unwrap();
+        shared.trust_device_key(&desk, key).unwrap();
+        assert_eq!(shared.device_key(&desk).unwrap(), Some(key));
+        let other = sietch_catalog::DeviceKey::from_seed([2; 32]).public();
+        assert!(matches!(
+            shared.trust_device_key(&desk, other),
+            Err(SharedError::KeyChanged { .. })
+        ));
     }
 
     #[test]
