@@ -573,3 +573,106 @@ fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
     out.sort();
 }
+
+/// `dest add` and `dest rm` edit the config the person wrote: their comments
+/// and layout stay, and removing what was added gives back the same text.
+#[test]
+fn destinations_are_added_and_removed_keeping_comments() {
+    let sandbox = Sandbox::new("dest-edit");
+    let original = r#"# Where backups go.
+[destination.d] # the big disk
+plugin = "local"
+path = "/backups"
+password = "env://PASSWORD"
+
+# What runs when.
+[plan.daily]
+destination = "d"
+schedule = "manual"   # by hand for now
+"#;
+    sandbox.write_config(original);
+    let _daemon = sandbox.daemon(&[]);
+
+    let out = sandbox.sietch(&[
+        "dest",
+        "add",
+        "usb",
+        "--path",
+        "/mnt/usb",
+        "--password",
+        "env://USB_PW",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "Added destination `usb` to sietch.toml; `sietch dest init usb` creates its repository.\n"
+    );
+    assert_eq!(
+        sandbox.config(),
+        r#"# Where backups go.
+[destination.d] # the big disk
+plugin = "local"
+path = "/backups"
+password = "env://PASSWORD"
+
+[destination.usb]
+plugin = "local"
+path = "/mnt/usb"
+password = "env://USB_PW"
+
+# What runs when.
+[plan.daily]
+destination = "d"
+schedule = "manual"   # by hand for now
+"#
+    );
+
+    let out = sandbox.sietch(&["dest", "ls", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let names: Vec<_> = json(&out)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|dest| dest["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["d", "usb"]);
+
+    let before = sandbox.config();
+    let out = sandbox.sietch(&[
+        "dest",
+        "add",
+        "usb",
+        "--path",
+        "/elsewhere",
+        "--password",
+        "env://X",
+    ]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("destination `usb` already exists; nothing changed"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sandbox.config(), before);
+
+    let out = sandbox.sietch(&["dest", "rm", "d"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("destination `d` is used by plan `daily`; change or remove it first"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sandbox.config(), before);
+
+    let out = sandbox.sietch(&["dest", "rm", "usb"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "Removed destination `usb` from sietch.toml; its repository is still there.\n"
+    );
+    assert_eq!(sandbox.config(), original);
+
+    let out = sandbox.sietch(&["dest", "rm", "usb"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("usb"), "{}", stderr(&out));
+}
