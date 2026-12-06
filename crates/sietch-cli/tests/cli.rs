@@ -287,3 +287,125 @@ fn a_missing_password_names_its_reference() {
     assert!(err.contains("env://NAS_PASSWORD"), "{err}");
     assert!(!sandbox.home().join("home/nas/sietch/config").exists());
 }
+
+const RUN_CONFIG: &str = r#"[destination.nas]
+plugin = "local"
+path = "~/nas/sietch"
+password = "env://NAS_PASSWORD"
+
+[plan.docs]
+destination = "nas"
+schedule = "daily"
+
+[[rule]]
+name = "documents"
+match = "glob:~/Documents/**"
+action = "include"
+to = ["docs"]
+
+[[rule]]
+name = "build output"
+match = "name:target"
+action = "exclude"
+
+[[rule]]
+name = "keep the build notes"
+match = "glob:~/Documents/proj/target/NOTES.md"
+action = "include"
+"#;
+
+/// The done event of `sietch run --json`: its last line.
+fn run_result(output: &Output) -> serde_json::Value {
+    let text = stdout(output);
+    let last = text.lines().last().unwrap_or_default();
+    serde_json::from_str(last).unwrap_or_else(|err| panic!("{err}: {text}{}", stderr(output)))
+}
+
+/// Paths in the latest snapshot, below `below`, as plain restic lists them;
+/// `None` when restic isn't installed (CI requires it).
+fn restic_ls(repo: &Path, password: &str, below: &Path) -> Option<Vec<String>> {
+    let out = match Command::new("restic")
+        .args(["--no-cache", "--repo"])
+        .arg(repo)
+        .args(["ls", "--json", "latest"])
+        .env("RESTIC_PASSWORD", password)
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+            eprintln!("skipping the plain restic check: {err}");
+            return None;
+        }
+        Err(err) => panic!("restic is required here: {err}"),
+    };
+    assert!(out.status.success(), "{}", stderr(&out));
+    let below = below.to_str().unwrap();
+    let mut paths: Vec<String> = stdout(&out)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|node| node["path"].as_str().map(str::to_owned))
+        .filter_map(|path| path.strip_prefix(below).map(str::to_owned))
+        .collect();
+    paths.sort();
+    Some(paths)
+}
+
+#[test]
+fn run_backs_up_exactly_the_rule_selection() {
+    let sandbox = Sandbox::new("run");
+    sandbox.write_config(RUN_CONFIG);
+    let home = sandbox.home().join("home");
+    for file in [
+        "Documents/proj/target/NOTES.md",
+        "Documents/[draft] *final*?.txt",
+    ] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::write(home.join(file), file).unwrap();
+    }
+    fs::create_dir(home.join("nas")).unwrap();
+    let password = [("NAS_PASSWORD", "nas pw")];
+    let out = sandbox.sietch_with(&["dest", "init", "nas"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let out = sandbox.sietch_with(&["run", "docs", "--json"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let first = run_result(&out);
+    assert_eq!(first["event"], "done");
+    assert_eq!(first["plan"], "docs");
+    // a.txt, proj/src/main.rs, NOTES.md and the draft.
+    assert_eq!(first["files_new"], 4);
+    assert_eq!(first["files_read"], 4);
+    assert_eq!(first["paths"][0], home.join("Documents").to_str().unwrap());
+
+    let documents = home.join("Documents");
+    if let Some(paths) = restic_ls(&home.join("nas/sietch"), "nas pw", &documents) {
+        assert_eq!(
+            paths,
+            [
+                "",
+                "/[draft] *final*?.txt",
+                "/a.txt",
+                "/proj",
+                "/proj/src",
+                "/proj/src/main.rs",
+                "/proj/target",
+                "/proj/target/NOTES.md",
+            ]
+        );
+    }
+
+    // One changed file (a different size, so the change shows within the
+    // same second): only it is read.
+    fs::write(home.join("Documents/a.txt"), "changed since the last run").unwrap();
+    let out = sandbox.sietch_with(&["run", "docs"], &password);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("files: 0 new, 1 changed, 3 unchanged"),
+        "{text}"
+    );
+    assert!(text.contains("read 1 file ("), "{text}");
+
+    let out = sandbox.sietch_with(&["run", "nope"], &password);
+    assert!(stderr(&out).contains("there is no plan `nope`; plans: docs"));
+}

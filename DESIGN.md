@@ -542,8 +542,16 @@ hands rustic exactly the files and folders the plan gets, in sorted,
 depth-first order. There are no restic excludes or exclude files, so nothing
 has to be escaped or translated.
 
-- The snapshot's `paths` are the plan's roots, so it stays small and the
-  previous snapshot of the plan is found as the parent.
+- The snapshot's `paths` are the plan's roots that hold anything selected.
+  It is tagged `sietch:plan=<plan>`, and the latest snapshot with the same
+  host and tag is the parent.
+- Folders above selected paths are added with their real metadata, so a file
+  kept inside a left-out folder restores into a folder that looks like the
+  original.
+- Metadata comes from rustic's own mapping, read right before each file is
+  backed up, so snapshots match `restic backup`'s (symlinks stay symlinks).
+- `sietch run` exits with 3 when some paths couldn't be read: the snapshot
+  exists, without them.
 - Unchanged files (same size, mtime and inode as in the parent) aren't read
   again.
 - A file that disappears between the walk and the backup is skipped and

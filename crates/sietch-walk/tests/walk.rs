@@ -200,3 +200,58 @@ fn chain_describes_ancestors_and_missing_paths() {
     assert!(!chain.last().unwrap().exists);
     assert!(Path::new(&root).exists());
 }
+
+#[test]
+fn select_lists_exactly_what_goes_to_a_plan() {
+    let tree = TempTree::new(
+        "select",
+        &[
+            "docs/a.txt",
+            "docs/[draft] *final*?.txt",
+            "p/src/main.rs",
+            "p/target/debug/x.o",
+            "p/target/NOTES.md",
+            "cache/.nobackup",
+            "cache/blob",
+            "disk.iso",
+            "empty/",
+        ],
+    );
+    let root = tree.path();
+    let e = engine(&root, RULES);
+    let walker = Walker::new(&e, NOW, None);
+
+    let mut drive = walker.select(std::slice::from_ref(&root), 0);
+    drive.paths.sort();
+    let relative: Vec<_> = drive
+        .paths
+        .iter()
+        .map(|p| p.strip_prefix(&root).unwrap())
+        .collect();
+    // p/target is out, but the note inside it is back in; it reaches the
+    // snapshot through its folder, which the backup adds as an ancestor (as
+    // it does the root, which `ROOT/**` doesn't match itself).
+    assert_eq!(
+        relative,
+        [
+            "/docs",
+            "/docs/[draft] *final*?.txt",
+            "/docs/a.txt",
+            "/empty",
+            "/p",
+            "/p/src",
+            "/p/src/main.rs",
+            "/p/target/NOTES.md",
+        ]
+    );
+    assert_eq!(drive.roots, std::slice::from_ref(&root));
+    assert!(drive.unreadable.is_empty());
+
+    let b2 = walker.select(std::slice::from_ref(&root), 1);
+    assert!(b2.paths.contains(&format!("{root}/disk.iso")));
+
+    let missing = format!("{root}/nope");
+    let gone = walker.select(std::slice::from_ref(&missing), 0);
+    assert!(gone.roots.is_empty() && gone.paths.is_empty());
+    assert_eq!(gone.unreadable[0].0, missing);
+}

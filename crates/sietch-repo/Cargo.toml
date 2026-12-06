@@ -10,9 +10,11 @@ workspace = true
 
 [dependencies]
 bytes.workspace = true
+ignore.workspace = true
 rustic_core.workspace = true
 sietch-config.workspace = true
 sietch-types.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

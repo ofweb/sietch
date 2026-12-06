@@ -5,6 +5,7 @@ mod explain_cmd;
 mod files;
 mod preview_cmd;
 mod rules_cmd;
+mod run_cmd;
 mod table;
 
 use std::path::PathBuf;
@@ -44,6 +45,8 @@ enum Command {
     /// List and change rules.
     #[command(subcommand)]
     Rules(rules_cmd::RulesCommand),
+    /// Back up what a plan's rules select, now.
+    Run(run_cmd::RunArgs),
 }
 
 /// An error for people: a message, with causes attached by `exn`.
@@ -106,6 +109,7 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command),
+        Command::Run(args) => run_cmd::run(&env, &args),
     }
 }
 

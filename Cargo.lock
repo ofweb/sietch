@@ -2038,7 +2038,9 @@ name = "sietch-repo"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "ignore",
  "rustic_core",
+ "serde",
  "sietch-config",
  "sietch-types",
  "tempfile",

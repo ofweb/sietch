@@ -50,6 +50,10 @@ pub enum RepoError {
     WrongPassword { location: String },
     #[error(transparent)]
     Storage(#[from] StorageError),
+    #[error("nothing is selected to back up")]
+    NothingSelected,
+    #[error("`{0}` isn't a time a snapshot can have")]
+    InvalidTime(String),
     #[error("the repository at {location}: {message}")]
     Rustic { location: String, message: String },
 }
@@ -172,6 +176,17 @@ impl Destination {
 }
 
 impl Repo {
+    pub(crate) fn into_rustic(self) -> Repository<OpenStatus> {
+        self.repo
+    }
+
+    pub(crate) fn error(&self, err: &RusticError) -> RepoError {
+        RepoError::Rustic {
+            location: self.location.clone(),
+            message: err.display_log(),
+        }
+    }
+
     pub fn location(&self) -> &str {
         &self.location
     }
