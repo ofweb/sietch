@@ -28,3 +28,24 @@ jobs:
 
       - name: Run gate
         run: ./scripts/gate.sh
+
+  # Linux first, not Linux only (ADR 0007): the portable crates are built and
+  # tested on macOS and Windows so Linux-only assumptions are caught early.
+  portable:
+    name: portable (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test the portable crates
+        run: cargo test -p sietch-types -p sietch-config -p sietch-rules -p sietch-walk

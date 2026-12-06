@@ -6,7 +6,6 @@
 //! Subfolders are walked in parallel with rayon.
 
 use std::fs::{self, Metadata};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -158,7 +157,7 @@ impl<'e> Walker<'e> {
             } else {
                 ByteSize::from_bytes(meta.len())
             },
-            mtime: Some(UnixTime::from_secs(meta.mtime())),
+            mtime: mtime(meta),
             markers: if is_dir && !engine.markers().is_empty() {
                 markers_of(engine, path)
             } else {
@@ -308,4 +307,14 @@ impl<'e> Walker<'e> {
         );
         self.builder.dir(name, outcome, children)
     }
+}
+
+/// The modification time in whole seconds, before or after 1970.
+fn mtime(meta: &Metadata) -> Option<UnixTime> {
+    let modified = meta.modified().ok()?;
+    let secs = match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).ok()?,
+        Err(before) => -i64::try_from(before.duration().as_secs()).ok()?,
+    };
+    Some(UnixTime::from_secs(secs))
 }
