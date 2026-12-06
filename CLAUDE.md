@@ -12,7 +12,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 
 | Layer | Crates | Rules |
 |---|---|---|
-| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules`, `sietch-sched`, `sietch-proto` (later `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
+| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules`, `sietch-sched`, `sietch-proto`, `sietch-catalog` (later `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
 | **Shell** | `sietch-walk`, `sietch-repo`, `sietch-secrets`, `sietch-store`, `sietch-os` (later `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
 | **Wiring** | `sietch-daemon`, `sietch-cli` (later `sietch-web`) | Composes pure + shell crates into the CLI, daemon, HTTP/WebSocket API, and embedded web UI. |
 
@@ -31,7 +31,10 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   socket-activated).
 - **Secrets:** Never written to disk by sietch. Config stores only secret
   references (`op://...`, `env://...`, `file://...`, `systemd-creds://...`),
-  resolved at job time and handed to rustic in memory.
+  resolved at job time and handed to rustic in memory. The one exception is
+  the device's signing key, `device.key` in the config folder (mode 0600),
+  which only signs records and can't read a backup
+  ([ADR 0010](docs/adr/0010-records-keys-and-sync.md)).
 
 ## Pitfalls
 

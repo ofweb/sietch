@@ -47,17 +47,6 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-- **M4: The catalog.** `shared.db` and records
-  ([ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)): after each
-  run the device publishes what it backed up (runs, file versions, plan
-  status) as signed, encrypted records in every destination, with
-  checkpoints. `sietch status`, `sietch ls`, `sietch history <path>` read the
-  catalog. `sietch sync` rebuilds a device's state from the destinations
-  alone.
-  *Done when:* a test makes several runs with changes in between, deletes the
-  device's local data, runs `sietch sync`, and status, `ls` and `history`
-  give the same answers as before; a tampered or out-of-order record is
-  refused.
 - **M5: Several computers.** Joining by invite (destinations, the repository
   password, the administrator's key), device keys and the member list,
   settings as records (`config_file`, newest edit wins), applying other
@@ -152,6 +141,19 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Done
 
+- **M4: The catalog.** After each run the worker lists the new snapshot and
+  records the run and every file version it opened or closed in `shared.db`;
+  plan status lives there too. Each change is a signed, encrypted record that
+  the daemon publishes to every destination, with a checkpoint every 20
+  records, and reads back from them
+  ([ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md),
+  [ADR 0010](docs/adr/0010-records-keys-and-sync.md)). A device is named by
+  `[device] id` or its hostname, and signs with a key kept beside its config.
+  New: `sietch sync`, `sietch ls`, `sietch history <path>`. An end-to-end
+  test makes fifteen runs with changes in between, deletes the device's data,
+  syncs, and gets the same `status`, `ls` and `history`; a second device
+  reads the first one's catalog and refuses a tampered record and one out of
+  order; every repository passes `restic check`.
 - **M3: The daemon.** `sietch daemon` owns the queue and each plan's
   history in `local.db`, and runs as a socket-activated systemd user service
   (`sietch daemon install`). Schedules (intervals, times of day and week,

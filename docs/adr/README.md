@@ -15,7 +15,8 @@ four-digit number and add a row to the index below.
 | [0003](0003-restic-and-rclone-engine.md) | Use restic and rclone as the backup and storage engine | partly superseded by 0005 | 2026-12-04 |
 | [0004](0004-folders-cover-their-contents.md) | Folders cover their contents | accepted | 2026-12-04 |
 | [0005](0005-storage-through-rustic.md) | Storage through rustic_core | accepted; decision 4 superseded by 0008 | 2026-12-05 |
-| [0006](0006-shared-state-as-sqlite-records.md) | Shared state as SQLite session records | accepted | 2026-12-05 |
+| [0006](0006-shared-state-as-sqlite-records.md) | Shared state as SQLite session records | accepted; details settled by 0010 | 2026-12-05 |
 | [0007](0007-linux-first-then-macos-and-windows.md) | Linux first, then macOS and Windows | accepted | 2026-12-05 |
 | [0008](0008-storage-providers-as-plugins.md) | Every destination is a storage plugin | accepted | 2026-12-05 |
 | [0009](0009-the-daemon-and-its-workers.md) | The daemon owns the queue; jobs run in worker processes | accepted | 2026-12-06 |
+| [0010](0010-records-keys-and-sync.md) | Records, device keys and sync as built | accepted | 2026-12-06 |

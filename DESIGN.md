@@ -160,9 +160,10 @@ The code is structured the way [silt](https://github.com/Urcra/silt) is:
 | `sietch-rules` | pure | The rule engine: parse, evaluate on file metadata, explain, preview. **Also built for the browser**, so the rule editor previews changes instantly. |
 | `sietch-sched` | pure | Schedules, conditions, catch-up, retention, and queue ordering as a state machine (`Queue::push/move/next/...`) |
 | `sietch-proto` | pure | `Request`/`Response`, views, bus events, `PROTOCOL` version |
+| `sietch-catalog` | pure | The record format (sealing, opening, the chain), device and record keys, and the diff from a snapshot listing to file versions ([ADR 0010](docs/adr/0010-records-keys-and-sync.md)) |
 | `sietch-plugin` | pure | Plugin manifests, capabilities, grants |
 | `sietch-plugin-api` | SDK | WIT world `sietch:plugin@1` and the Rust SDK for plugins (`wasm32-wasip2`) |
-| `sietch-store` | shell | SQLite: `shared.db` (records in and out, [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)) and `local.db` (jobs, queue, caches), and their migrations |
+| `sietch-store` | shell | SQLite: `shared.db` (records in and out, sync positions, plan status, the catalog; [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)) and `local.db` (jobs, queue, caches), and their migrations |
 | `sietch-walk` | shell | Parallel filesystem walk feeding `sietch-rules`, pruning subtrees as it goes |
 | `sietch-repo` | shell | Owns `rustic_core`: backup from the walk's list, list, read, restore, cleanup, check; progress and cancel; the storage trait (the plugin interface) adapted to rustic's backend, with the native `local` plugin ([ADR 0005](docs/adr/0005-storage-through-rustic.md), [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)) |
 | `sietch-secrets` | shell | Resolves secret refs (1Password first), in-memory TTL cache |
@@ -787,6 +788,11 @@ What a device needs: each destination's repository password, its own storage
 keys (add-only), and its signing key. The administrator's device also holds the
 keys that can delete.
 
+The signing key is the one secret sietch writes itself: `device.key` in the
+config folder (mode 0600), made on first start and kept with the config so a
+device that loses its data stays the same device. It only signs records and
+can't read any backup ([ADR 0010](docs/adr/0010-records-keys-and-sync.md)).
+
 ### 1Password
 
 - A dedicated **`sietch` vault** and a **1Password service account** with
@@ -1073,3 +1079,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-06 | Schedules: intervals counted from the last run's start, or a local time of day or week; a plan that never ran is due at once; missed runs catch up once; failures back off from 15 minutes to 4 hours. Conditions that can't be read never make a plan wait. |
 | 2026-12-06 | `run`, `cleanup` and `restore` queue a job and return; `--wait` follows it with the same output and exit codes as before. |
 | 2026-12-06 | Tests inject the daemon's clock, conditions and read speed through `SIETCH_TEST_*` variables; the M3 end-to-end test drives the real binaries with them. |
+| 2026-12-06 | M3 is done. M4: plan history moves to `shared.db`, so status survives a rebuild. A device is named by `[device] id` or its hostname and signs records with an Ed25519 key in its config folder (the one secret on disk); other devices trust its published key the first time they see it, until M5's member list. Records are XChaCha20-Poly1305 with a key derived from the repository master key, checkpointed every 20. Jobs wait until a device has read its own records; one with none in any reachable destination is new. See [ADR 0010](docs/adr/0010-records-keys-and-sync.md). |
