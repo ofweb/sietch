@@ -40,7 +40,12 @@ sd-notify = "0.5"
 listenfd = "1.0"
 zbus = { version = "6.6", default-features = false, features = ["tokio"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "io-util", "process", "signal", "sync", "time", "fs"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+# `session` records each device's changes as the patchsets records carry
+# (ADR 0006).
+rusqlite = { version = "0.43", features = ["bundled", "session"] }
+fallible-streaming-iterator = "0.1"
+# The version rustic uses.
+zstd = "0.14"
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"

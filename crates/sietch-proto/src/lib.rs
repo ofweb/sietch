@@ -5,6 +5,7 @@
 //! answers with any number of [`Reply::Event`] lines, then one final
 //! [`Reply::Done`] or [`Reply::Error`] line.
 
+mod catalog;
 mod results;
 mod views;
 
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sietch_sched::{JobKind, Move};
 use sietch_types::{DestinationId, JobId, JobPriority, PlanId, SecretRef};
 
+pub use catalog::{CatalogEntry, DeviceSync, FileVersion};
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use views::{
     DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,

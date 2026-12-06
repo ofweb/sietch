@@ -1,7 +1,15 @@
 //! `local.db`: this device's jobs, its queue and its plans' history.
 //!
 //! It's a cache of what this device did: losing it loses the queue and the
-//! job log, never a backup. `shared.db` (M4) comes here too.
+//! job log, never a backup. [`Shared`] is `shared.db`, every device's
+//! catalog and status, rebuilt from the records in the destinations.
+
+mod shared;
+
+pub use shared::{
+    NewRun, OutboxRecord, PlanOutcome, PlanStatus, Position, Refusal, SCHEMA, Shared, SharedError,
+    Writer,
+};
 
 use std::path::Path;
 
