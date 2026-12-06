@@ -74,6 +74,11 @@ async fn serve(paths: Paths) -> Result<(), Failure> {
     let store = Store::open(&paths.data_dir.join("local.db"))
         .map_err(|err| crate::failure("can't open the local database", &err))?;
     let (listener, bound) = listener(&paths)?;
+    let listening = if bound {
+        format!("listening on {}", paths.socket.display())
+    } else {
+        "listening on the socket systemd passed in".to_owned()
+    };
     let exe = std::env::current_exe()
         .map_err(|err| crate::failure("can't find the sietch binary", &err))?;
     let secrets = Arc::new(Resolver::new(Env::process()));
@@ -85,13 +90,33 @@ async fn serve(paths: Paths) -> Result<(), Failure> {
     );
     let watchdog = sietch_os::watchdog_interval();
     let result = match TestHost::from_env() {
-        Some(host) => main_loop(host, runner, store, &paths, secrets, listener, watchdog).await,
+        Some(host) => {
+            main_loop(
+                host,
+                runner,
+                store,
+                &paths,
+                secrets,
+                (listener, &listening),
+                watchdog,
+            )
+            .await
+        }
         None => {
             let tick = watchdog.map_or(Duration::from_secs(30), |w| {
                 (w / 2).min(Duration::from_secs(30))
             });
             let host = SystemHost::start(tick);
-            main_loop(host, runner, store, &paths, secrets, listener, watchdog).await
+            main_loop(
+                host,
+                runner,
+                store,
+                &paths,
+                secrets,
+                (listener, &listening),
+                watchdog,
+            )
+            .await
         }
     };
     sietch_os::notify_stopping();
@@ -108,7 +133,7 @@ async fn main_loop<H: Host>(
     store: Store,
     paths: &Paths,
     secrets: Arc<Resolver>,
-    listener: UnixListener,
+    (listener, listening): (UnixListener, &str),
     watchdog: Option<Duration>,
 ) -> Result<(), Failure> {
     let (to_core, mut messages) = mpsc::unbounded_channel();
@@ -128,7 +153,7 @@ async fn main_loop<H: Host>(
     let mut ticks = tokio::time::interval(core.tick_interval());
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     sietch_os::notify_ready();
-    eprintln!("sietch daemon listening on {}", paths.socket.display());
+    eprintln!("sietch daemon {listening}");
     let mut last_watchdog = Instant::now();
     loop {
         tokio::select! {

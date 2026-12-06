@@ -31,6 +31,7 @@ jobs:
 
       # Repositories must stay readable by plain restic (ADR 0005); the tests
       # check that with the restic Ubuntu ships, and fail if it is missing.
+      # The systemd tests use the systemd tools Ubuntu has.
       - name: Install restic
         run: sudo apt-get update && sudo apt-get install -y restic && restic version
 
@@ -38,6 +39,7 @@ jobs:
         run: ./scripts/gate.sh
         env:
           SIETCH_REQUIRE_RESTIC: "1"
+          SIETCH_REQUIRE_SYSTEMD: "1"
 
   # Linux first, not Linux only (ADR 0007): the portable crates are built and
   # tested on macOS and Windows so Linux-only assumptions are caught early.
