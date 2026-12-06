@@ -58,7 +58,8 @@ fn stderr(output: &Output) -> String {
 }
 
 const CONFIG: &str = r#"[destination.d]
-repo = "local:/backups"
+plugin = "local"
+path = "/backups"
 password = "env://PASSWORD"
 
 [plan.daily]
@@ -158,7 +159,7 @@ fn config_problems_point_at_lines() {
     let out = sandbox.sietch(&["rules", "ls"]);
     assert!(!out.status.success());
     assert!(
-        stderr(&out).contains("sietch.toml:16: rule #2 `build output`: invalid matcher `re:(`"),
+        stderr(&out).contains("sietch.toml:17: rule #2 `build output`: invalid matcher `re:(`"),
         "{}",
         stderr(&out)
     );

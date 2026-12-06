@@ -103,6 +103,11 @@ slug_id!(
     "destination id"
 );
 slug_id!(
+    /// Identifier of a plugin, e.g. the `local` storage plugin.
+    PluginId,
+    "plugin id"
+);
+slug_id!(
     /// Identifier of a recurring backup plan.
     PlanId,
     "plan id"
@@ -308,53 +313,6 @@ impl TryFrom<String> for SecretRef {
 
 impl From<SecretRef> for String {
     fn from(value: SecretRef) -> Self {
-        value.0
-    }
-}
-
-/// Repository URL passed to restic (e.g. `rclone:drive:sietch/laptop`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct RepoUrl(String);
-
-impl RepoUrl {
-    pub fn new(value: impl Into<String>) -> Result<Self, TypeError> {
-        let value = value.into();
-        if value.trim().is_empty() {
-            return Err(TypeError::Empty { kind: "repo url" });
-        }
-        Ok(Self(value))
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for RepoUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for RepoUrl {
-    type Err = TypeError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::new(s)
-    }
-}
-
-impl TryFrom<String> for RepoUrl {
-    type Error = TypeError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl From<RepoUrl> for String {
-    fn from(value: RepoUrl) -> Self {
         value.0
     }
 }

@@ -17,4 +17,4 @@ four-digit number and add a row to the index below.
 | [0005](0005-storage-through-rustic.md) | Storage through rustic_core | accepted; decision 4 superseded by 0008 | 2026-12-05 |
 | [0006](0006-shared-state-as-sqlite-records.md) | Shared state as SQLite session records | accepted | 2026-12-05 |
 | [0007](0007-linux-first-then-macos-and-windows.md) | Linux first, then macOS and Windows | accepted | 2026-12-05 |
-| [0008](0008-storage-providers-as-plugins.md) | Storage providers as plugins | accepted | 2026-12-05 |
+| [0008](0008-storage-providers-as-plugins.md) | Every destination is a storage plugin | accepted | 2026-12-05 |

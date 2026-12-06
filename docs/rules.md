@@ -9,16 +9,18 @@ by `cargo test` (`crates/sietch-config/tests/docs.rs`), so the examples always
 work. Examples that don't define plans use these two:
 
 ```toml
-[destination.b2]
-repo     = "b2:my-bucket/sietch"
-password = "op://sietch/b2/password"
+[destination.nas]
+plugin   = "local"                     # a mounted network share
+path     = "/mnt/nas/sietch"
+password = "op://sietch/nas/password"
 
 [destination.usb]
-repo     = "/run/media/me/usb/sietch"
+plugin   = "local"
+path     = "/run/media/me/usb/sietch"
 password = "op://sietch/usb/password"
 
-[plan.b2-hourly]
-destination = "b2"
+[plan.nas-hourly]
+destination = "nas"
 schedule    = "hourly"
 
 [plan.usb-daily]
@@ -44,7 +46,7 @@ schedule    = "daily 03:00"
 name   = "documents"
 match  = "glob:~/Documents/**"
 action = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 
 # 2. Then exceptions.
 [[rule]]
@@ -61,7 +63,7 @@ action = "include"
 [[test]]
 path   = "~/Documents/letter.odt"
 expect = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 
 [[test]]
 path   = "~/Documents/app/target/debug/app"   # covered by the `target` folder
@@ -88,7 +90,7 @@ Matching rules, in order (the last one with an action wins):
   #3  release notes  include
 
 Verdict: in, decided by #3 release notes
-Plans:   b2-hourly (#1 documents), usb-daily (#1 documents)
+Plans:   nas-hourly (#1 documents), usb-daily (#1 documents)
 ```
 
 ### Where the walk starts
@@ -157,7 +159,7 @@ Which paths the rule matches: a [matcher](#matchers). Required.
 [[rule]]
 match  = "glob:~/Documents/**"
 action = "include"
-to     = ["b2-hourly"]
+to     = ["nas-hourly"]
 
 [[test]]
 path   = "~/Documents/a.txt"
@@ -203,10 +205,10 @@ and `preview` say "no plan".
 name   = "documents"
 match  = "glob:~/Documents/**"
 action = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 
 [[rule]]
-name   = "scans only to b2"
+name   = "scans only to the USB disk"
 match  = "glob:~/Documents/scans/**"
 to     = ["usb-daily"]                 # replaces the list from #1
 
@@ -230,12 +232,12 @@ to     = ["usb-daily"]
 [[rule]]
 name   = "taxes hourly too"
 match  = "glob:~/Documents/taxes/**"
-to_add = ["b2-hourly"]
+to_add = ["nas-hourly"]
 
 [[test]]
 path   = "~/Documents/taxes/2026.pdf"
 expect = "include"
-to     = ["usb-daily", "b2-hourly"]
+to     = ["usb-daily", "nas-hourly"]
 ```
 
 ### `to_remove`
@@ -248,12 +250,12 @@ space.
 name   = "documents"
 match  = "glob:~/Documents/**"
 action = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 
 [[rule]]
-name      = "disk images only to b2"
+name      = "disk images only to the USB disk"
 match     = "name:*.{iso,img,qcow2}"
-to_remove = ["b2-hourly"]
+to_remove = ["nas-hourly"]
 
 [[test]]
 path   = "~/Documents/vm/debian.iso"
@@ -272,7 +274,7 @@ enable <rule>` set it for you.
 name   = "documents"
 match  = "glob:~/Documents/**"
 action = "include"
-to     = ["b2-hourly"]
+to     = ["nas-hourly"]
 
 [[rule]]
 name    = "drafts (off for now)"
@@ -332,7 +334,7 @@ to     = ["usb-daily"]
 name   = "dotfiles"
 match  = "glob:~/.config/nvim"
 action = "include"
-to     = ["b2-hourly"]
+to     = ["nas-hourly"]
 
 [[test]]
 path   = "~/Pictures/2024/summer/beach.heic"
@@ -411,12 +413,12 @@ folder.
 name   = "home"
 match  = "glob:~/**"
 action = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 
 [[rule]]
-name      = "big files only to b2"
+name      = "big files only to the USB disk"
 match     = "size>1G"
-to_remove = ["b2-hourly"]
+to_remove = ["nas-hourly"]
 
 [[test]]
 path   = "~/Videos/talk.mkv"
@@ -428,7 +430,7 @@ to     = ["usb-daily"]
 path   = "~/Videos/clip.mp4"
 size   = "20M"
 expect = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 ```
 
 ### `older:`, `newer:`
@@ -442,7 +444,7 @@ Units: `s`, `m`, `h`, `d`, `w`, `y` (365 days). Never matches a folder.
 name   = "downloads"
 match  = "glob:~/Downloads/**"
 action = "include"
-to     = ["b2-hourly"]
+to     = ["nas-hourly"]
 
 [[rule]]
 name   = "old downloads"
@@ -540,7 +542,7 @@ and `.git/info/exclude` and your global git ignore file aren't read.
 name   = "code"
 match  = "glob:~/code/**"
 action = "include"
-to     = ["b2-hourly"]
+to     = ["nas-hourly"]
 
 [[rule]]
 name   = "ignored by git"
@@ -625,7 +627,7 @@ accident. Use it inside `all` for "everything here except ...".
 name   = "downloads"
 match  = "glob:~/Downloads/**"
 action = "include"
-to     = ["b2-hourly"]
+to     = ["nas-hourly"]
 
 [[rule]]
 name   = "only keep pdfs from downloads"
@@ -669,13 +671,13 @@ nothing else known about them.
 name   = "documents"
 match  = "glob:~/Documents/**"
 action = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 
 [[test]]
 name   = "documents go to both plans"
 path   = "~/Documents/letters/a.odt"
 expect = "include"
-to     = ["b2-hourly", "usb-daily"]
+to     = ["nas-hourly", "usb-daily"]
 ```
 
 ```text

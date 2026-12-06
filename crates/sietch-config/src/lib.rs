@@ -12,7 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sietch_rules::{Engine, RuleSpec, RuleTest, TestSpec};
-use sietch_types::{DestinationId, PlanId, RepoUrl, SecretRef};
+use sietch_types::{DestinationId, PlanId, PluginId, SecretRef};
 
 pub use edit::{EditError, move_rule, set_rule_enabled};
 
@@ -30,11 +30,53 @@ pub struct Config {
     pub test: Vec<TestSpec>,
 }
 
-/// Storage destination configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Where backups are stored: a storage plugin and that plugin's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DestinationConfig {
-    pub repo: RepoUrl,
+    pub plugin: PluginId,
     pub password: SecretRef,
+    /// Everything else belongs to the plugin, which validates it.
+    #[serde(flatten)]
+    pub settings: toml::Table,
+}
+
+/// A destination's storage, checked as far as sietch can without the plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Storage {
+    /// A folder on this computer: a disk, or a mounted network share.
+    Local { path: String },
+}
+
+impl DestinationConfig {
+    /// The storage this destination names, with `~` expanded.
+    pub fn storage(&self, home: &str) -> Result<Storage, String> {
+        // Only `local` exists until the plugin host lands (ADR 0008); it is a
+        // plugin in name so the config won't change when it moves into WASM.
+        if self.plugin.as_str() != "local" {
+            return Err(format!(
+                "storage plugin `{}` isn't available: only `local` is built in so far",
+                self.plugin
+            ));
+        }
+        let mut path = None;
+        for (key, value) in &self.settings {
+            match (key.as_str(), value) {
+                ("path", toml::Value::String(p)) => path = Some(p.as_str()),
+                ("path", _) => return Err("`path` must be a string".to_owned()),
+                (other, _) => {
+                    return Err(format!("the `local` plugin has no setting `{other}`"));
+                }
+            }
+        }
+        let path = path.ok_or("the `local` plugin needs a `path`")?;
+        let expanded = sietch_rules::expand_home(path, home);
+        match sietch_rules::normalize(&expanded) {
+            Some(path) if path.starts_with('/') => Ok(Storage::Local { path }),
+            _ => Err(format!(
+                "`path` must be absolute or start with `~/`, not `{path}`"
+            )),
+        }
+    }
 }
 
 /// Priority class for jobs queued by a plan or item.
@@ -195,6 +237,9 @@ impl Config {
                         "destination `{id}` is already defined in {first}"
                     )));
                 }
+                if let Err(problem) = dest.storage(home) {
+                    problems.push(file_only(format!("destination `{id}`: {problem}")));
+                }
                 config.destination.insert(id, dest);
             }
             for (id, plan) in part.plan {
@@ -305,7 +350,8 @@ mod tests {
 
     const BASE: &str = r#"
 [destination.drive]
-repo = "rclone:drive:sietch/laptop"
+plugin = "local"
+path = "/backups"
 password = "op://sietch/restic-laptop-drive/password"
 
 [plan.drive-hourly]
@@ -330,7 +376,7 @@ to = ["drive-hourly"]
         assert_eq!(loaded.config.plan.len(), 1);
         assert_eq!(loaded.config.rule.len(), 1);
         assert!(loaded.config.rule[0].enabled);
-        assert_eq!(loaded.rule_origins[0].at.line, 10);
+        assert_eq!(loaded.rule_origins[0].at.line, 11);
         assert_eq!(loaded.engine.roots().paths, ["/home/u/Documents"]);
     }
 
@@ -343,13 +389,13 @@ to = ["drive-hourly"]
         let got = messages(&err);
         assert_eq!(got.len(), 2, "{got:?}");
         assert!(
-            got[0] == "sietch.toml:16: rule #2: invalid matcher `re:(`: unclosed group",
+            got[0] == "sietch.toml:17: rule #2: invalid matcher `re:(`: unclosed group",
             "{}",
             got[0]
         );
         assert_eq!(
             got[1],
-            "sietch.toml:20: rule #3 `x`: unknown plan `missing-plan`"
+            "sietch.toml:21: rule #3 `x`: unknown plan `missing-plan`"
         );
     }
 
@@ -395,12 +441,12 @@ action = "exclude"
         let err = Config::from_toml(&input, HOME).unwrap_err();
         assert_eq!(
             messages(&err),
-            ["sietch.toml:21: test #2 `bad`: path `relative` must start with `/` or `~/`"]
+            ["sietch.toml:22: test #2 `bad`: path `relative` must start with `/` or `~/`"]
         );
         let input = input.replace("\"relative\"", "\"/tmp/x\"");
         let loaded = Config::from_toml(&input, HOME).unwrap();
         assert_eq!(loaded.tests.len(), 2);
-        assert_eq!(loaded.test_origins[0].line, 16);
+        assert_eq!(loaded.test_origins[0].line, 17);
     }
 
     #[test]
@@ -459,6 +505,61 @@ action = "exclude"
         assert_eq!(
             messages(&err),
             ["conf.d/dup.toml:1: plan `drive-hourly` is already defined in sietch.toml"]
+        );
+    }
+
+    #[test]
+    fn local_destinations_need_an_absolute_path() {
+        let dest = |extra: &str| {
+            Config::from_toml(
+                &format!("[destination.d]\nplugin = \"local\"\npassword = \"env://P\"\n{extra}"),
+                HOME,
+            )
+        };
+        let loaded = dest("path = \"~/backups/../sietch\"").unwrap();
+        let storage = loaded
+            .config
+            .destination
+            .values()
+            .next()
+            .unwrap()
+            .storage(HOME);
+        assert_eq!(
+            storage,
+            Ok(Storage::Local {
+                path: "/home/u/sietch".to_owned()
+            })
+        );
+
+        let problem = |extra: &str| messages(&dest(extra).unwrap_err());
+        assert_eq!(
+            problem(""),
+            ["sietch.toml:1: destination `d`: the `local` plugin needs a `path`"]
+        );
+        assert_eq!(
+            problem("path = \"backups\""),
+            [
+                "sietch.toml:1: destination `d`: `path` must be absolute or start with `~/`, not `backups`"
+            ]
+        );
+        assert_eq!(
+            problem("path = \"/b\"\nbucket = \"x\""),
+            ["sietch.toml:1: destination `d`: the `local` plugin has no setting `bucket`"]
+        );
+    }
+
+    #[test]
+    fn storage_plugins_other_than_local_are_not_available_yet() {
+        let err = Config::from_toml(
+            "[destination.b2]\nplugin = \"b2\"\nbucket = \"x\"\npassword = \"env://P\"\n",
+            HOME,
+        )
+        .unwrap_err();
+        assert_eq!(
+            messages(&err),
+            [
+                "sietch.toml:1: destination `b2`: storage plugin `b2` isn't available: only `local` is built in so far"
+            ]
         );
     }
 }

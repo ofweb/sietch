@@ -1,6 +1,6 @@
 # sietch — design
 
-> Status: draft. The rule engine (M1) is built; the rest isn't yet. This
+> Status: draft. The rule engine (M1) is done; the rest isn't built yet. This
 > document is updated as decisions are made; see [Decision log](#decision-log).
 
 sietch keeps a family's computers backed up off-site and lets any of them see,
@@ -164,7 +164,7 @@ The code is structured the way [silt](https://github.com/Urcra/silt) is:
 | `sietch-plugin-api` | SDK | WIT world `sietch:plugin@1` and the Rust SDK for plugins (`wasm32-wasip2`) |
 | `sietch-store` | shell | SQLite: `shared.db` (records in and out, [ADR 0006](docs/adr/0006-shared-state-as-sqlite-records.md)) and `local.db` (jobs, queue, caches), and their migrations |
 | `sietch-walk` | shell | Parallel filesystem walk feeding `sietch-rules`, pruning subtrees as it goes |
-| `sietch-repo` | shell | Owns `rustic_core`: backup from the walk's list, list, read, restore, cleanup, check; progress and cancel; local folders built in, storage plugins adapted to rustic's backend ([ADR 0005](docs/adr/0005-storage-through-rustic.md), [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)) |
+| `sietch-repo` | shell | Owns `rustic_core`: backup from the walk's list, list, read, restore, cleanup, check; progress and cancel; the storage trait (the plugin interface) adapted to rustic's backend, with the native `local` plugin ([ADR 0005](docs/adr/0005-storage-through-rustic.md), [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)) |
 | `sietch-secrets` | shell | Resolves secret refs (1Password first), in-memory TTL cache |
 | `sietch-os` | shell | Everything that differs per platform: running as a service, power and metered state, sleep inhibition, desktop notifications, the OS keychain, native paths, the local socket or pipe, Tailscale LocalAPI. Linux first (D-Bus, systemd); macOS and Windows later. The only crate where platform-specific code goes. |
 | `sietch-plugin-host` | shell | wasmtime host, granting only what each plugin was given |
@@ -342,9 +342,9 @@ Device ──publishes──> Records ──applied into──> shared.db (catal
 See [The words](#the-words) for what each term means to a user; this section
 is how they're modelled.
 
-- **Destination**: *where*. A restic repository shared by the setup: a local
-  folder (`/run/media/me/usb/sietch`, `/mnt/nas/sietch`) or a storage
-  plugin's location (`b2` plugin, bucket `my-bucket`, path `sietch`).
+- **Destination**: *where*. A restic repository shared by the setup, reached
+  through a storage plugin: `local` for a folder (`/run/media/me/usb/sietch`,
+  `/mnt/nas/sietch`), or a provider's plugin (`b2`, bucket `my-bucket`).
 - **Plan**: *how*. One device's backup to one destination: schedule,
   retention, conditions, job priority, hooks, bandwidth.
 - **Rule**: matches files; includes/excludes them and routes them to plans.
@@ -361,14 +361,16 @@ is how they're modelled.
 ```toml
 # shared: the same on every device
 [destination.usb]
-repo     = "/run/media/me/usb/sietch"      # a local folder: built in
+plugin   = "local"                       # shipped; native until the plugin host
+path     = "/run/media/me/usb/sietch"
 password = "op://sietch/usb/password"
 
-[destination.b2]                         # later: through a storage plugin
+[destination.b2]                         # later: the B2 storage plugin
 plugin   = "b2"
-repo     = "my-bucket/sietch"
-password = "op://sietch/b2/password"
+bucket   = "my-bucket"
+path     = "sietch"
 keys     = "op://sietch/b2-{device}/key" # each device's own add-only key
+password = "op://sietch/b2/password"
 bwlimit  = { default = "0", metered = "500k" }
 
 # this device's plans
@@ -793,14 +795,14 @@ The host provides these interfaces, each one filtered by the plugin's grants:
 | `sign-in` | Runs an interactive sign-in (e.g. Google's OAuth) in the browser for the plugin and stores the resulting token as a secret. |
 | `log`, `kv` | Logging and per-plugin state; always available. |
 
-Pure, native parts stay native: local folder destinations, the `env://`,
-`file://`, `systemd-creds://` and OS keychain secret refs, and desktop
-notifications.
+Pure, native parts stay native: the `env://`, `file://`, `systemd-creds://` and
+OS keychain secret refs, and desktop notifications.
 
 **Until the plugin host lands (M11)**, 1Password and ntfy are compiled in
 behind the same Rust interface the WASM adapter implements. Then they move
-into shipped plugins, without config changes. No storage provider is compiled
-in meanwhile: until then, destinations are local folders.
+into shipped plugins, without config changes. The `local` storage plugin is
+native the same way; whether it moves into WASM is decided by measuring
+throughput then. No remote storage provider is compiled in meanwhile.
 
 ---
 
@@ -844,10 +846,11 @@ destination: independent repositories, so a corrupt or lost one doesn't
 affect the other. Copying snapshots between destinations (rustic `copy`)
 works too, because every destination shares chunker parameters.
 
-Providers ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)):
-- **Local disks and network shares** (built in, first): a folder on a USB
-  disk, or a NAS share mounted on each computer. Two computers share a
-  destination through a share, or a disk moved between them.
+Every destination is a storage plugin
+([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)):
+- **`local`** (shipped, first): a folder on a USB disk, or a NAS share
+  mounted on each computer. Two computers share a destination through a
+  share, or a disk moved between them.
 - **Backblaze B2** (the first storage plugin, M11): a scoped application key
   per device without `deleteFiles`, plus a lifecycle rule keeping hidden
   versions; the administrator holds a key that can delete.
@@ -866,9 +869,9 @@ the same "add a destination" flow.
 - **List**: a card per destination with the provider, where the repository
   lives, whether it's reachable and its last check, space used, the plans and
   namespaces that use it, and whether its password reference can be read.
-- **Add**: pick a folder or a storage plugin, enter or create its keys (B2: a
-  key per device without `deleteFiles`), create the repository, generate its
-  password into 1Password, and show the recovery kit.
+- **Add**: pick a storage plugin (`local`: a folder), enter or create its
+  keys (B2: a key per device without `deleteFiles`), create the repository,
+  generate its password into 1Password, and show the recovery kit.
 - **Edit**: name and bandwidth limits, written through `toml_edit` and config
   history like rules.
 - **Actions**: check now, and remove the destination, which is refused while
@@ -997,4 +1000,7 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-05 | A plan still backs up one device to one destination; several destinations mean several plans. Every destination of a setup shares chunker parameters, so content hashes compare across destinations and snapshots can be copied. |
 | 2026-12-05 | Roadmap re-cut for the family direction: first backup (rustic), daemon, catalog, several computers, getting things back, receiving, safety, UI, items. Google Drive, the live link, the gateway, plugins, phones and photo ingest come later. |
 | 2026-12-05 | Linux first, then macOS and Windows; portable paths above the OS, case as a property of the device. See [ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md). |
-| 2026-12-05 | Remote storage providers are WASM storage plugins, like password managers; local folders are built in. B2 and Google Drive wait until the plugin host (M11); until then, destinations are disks and network shares. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |
+| 2026-12-05 | Remote storage providers are WASM storage plugins, like password managers; local folders are built in (amended below: `local` is a plugin too). B2 and Google Drive wait until the plugin host (M11); until then, destinations are disks and network shares. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |
+| 2026-12-06 | Local folders don't protect against ransomware, and sietch accepts that. |
+| 2026-12-06 | Every destination is a storage plugin (`plugin = "local"` + `path`); `local` is shipped and native until the plugin host lands. See [ADR 0008](docs/adr/0008-storage-providers-as-plugins.md). |
+| 2026-12-06 | Every milestone ends with automated end-to-end tests that run in CI (several devices simulated with separate homes sharing a destination folder), so progress doesn't wait on manual testing. M1 is done. |
