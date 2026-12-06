@@ -9,9 +9,11 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 jiff = { workspace = true, features = ["default"] }
 serde.workspace = true
 serde_json.workspace = true
+sietch-catalog.workspace = true
 sietch-config.workspace = true
 sietch-os.workspace = true
 sietch-proto.workspace = true

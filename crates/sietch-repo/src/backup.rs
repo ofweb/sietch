@@ -44,6 +44,9 @@ pub struct BackupRequest {
     pub paths: Vec<String>,
     /// The snapshot's time; now if not given.
     pub time: Option<UnixTime>,
+    /// The snapshot's host: the device id, so a device keeps its snapshots
+    /// when its hostname changes. The hostname if not given.
+    pub host: Option<String>,
 }
 
 /// Live counts while a backup runs, for progress output.
@@ -131,6 +134,17 @@ impl Repo {
         request: &BackupRequest,
         progress: &Arc<Progress>,
     ) -> Result<BackupSummary, RepoError> {
+        self.backup_keeping(request, progress)
+            .map(|(summary, _)| summary)
+    }
+
+    /// Like [`Repo::backup`], and gives the repository back, to list the
+    /// new snapshot without opening it again.
+    pub fn backup_keeping(
+        self,
+        request: &BackupRequest,
+        progress: &Arc<Progress>,
+    ) -> Result<(BackupSummary, Self), RepoError> {
         if request.roots.is_empty() {
             return Err(RepoError::NothingSelected);
         }
@@ -141,6 +155,7 @@ impl Repo {
         if let Some(time) = request.time {
             options = options.time(Some(time_of(time)?));
         }
+        options.host.clone_from(&request.host);
         let snapshot = options.to_snapshot().map_err(|err| self.error(&err))?;
         let parents = ParentOptions::default().group_by(Some(
             SnapshotGroupCriterion::new().hostname(true).tags(true),
@@ -151,25 +166,24 @@ impl Repo {
         };
         let roots: Vec<PathBuf> = request.roots.iter().map(PathBuf::from).collect();
         let location = self.location().to_owned();
-        let snapshot = self
-            .into_rustic()
-            .to_indexed_ids()
-            .and_then(|repo| {
-                repo.archive(
-                    &BackupOptions::default().parent_opts(parents),
-                    &source,
-                    snapshot,
-                    &roots,
-                )
-            })
-            .map_err(|err| RepoError::Rustic {
-                location,
-                message: err.display_log(),
-            })?;
+        let rustic = |err: Box<RusticError>| RepoError::Rustic {
+            location: location.clone(),
+            message: err.display_log(),
+        };
+        let repo = self.into_rustic().to_indexed_ids().map_err(&rustic)?;
+        let snapshot = repo
+            .archive(
+                &BackupOptions::default().parent_opts(parents),
+                &source,
+                snapshot,
+                &roots,
+            )
+            .map_err(&rustic)?;
+        let repo = Self::new(location.clone(), repo.drop_index());
 
         let summary = snapshot.summary.unwrap_or_default();
         let vanished = progress.vanished();
-        Ok(BackupSummary {
+        let summary = BackupSummary {
             snapshot: snapshot.id.to_string(),
             parent: snapshot.parent.map(|id| id.to_string()),
             host: snapshot.hostname,
@@ -187,7 +201,8 @@ impl Repo {
             errors: summary
                 .error_count
                 .saturating_sub(progress.vanished_at_open.load(Ordering::Relaxed)),
-        })
+        };
+        Ok((summary, repo))
     }
 }
 
@@ -494,6 +509,7 @@ mod tests {
                     .map(|p| format!("{}/{p}", self.src))
                     .collect(),
                 time: None,
+                host: None,
             }
         }
 
@@ -600,6 +616,60 @@ mod tests {
         let (summary, _) = setup.backup(&["docs/a.txt", "build/KEEP.md"]);
         assert_eq!((summary.vanished, summary.errors), (1, 0));
         assert_eq!(setup.latest(), ["build", "build/KEEP.md", "docs"]);
+    }
+
+    #[test]
+    fn the_new_snapshot_lists_its_paths_kinds_and_contents() {
+        let setup = setup();
+        let mut request = setup.request(&["docs/a.txt", "build/KEEP.md"]);
+        request.host = Some("laptop".to_owned());
+        let repo = setup.dest.open(PASSWORD).unwrap();
+        let (summary, repo) = repo
+            .backup_keeping(&request, &Arc::new(Progress::default()))
+            .unwrap();
+        assert_eq!(summary.host, "laptop");
+        let listed = repo.listing(&summary.snapshot).unwrap();
+
+        let src = std::path::Path::new(&setup.src);
+        // Every folder from the root down is in the snapshot.
+        let folders: Vec<&str> = listed
+            .iter()
+            .filter(|l| l.kind == sietch_catalog::FileKind::Dir)
+            .map(|l| l.path.as_str())
+            .collect();
+        assert!(
+            src.ancestors()
+                .filter(|a| a.parent().is_some())
+                .all(|a| folders.contains(&a.to_str().unwrap())),
+            "{folders:?}"
+        );
+
+        let a = listed
+            .iter()
+            .find(|l| l.path == format!("{}/docs/a.txt", setup.src))
+            .unwrap();
+        assert_eq!(a.kind, sietch_catalog::FileKind::File);
+        assert_eq!(a.size, "contents of docs/a.txt".len() as u64);
+        assert!(a.mtime.is_some());
+        let keep = listed
+            .iter()
+            .find(|l| l.path == format!("{}/build/KEEP.md", setup.src))
+            .unwrap();
+        assert_ne!(a.content, keep.content);
+        assert!(a.content.is_some());
+
+        // The same contents give the same hash in the next snapshot.
+        let repo = setup.dest.open(PASSWORD).unwrap();
+        let (summary, repo) = repo
+            .backup_keeping(&request, &Arc::new(Progress::default()))
+            .unwrap();
+        let again = repo.listing(&summary.snapshot).unwrap();
+        assert_eq!(again, listed);
+
+        // A repository's key is the same however it's opened.
+        let key = setup.dest.open(PASSWORD).unwrap().master_key();
+        assert_eq!(key.len(), 64);
+        assert_eq!(setup.dest.open(PASSWORD).unwrap().master_key(), key);
     }
 
     #[test]

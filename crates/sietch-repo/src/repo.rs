@@ -186,6 +186,10 @@ impl Destination {
 }
 
 impl Repo {
+    pub(crate) const fn new(location: String, repo: Repository<OpenStatus>) -> Self {
+        Self { location, repo }
+    }
+
     pub(crate) fn rustic_ref(&self) -> &Repository<OpenStatus> {
         &self.repo
     }

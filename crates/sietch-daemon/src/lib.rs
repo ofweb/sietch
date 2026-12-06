@@ -4,6 +4,7 @@
 
 mod config;
 mod core;
+mod device;
 mod host;
 mod ops;
 mod paths;
@@ -15,12 +16,13 @@ mod worker;
 
 pub use config::{load, read_sources};
 pub use core::{Core, CoreMsg, CoreSender, Replier};
+pub use device::{KEY_FILE, device_id, device_key};
 pub use host::{Host, SystemHost, TestHost};
 pub use paths::Paths;
 pub use runner::{ProcessRunner, Runner, WorkOrder};
 pub use server::{Client, ClientError};
 pub use service::run;
-pub use work::{WorkerInput, WorkerOutput, execute};
+pub use work::{SHARED_DB, WorkerInput, WorkerOutput, execute, open_shared};
 pub use worker::main as worker_main;
 
 use sietch_proto::Failure;

@@ -15,8 +15,8 @@ use sietch_sched::{
     Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run,
 };
 use sietch_secrets::Resolver;
-use sietch_store::{JobRecord, Outcome, Store};
-use sietch_types::{DestinationId, JobId, JobPriority, UnixTime};
+use sietch_store::{JobRecord, Outcome, PlanOutcome, PlanStatus, Shared, SharedError, Store};
+use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, UnixTime};
 use tokio::sync::mpsc;
 
 use crate::host::Host;
@@ -58,6 +58,25 @@ fn store_failed(err: &sietch_store::StoreError) -> Failure {
     crate::failure("the local database failed", err)
 }
 
+fn shared_failed(err: &SharedError) -> Failure {
+    crate::failure("the shared database failed", err)
+}
+
+/// Opens `shared.db` as `device`. A device that has no records yet starts
+/// its own.
+fn open_shared(paths: &Paths, device: DeviceId) -> Result<Shared, Failure> {
+    let mut shared = crate::open_shared(&paths.data_dir, device)?;
+    let device = shared.device().clone();
+    if shared
+        .position(&device)
+        .map_err(|e| shared_failed(&e))?
+        .is_none()
+    {
+        shared.start_new_device().map_err(|e| shared_failed(&e))?;
+    }
+    Ok(shared)
+}
+
 /// The config as last read: the files' text, and the last version that
 /// loaded.
 struct ConfigState {
@@ -70,6 +89,8 @@ pub struct Core<H: Host, R: Runner> {
     host: H,
     runner: R,
     store: Store,
+    /// Every device's catalog and status, this device's included.
+    shared: Shared,
     queue: Queue,
     paths: Paths,
     secrets: Arc<Resolver>,
@@ -92,10 +113,19 @@ impl<H: Host, R: Runner> Core<H, R> {
         limit: usize,
     ) -> Result<Self, Failure> {
         let queue = store.load_queue(limit).map_err(|e| store_failed(&e))?;
+        // The config names the device; until it loads, the hostname does.
+        let device = config::read_sources(&paths.config_dir, &paths.home)
+            .and_then(|files| config::load(&paths.config_dir, &paths.home, &files, None))
+            .map_or_else(
+                |_| DeviceId::from_hostname(&sietch_os::hostname()),
+                |loaded| crate::device_id(&loaded.config),
+            );
+        let shared = open_shared(&paths, device)?;
         let mut core = Self {
             host,
             runner,
             store,
+            shared,
             queue,
             paths,
             secrets,
@@ -123,6 +153,13 @@ impl<H: Host, R: Runner> Core<H, R> {
             Ok(files) => {
                 match config::load(&self.paths.config_dir, &self.paths.home, &files, None) {
                     Ok(loaded) => {
+                        let device = crate::device_id(&loaded.config);
+                        if &device != self.shared.device() {
+                            match open_shared(&self.paths, device) {
+                                Ok(shared) => self.shared = shared,
+                                Err(failure) => eprintln!("{}", failure.one_line()),
+                            }
+                        }
                         self.config.loaded = Some(Arc::new(loaded));
                         self.config.problem = None;
                     }
@@ -176,10 +213,10 @@ impl<H: Host, R: Runner> Core<H, R> {
             if self.queue.has(&kind) {
                 continue;
             }
-            let history = match self.store.plan(plan) {
-                Ok(record) => record.history,
-                Err(err) => {
-                    eprintln!("{}", store_failed(&err).one_line());
+            let history = match self.plan_status(plan) {
+                Ok(status) => status.history,
+                Err(failure) => {
+                    eprintln!("{}", failure.one_line());
                     continue;
                 }
             };
@@ -190,6 +227,13 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
         }
         self.start_jobs();
+    }
+
+    /// This device's status of `plan`.
+    fn plan_status(&self, plan: &PlanId) -> Result<PlanStatus, Failure> {
+        self.shared
+            .plan_status(self.shared.device(), plan)
+            .map_err(|e| shared_failed(&e))
     }
 
     fn enqueue(&mut self, kind: JobKind, priority: JobPriority) -> Result<(Job, bool), Failure> {
@@ -291,6 +335,7 @@ impl<H: Host, R: Runner> Core<H, R> {
         })?;
         Ok(WorkOrder {
             job: job.clone(),
+            device: self.shared.device().clone(),
             destination,
             password: dest.password.clone(),
             now,
@@ -307,6 +352,15 @@ impl<H: Host, R: Runner> Core<H, R> {
         };
         self.progress.remove(&id);
         let now = self.host.now();
+        let run = match &result {
+            Ok(JobResult::Run(summary)) => summary.run,
+            _ => None,
+        };
+        let plan_outcome = match &result {
+            _ if cancelling => PlanOutcome::Cancelled,
+            Ok(_) => PlanOutcome::Succeeded,
+            Err(failure) => PlanOutcome::Failed(failure.clone()),
+        };
         let outcome = match result {
             _ if cancelling => Outcome::Cancelled,
             Ok(result) => {
@@ -337,15 +391,17 @@ impl<H: Host, R: Runner> Core<H, R> {
                     .flatten()
                     .and_then(|r| r.started_at)
                     .unwrap_or(now);
-                if let Err(err) = self.store.plan_ran(plan, started, &outcome) {
-                    eprintln!("{}", store_failed(&err).one_line());
+                if let Err(err) = self.shared.commit(now, |writer| {
+                    writer.plan_ran(plan, started, &plan_outcome, run)
+                }) {
+                    eprintln!("{}", shared_failed(&err).one_line());
                 }
                 let config = self
                     .config
                     .loaded
                     .as_ref()
                     .and_then(|l| l.config.plan.get(plan).cloned());
-                let last_cleanup = self.store.plan(plan).ok().and_then(|r| r.last_cleanup);
+                let last_cleanup = self.plan_status(plan).ok().and_then(|s| s.last_cleanup);
                 if succeeded
                     && let Some(config) = config
                     && config.retention.is_some()
@@ -364,8 +420,11 @@ impl<H: Host, R: Runner> Core<H, R> {
                 plan,
                 dry_run: false,
             } if succeeded => {
-                if let Err(err) = self.store.plan_cleaned_up(plan, now) {
-                    eprintln!("{}", store_failed(&err).one_line());
+                if let Err(err) = self
+                    .shared
+                    .commit(now, |writer| writer.plan_cleaned_up(plan, now))
+                {
+                    eprintln!("{}", shared_failed(&err).one_line());
                 }
             }
             JobKind::Cleanup { .. } | JobKind::Restore { .. } => {}
@@ -476,7 +535,7 @@ impl<H: Host, R: Runner> Core<H, R> {
         let mut plans = Vec::new();
         if let Some(loaded) = &self.config.loaded {
             for (plan, config) in &loaded.config.plan {
-                let record = self.store.plan(plan).map_err(|e| store_failed(&e))?;
+                let record = self.plan_status(plan)?;
                 let kind = JobKind::Run { plan: plan.clone() };
                 let current = self
                     .queue
@@ -489,14 +548,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                     Some(id) => self.view(id)?,
                     None => None,
                 };
-                let last_error = if record.history.failures > 0 {
-                    self.store
-                        .last_finished(&kind)
-                        .map_err(|e| store_failed(&e))?
-                        .and_then(|r| self.job_view(r).error)
-                } else {
-                    None
-                };
+                let last_error = record.error.clone();
                 plans.push(PlanView {
                     plan: plan.clone(),
                     destination: config.destination.clone(),

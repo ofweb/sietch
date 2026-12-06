@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sietch_rules::{Engine, RuleSpec, RuleTest, TestSpec};
 pub use sietch_sched::{Schedule, When};
 pub use sietch_types::JobPriority;
-use sietch_types::{DestinationId, PlanId, PluginId, Retention, SecretRef};
+use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretRef};
 
 pub use edit::{
     EditError, add_destination, defines_destination, move_rule, remove_destination,
@@ -26,6 +26,8 @@ pub use edit::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
+    pub device: DeviceConfig,
+    #[serde(default)]
     pub destination: BTreeMap<DestinationId, DestinationConfig>,
     #[serde(default)]
     pub plan: BTreeMap<PlanId, PlanConfig>,
@@ -33,6 +35,15 @@ pub struct Config {
     pub rule: Vec<RuleSpec>,
     #[serde(default)]
     pub test: Vec<TestSpec>,
+}
+
+/// This device, as the other devices of the setup know it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceConfig {
+    /// The device's name in the catalog and in its snapshots: the hostname
+    /// if not set. Changing it makes the device a new one.
+    pub id: Option<DeviceId>,
 }
 
 /// Where backups are stored: a storage plugin and that plugin's settings.
@@ -232,6 +243,14 @@ impl Config {
                 }),
                 message,
             };
+            if let Some(id) = part.device.id {
+                if let Some(first) = defined_in.insert("device.id".to_owned(), source.name) {
+                    problems.push(file_only(format!(
+                        "the device id is already set in {first}"
+                    )));
+                }
+                config.device.id = Some(id);
+            }
             for (id, dest) in part.destination {
                 if let Some(first) = defined_in.insert(format!("destination.{id}"), source.name) {
                     problems.push(file_only(format!(
@@ -513,6 +532,38 @@ action = "exclude"
             messages(&err),
             ["conf.d/dup.toml:1: plan `drive-hourly` is already defined in sietch.toml"]
         );
+    }
+
+    #[test]
+    fn the_device_id_is_set_once() {
+        assert_eq!(
+            Config::from_toml(BASE, HOME).unwrap().config.device.id,
+            None
+        );
+        let named = format!("[device]\nid = \"laptop\"\n{BASE}");
+        let loaded = Config::from_toml(&named, HOME).unwrap();
+        assert_eq!(loaded.config.device.id.unwrap().as_ref(), "laptop");
+
+        let err = Config::load(
+            &[
+                Source {
+                    name: "sietch.toml",
+                    text: &named,
+                },
+                Source {
+                    name: "conf.d/device.toml",
+                    text: "[device]\nid = \"desk\"\n",
+                },
+            ],
+            HOME,
+        )
+        .unwrap_err();
+        assert_eq!(
+            messages(&err),
+            ["conf.d/device.toml:1: the device id is already set in sietch.toml"]
+        );
+        let err = Config::from_toml("[device]\nid = \"Not A Slug\"\n", HOME).unwrap_err();
+        assert!(messages(&err)[0].contains("device id"), "{err:?}");
     }
 
     #[test]

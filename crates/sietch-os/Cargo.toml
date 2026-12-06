@@ -9,6 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+gethostname.workspace = true
 sietch-sched.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

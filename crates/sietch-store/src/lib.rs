@@ -1,4 +1,4 @@
-//! `local.db`: this device's jobs, its queue and its plans' history.
+//! `local.db`: this device's jobs and its queue.
 //!
 //! It's a cache of what this device did: losing it loses the queue and the
 //! job log, never a backup. [`Shared`] is `shared.db`, every device's
@@ -16,12 +16,13 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sietch_proto::JobState;
-use sietch_sched::{History, Job, JobKind, Queue};
-use sietch_types::{JobId, JobPriority, PlanId, UnixTime};
+use sietch_sched::{Job, JobKind, Queue};
+use sietch_types::{JobId, JobPriority, UnixTime};
 
 /// Each entry upgrades the schema by one version; `PRAGMA user_version`
 /// counts how many have run. Never edit one that has shipped.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE jobs (
     id          INTEGER PRIMARY KEY,
     kind        TEXT    NOT NULL,
@@ -49,7 +50,12 @@ CREATE TABLE settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-"];
+",
+    r"
+-- Plans' history moved to shared.db, so it survives a rebuild.
+DROP TABLE plans;
+",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -108,14 +114,6 @@ impl JobRecord {
             queued_as: self.queued_as,
         }
     }
-}
-
-/// What this device remembers about one plan.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlanRecord {
-    pub history: History,
-    pub last_success: Option<UnixTime>,
-    pub last_cleanup: Option<UnixTime>,
 }
 
 pub struct Store {
@@ -401,67 +399,6 @@ impl Store {
             .into_iter()
             .next())
     }
-
-    pub fn plan(&self, plan: &PlanId) -> Result<PlanRecord, StoreError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT last_attempt, last_success, failures, last_cleanup FROM plans
-                 WHERE plan = ?1",
-                [plan.as_str()],
-                |row| {
-                    Ok(PlanRecord {
-                        history: History {
-                            last_attempt: time(row.get(0)?),
-                            failures: row.get(2)?,
-                        },
-                        last_success: time(row.get(1)?),
-                        last_cleanup: time(row.get(3)?),
-                    })
-                },
-            )
-            .optional()?;
-        Ok(row.unwrap_or_default())
-    }
-
-    /// Records a run of `plan` that started at `started`: a success resets
-    /// the failure count, a failure adds to it, and a cancelled run counts
-    /// as an attempt but neither.
-    pub fn plan_ran(
-        &mut self,
-        plan: &PlanId,
-        started: UnixTime,
-        outcome: &Outcome,
-    ) -> Result<(), StoreError> {
-        let sql = match outcome {
-            Outcome::Succeeded { .. } | Outcome::Incomplete { .. } => {
-                "INSERT INTO plans (plan, last_attempt, last_success, failures)
-                 VALUES (?1, ?2, ?2, 0)
-                 ON CONFLICT (plan) DO UPDATE SET last_attempt = ?2, last_success = ?2,
-                                                  failures = 0"
-            }
-            Outcome::Failed { .. } => {
-                "INSERT INTO plans (plan, last_attempt, failures) VALUES (?1, ?2, 1)
-                 ON CONFLICT (plan) DO UPDATE SET last_attempt = ?2, failures = failures + 1"
-            }
-            Outcome::Cancelled => {
-                "INSERT INTO plans (plan, last_attempt) VALUES (?1, ?2)
-                 ON CONFLICT (plan) DO UPDATE SET last_attempt = ?2"
-            }
-        };
-        self.conn
-            .execute(sql, params![plan.as_str(), started.as_secs()])?;
-        Ok(())
-    }
-
-    pub fn plan_cleaned_up(&mut self, plan: &PlanId, at: UnixTime) -> Result<(), StoreError> {
-        self.conn.execute(
-            "INSERT INTO plans (plan, last_cleanup) VALUES (?1, ?2)
-             ON CONFLICT (plan) DO UPDATE SET last_cleanup = ?2",
-            params![plan.as_str(), at.as_secs()],
-        )?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -472,7 +409,7 @@ mod tests {
 
     fn run(plan: &str) -> JobKind {
         JobKind::Run {
-            plan: PlanId::new(plan).unwrap(),
+            plan: sietch_types::PlanId::new(plan).unwrap(),
         }
     }
 
@@ -586,32 +523,6 @@ mod tests {
         assert_eq!(last.id, b.id);
         assert_eq!(store.last_finished(&run("z")).unwrap(), None);
         assert!(store.load_queue(1).unwrap().is_idle());
-    }
-
-    #[test]
-    fn plans_remember_attempts_failures_and_cleanups() {
-        let mut store = Store::open_in_memory().unwrap();
-        let plan = PlanId::new("p").unwrap();
-        assert_eq!(store.plan(&plan).unwrap(), PlanRecord::default());
-        let at = |s| UnixTime::from_secs(T.as_secs() + s);
-        let failed = Outcome::Failed { error: "x".into() };
-        store.plan_ran(&plan, at(0), &failed).unwrap();
-        store.plan_ran(&plan, at(10), &failed).unwrap();
-        let record = store.plan(&plan).unwrap();
-        assert_eq!(record.history.failures, 2);
-        assert_eq!(record.history.last_attempt, Some(at(10)));
-        assert_eq!(record.last_success, None);
-        store.plan_ran(&plan, at(20), &Outcome::Cancelled).unwrap();
-        assert_eq!(store.plan(&plan).unwrap().history.failures, 2);
-        let ok = Outcome::Incomplete {
-            summary: serde_json::json!({}),
-        };
-        store.plan_ran(&plan, at(30), &ok).unwrap();
-        store.plan_cleaned_up(&plan, at(40)).unwrap();
-        let record = store.plan(&plan).unwrap();
-        assert_eq!(record.history.failures, 0);
-        assert_eq!(record.last_success, Some(at(30)));
-        assert_eq!(record.last_cleanup, Some(at(40)));
     }
 
     #[test]

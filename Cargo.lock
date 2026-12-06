@@ -2365,9 +2365,11 @@ dependencies = [
 name = "sietch-daemon"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "jiff 0.2.46",
  "serde",
  "serde_json",
+ "sietch-catalog",
  "sietch-config",
  "sietch-os",
  "sietch-proto",
@@ -2388,6 +2390,7 @@ dependencies = [
 name = "sietch-os"
 version = "0.1.0"
 dependencies = [
+ "gethostname",
  "listenfd",
  "sd-notify",
  "sietch-sched",
@@ -2415,6 +2418,7 @@ dependencies = [
  "ignore",
  "rustic_core",
  "serde",
+ "sietch-catalog",
  "sietch-config",
  "sietch-proto",
  "sietch-types",

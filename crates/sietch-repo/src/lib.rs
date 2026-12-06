@@ -6,6 +6,7 @@
 mod backend;
 mod backup;
 mod cleanup;
+mod listing;
 mod local;
 mod repo;
 mod snapshots;

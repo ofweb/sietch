@@ -198,6 +198,9 @@ pub struct RunSummary {
     pub destination: DestinationId,
     #[serde(flatten)]
     pub backup: BackupSummary,
+    /// The run's number in the catalog: this device's runs count up from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u64>,
     /// Paths the walk couldn't read, so the snapshot is without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<Unreadable>,

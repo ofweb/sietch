@@ -10,6 +10,11 @@ use sietch_sched::Conditions;
 
 pub use power::ac_power_from;
 
+/// The computer's name, as the system has it.
+pub fn hostname() -> String {
+    gethostname::gethostname().to_string_lossy().into_owned()
+}
+
 /// Whether the computer is on AC power, from `/sys/class/power_supply`.
 /// `None` when it can't tell.
 pub fn ac_power() -> Option<bool> {

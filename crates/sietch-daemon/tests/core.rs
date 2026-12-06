@@ -231,6 +231,7 @@ fn summary(name: &str) -> JobResult {
             vanished: 0,
             errors: 0,
         },
+        run: None,
         unreadable: Vec::new(),
     })
 }

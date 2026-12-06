@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 ignore.workspace = true
+sietch-catalog.workspace = true
 rustic_core.workspace = true
 sietch-config.workspace = true
 sietch-proto.workspace = true

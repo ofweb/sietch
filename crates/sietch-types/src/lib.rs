@@ -97,6 +97,31 @@ slug_id!(
     DeviceId,
     "device id"
 );
+impl DeviceId {
+    /// A device id from a hostname: its first label, with anything a slug
+    /// can't hold turned into `-`. `laptop.local` is `laptop`.
+    pub fn from_hostname(hostname: &str) -> Self {
+        let name: String = hostname
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        if name.is_empty() {
+            Self("device".to_owned())
+        } else {
+            Self(name)
+        }
+    }
+}
+
 slug_id!(
     /// Identifier of a configured storage destination.
     DestinationId,
@@ -625,6 +650,19 @@ impl FromStr for Age {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hostnames_make_device_ids() {
+        for (hostname, id) in [
+            ("laptop", "laptop"),
+            ("Anna's MacBook.local", "Anna-s-MacBook"),
+            ("desk.example.org", "desk"),
+            ("", "device"),
+            (".hidden", "device"),
+        ] {
+            assert_eq!(super::DeviceId::from_hostname(hostname).as_str(), id);
+        }
+    }
+
     use super::*;
 
     #[test]
