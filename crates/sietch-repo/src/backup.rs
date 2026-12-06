@@ -24,6 +24,8 @@ use rustic_core::{
 };
 use sietch_types::{ByteSize, PlanId, UnixTime};
 
+use sietch_proto::BackupSummary;
+
 use crate::repo::{Repo, RepoError};
 
 /// The tag that marks a snapshot as a plan's: `sietch:plan=<plan>`.
@@ -82,28 +84,6 @@ impl Progress {
             *current = path.to_string_lossy().into_owned();
         }
     }
-}
-
-/// How a backup went.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct BackupSummary {
-    pub snapshot: String,
-    pub parent: Option<String>,
-    pub host: String,
-    pub paths: Vec<String>,
-    pub files_new: u64,
-    pub files_changed: u64,
-    pub files_unmodified: u64,
-    pub dirs: u64,
-    /// Files opened and read: new and changed ones.
-    pub files_read: u64,
-    pub bytes_read: ByteSize,
-    /// What the destination grew by, before compression.
-    pub data_added: ByteSize,
-    /// Selected paths that disappeared before they were backed up.
-    pub vanished: u64,
-    /// Paths that couldn't be read for another reason.
-    pub errors: u64,
 }
 
 impl Repo {

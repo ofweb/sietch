@@ -20,14 +20,16 @@ clap = { version = "4.6", features = ["derive"] }
 exn = "0.3"
 globset = { version = "0.4", default-features = false }
 ignore = "0.4"
-# The version rustic uses, for formatting the times it records.
-jiff = "0.2.46"
+# The version rustic uses. Without default features so pure crates can use it
+# on wasm32; shell crates that read the system time zone turn them back on.
+jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 proptest = "1.12"
 rayon = "1.12"
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 # Pinned exactly: repositories must stay readable by plain restic (ADR 0005),
 # so every rustic update is a deliberate, tested change.
 rustic_core = "=0.14.0"
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"
@@ -42,6 +44,9 @@ sietch-rules = { path = "crates/sietch-rules" }
 sietch-walk = { path = "crates/sietch-walk" }
 sietch-repo = { path = "crates/sietch-repo" }
 sietch-secrets = { path = "crates/sietch-secrets" }
+sietch-sched = { path = "crates/sietch-sched" }
+sietch-proto = { path = "crates/sietch-proto" }
+sietch-store = { path = "crates/sietch-store" }
 
 # rustic hashes, encrypts and compresses: unoptimised, a test backup of a few
 # megabytes takes many seconds. Dependencies change rarely, so optimising

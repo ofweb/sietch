@@ -4,27 +4,13 @@
 use std::collections::BTreeMap;
 
 use rustic_core::{KeepOptions, PruneOptions, repofile::SnapshotFile};
+use sietch_proto::CleanupSummary;
 use sietch_types::{ByteSize, PlanId, Retention, UnixTime};
 
 use crate::{
     repo::{Repo, RepoError},
-    snapshots::{SnapshotInfo, info, plan_of},
+    snapshots::{info, plan_of},
 };
-
-/// How a cleanup went, or would go.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct CleanupSummary {
-    pub kept: Vec<SnapshotInfo>,
-    pub removed: Vec<SnapshotInfo>,
-    /// Data no snapshot uses any more, marked now and deleted by a cleanup
-    /// a day or more later: a backup running meanwhile may still be about
-    /// to use it.
-    pub marked: ByteSize,
-    /// Data marked by an earlier cleanup and deleted now.
-    pub deleted: ByteSize,
-    /// Nothing was changed: this is what a cleanup would do.
-    pub dry_run: bool,
-}
 
 fn keep_options(retention: &Retention) -> KeepOptions {
     let count = |n: Option<u32>| n.map(|n| i32::try_from(n).unwrap_or(i32::MAX));
