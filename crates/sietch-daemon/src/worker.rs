@@ -50,7 +50,17 @@ pub fn main() -> ExitCode {
         std::process::exit(3);
     });
 
-    let progress = Arc::new(Progress::default());
+    // Tests slow reading down to keep a backup running long enough to cancel
+    // or kill it.
+    let progress = Arc::new(
+        match std::env::var("SIETCH_TEST_READ_LIMIT")
+            .ok()
+            .and_then(|limit| limit.parse().ok())
+        {
+            Some(bytes_per_second) => Progress::limited(bytes_per_second),
+            None => Progress::default(),
+        },
+    );
     let done = Arc::new(AtomicBool::new(false));
     let reporter = {
         let progress = Arc::clone(&progress);

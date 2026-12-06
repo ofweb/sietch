@@ -676,3 +676,120 @@ schedule = "manual"   # by hand for now
     assert!(!out.status.success());
     assert!(stderr(&out).contains("usb"), "{}", stderr(&out));
 }
+
+/// Bytes that neither compress nor deduplicate, so they take real work to
+/// back up.
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// A backup cancelled half way leaves a valid repository, and the next run
+/// backs up everything.
+#[test]
+fn a_cancelled_backup_leaves_a_valid_repository() {
+    let sandbox = Sandbox::new("cancel");
+    sandbox.write_config(
+        r#"[destination.nas]
+plugin = "local"
+path = "~/nas/sietch"
+password = "env://NAS_PASSWORD"
+
+[plan.docs]
+destination = "nas"
+schedule = "manual"
+
+[[rule]]
+name = "big files"
+match = "glob:~/big/**"
+action = "include"
+to = ["docs"]
+"#,
+    );
+    for file in 0..40 {
+        let path = sandbox.home().join(format!("home/big/{file:02}.bin"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, noise(file, 2 * MIB as usize)).unwrap();
+    }
+    fs::create_dir_all(sandbox.home().join("home/nas")).unwrap();
+    // 80 MiB at 16 MiB a second: the backup takes five seconds.
+    let limit = (16 * MIB).to_string();
+    let vars = [
+        ("NAS_PASSWORD", "nas-secret"),
+        ("SIETCH_TEST_READ_LIMIT", limit.as_str()),
+    ];
+    let _daemon = sandbox.daemon(&vars);
+    let out = sandbox.sietch(&["dest", "init", "nas"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let mut run = Command::new(env!("CARGO_BIN_EXE_sietch"));
+    sandbox.environment(&mut run);
+    let mut run = run
+        .args(["run", "docs", "--wait", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(run.stdout.take().unwrap()));
+    let repo = sandbox.home().join("home/nas/sietch");
+    let files_in = |dir: &str| {
+        let mut found = Vec::new();
+        if repo.join(dir).exists() {
+            collect_files(&repo, &repo.join(dir), &mut found);
+        }
+        found.len()
+    };
+    let mut job = None;
+    let mut packs_when_cancelled = None;
+    let mut last = serde_json::Value::Null;
+    for line in lines.by_ref() {
+        last = serde_json::from_str(&line.unwrap()).unwrap();
+        match last["event"].as_str() {
+            Some("queued") => job = Some(last["job"].to_string()),
+            // Past the first pack (rustic's are 32 MiB at first), well short
+            // of the end.
+            Some("progress")
+                if packs_when_cancelled.is_none()
+                    && last["progress"]["bytes_read"].as_u64() >= Some(48 * MIB) =>
+            {
+                packs_when_cancelled = Some(files_in("data"));
+                let out = sandbox.sietch(&["queue", "cancel", job.as_deref().unwrap()]);
+                assert!(out.status.success(), "{}", stderr(&out));
+                assert!(
+                    stdout(&out).contains("run plan `docs`  stopping"),
+                    "{}",
+                    stdout(&out)
+                );
+            }
+            _ => {}
+        }
+    }
+    assert!(!run.wait().unwrap().success());
+    assert_eq!(last["event"], "finished");
+    assert_eq!(last["job"]["state"], "cancelled", "{last}");
+    // It stopped half way: some data written, no snapshot.
+    assert!(packs_when_cancelled >= Some(1), "{packs_when_cancelled:?}");
+    assert_eq!(files_in("snapshots"), 0);
+    if let Some(check) = restic_check(&repo, "nas-secret") {
+        assert!(check.contains("no errors were found"), "{check}");
+    }
+
+    let out = sandbox.sietch(&["run", "docs", "--wait", "--json"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let job = finished_job(&out);
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["result"]["files_new"], 40, "{job}");
+    assert_eq!(files_in("snapshots"), 1);
+    if let Some(check) = restic_check(&repo, "nas-secret") {
+        assert!(check.contains("no errors were found"), "{check}");
+    }
+}

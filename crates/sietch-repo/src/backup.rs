@@ -15,6 +15,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use rustic_core::{
@@ -54,9 +55,44 @@ pub struct Progress {
     /// The part of `vanished` rustic also counts as errors.
     vanished_at_open: AtomicU64,
     current: Mutex<String>,
+    limit: Option<ReadLimit>,
+}
+
+/// At most `per_second` bytes read a second, on average since the start.
+#[derive(Debug)]
+struct ReadLimit {
+    per_second: u64,
+    started: Instant,
+}
+
+impl ReadLimit {
+    /// Sleeps until reading `total` bytes is within the limit.
+    fn wait_for(&self, total: u64) {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a delay doesn't need every byte"
+        )]
+        let due = Duration::from_secs_f64(total as f64 / self.per_second.max(1) as f64);
+        if let Some(early) = due.checked_sub(self.started.elapsed()) {
+            std::thread::sleep(early);
+        }
+    }
 }
 
 impl Progress {
+    /// Counts like [`Progress::default`], and slows reading to at most
+    /// `bytes_per_second`: tests use it to keep a backup running long enough
+    /// to cancel or kill it.
+    pub fn limited(bytes_per_second: u64) -> Self {
+        Self {
+            limit: Some(ReadLimit {
+                per_second: bytes_per_second,
+                started: Instant::now(),
+            }),
+            ..Self::default()
+        }
+    }
+
     /// Files opened and read so far: unchanged files aren't read at all.
     pub fn files_read(&self) -> u64 {
         self.files_read.load(Ordering::Relaxed)
@@ -389,9 +425,14 @@ struct Counted {
 impl Read for Counted {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.file.read(buf)?;
-        self.progress
+        let total = self
+            .progress
             .bytes_read
-            .fetch_add(read as u64, Ordering::Relaxed);
+            .fetch_add(read as u64, Ordering::Relaxed)
+            + read as u64;
+        if let Some(limit) = &self.progress.limit {
+            limit.wait_for(total);
+        }
         Ok(read)
     }
 }
@@ -482,6 +523,25 @@ mod tests {
             paths.sort();
             paths
         }
+    }
+
+    #[test]
+    fn a_limit_slows_reading_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        fs::write(&path, vec![7_u8; 30_000]).unwrap();
+        let progress = Arc::new(Progress::limited(100_000));
+        let mut reader = OpenFile {
+            path,
+            progress: Arc::clone(&progress),
+        }
+        .open()
+        .unwrap();
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert_eq!(read.len(), 30_000);
+        assert_eq!(progress.bytes_read().as_bytes(), 30_000);
+        assert!(progress.limit.as_ref().unwrap().started.elapsed() >= Duration::from_millis(290));
     }
 
     #[test]
