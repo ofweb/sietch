@@ -7,11 +7,21 @@ use std::process::ExitCode;
 
 use sietch_config::{Loaded, Origin, RuleOrigin};
 use sietch_rules::{Action, RuleSpec, TestOutcome};
-use sietch_types::{PlanId, RuleName};
+use sietch_types::{DeviceId, PlanId, RuleName};
 
 use crate::files::{self, ConfigFiles};
 use crate::table::Table;
 use crate::{CliError, Env};
+
+#[derive(Debug, Args)]
+pub struct RulesArgs {
+    #[command(subcommand)]
+    pub command: RulesCommand,
+    /// Another device's rules, as it published them: to look at; they're
+    /// changed on that device.
+    #[arg(long, global = true, value_name = "DEVICE")]
+    pub device: Option<DeviceId>,
+}
 
 #[derive(Debug, Subcommand)]
 pub enum RulesCommand {
@@ -63,8 +73,12 @@ pub struct MvArgs {
     bottom: bool,
 }
 
-pub fn run(env: &Env, command: RulesCommand) -> Result<ExitCode, Exn<CliError>> {
-    let files = env.read_config()?;
+pub fn run(env: &Env, args: RulesArgs) -> Result<ExitCode, Exn<CliError>> {
+    let files = match &args.device {
+        Some(device) => ConfigFiles::read_remote(env, device)?,
+        None => env.read_config()?,
+    };
+    let command = args.command;
     let done = |result: Result<(), Exn<CliError>>| result.map(|()| ExitCode::SUCCESS);
     match command {
         RulesCommand::Ls { json } => {
@@ -300,7 +314,7 @@ fn write_checked(
             files::indent(&broken.join("\n"))
         )));
     }
-    files::write_atomic(path, new_text, &files.home)
+    files.save(path, new_text)
 }
 
 fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>> {

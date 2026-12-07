@@ -2,7 +2,7 @@
 //! what starts next.
 
 use serde::{Deserialize, Serialize};
-use sietch_types::{DestinationId, JobId, JobPriority, PlanId};
+use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId};
 
 use crate::Unmet;
 
@@ -12,7 +12,8 @@ use crate::Unmet;
 pub enum JobKind {
     /// Back up a plan.
     Run { plan: PlanId },
-    /// Apply a plan's retention.
+    /// Apply a plan's retention to its snapshots, in this device's own
+    /// repositories.
     Cleanup {
         plan: PlanId,
         #[serde(default)]
@@ -21,6 +22,10 @@ pub enum JobKind {
     /// Restore paths of a snapshot into an empty folder.
     Restore {
         snapshot: String,
+        /// Whose snapshot: another device's, read with the key it sealed
+        /// for this one. This device's if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<PlanId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

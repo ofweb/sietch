@@ -7,4 +7,6 @@ mod schedule;
 
 pub use conditions::{Conditions, Unmet, When};
 pub use queue::{Blocked, Cancelled, Job, JobKind, Move, Pushed, Queue, QueueError};
-pub use schedule::{History, Next, Schedule, ScheduleError, cleanup_due, next_run};
+pub use schedule::{
+    History, Next, Schedule, ScheduleError, cleanup_due, device_is_stale, next_run, plan_is_stale,
+};

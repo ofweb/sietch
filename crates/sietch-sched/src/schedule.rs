@@ -21,6 +21,12 @@ const MAX_BACKOFF: u64 = 4 * HOUR;
 
 /// Cleanup follows a plan's runs at most this often.
 const CLEANUP_EVERY: u64 = DAY;
+/// How long past due a plan may go without a success before it counts as
+/// stale.
+const PLAN_STALE_AFTER: u64 = DAY;
+/// How long a device may go unheard from before it counts as stale: it
+/// says it is running at least every few hours.
+const DEVICE_STALE_AFTER: u64 = 2 * DAY;
 
 /// How often a plan runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -291,6 +297,32 @@ pub fn cleanup_due(last_cleanup: Option<UnixTime>, now: UnixTime) -> bool {
     last_cleanup.is_none_or(|last| add(last, CLEANUP_EVERY) <= now)
 }
 
+/// Whether a plan has gone a day past due without a success. A plan that
+/// never succeeded shows as failing, not stale; a manual one is never due.
+pub fn plan_is_stale(
+    schedule: Schedule,
+    last_success: Option<UnixTime>,
+    tz: &TimeZone,
+    now: UnixTime,
+) -> bool {
+    let Some(last_success) = last_success else {
+        return false;
+    };
+    let history = History {
+        last_attempt: Some(last_success),
+        failures: 0,
+    };
+    match next_run(schedule, history, tz) {
+        Next::At(due) => add(due, PLAN_STALE_AFTER) <= now,
+        Next::Manual | Next::Now => false,
+    }
+}
+
+/// Whether a device last heard from at `seen_at` counts as stale.
+pub fn device_is_stale(seen_at: UnixTime, now: UnixTime) -> bool {
+    add(seen_at, DEVICE_STALE_AFTER) <= now
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +566,43 @@ mod tests {
         assert!(cleanup_due(
             Some(UnixTime::from_secs(1_000_000 - 86_400)),
             now
+        ));
+    }
+
+    #[test]
+    fn a_plan_is_stale_a_day_past_due() {
+        let success = UnixTime::from_secs(1_000_000);
+        let stale = |schedule: &str, hours: i64| {
+            plan_is_stale(
+                schedule.parse().unwrap(),
+                Some(success),
+                &tz(),
+                UnixTime::from_secs(1_000_000 + hours * 3600),
+            )
+        };
+        assert!(!stale("every 1h", 24));
+        assert!(stale("every 1h", 25));
+        assert!(!stale("every 1d", 47));
+        assert!(stale("every 1d", 48));
+        assert!(!stale("manual", 10_000));
+        assert!(!plan_is_stale(
+            "every 1h".parse().unwrap(),
+            None,
+            &tz(),
+            UnixTime::from_secs(i64::MAX / 2)
+        ));
+    }
+
+    #[test]
+    fn a_device_is_stale_after_two_days() {
+        let seen = UnixTime::from_secs(1_000_000);
+        assert!(!device_is_stale(
+            seen,
+            UnixTime::from_secs(1_000_000 + 47 * 3600)
+        ));
+        assert!(device_is_stale(
+            seen,
+            UnixTime::from_secs(1_000_000 + 48 * 3600)
         ));
     }
 }

@@ -199,7 +199,7 @@ fn answer(core: &mut Core<FakeHost, FakeRunner>, request: Request) -> Response {
 }
 
 fn status(core: &mut Core<FakeHost, FakeRunner>) -> StatusView {
-    match answer(core, Request::Status) {
+    match answer(core, Request::Status { device: None }) {
         Response::Status(status) => status,
         other => panic!("{other:?}"),
     }
@@ -678,6 +678,7 @@ fn jobs_asked_for_are_checked() {
     );
     let restore = |to: &str| JobKind::Restore {
         snapshot: "latest".into(),
+        device: None,
         plan: None,
         destination: None,
         paths: vec![],
@@ -692,6 +693,7 @@ fn jobs_asked_for_are_checked() {
         Request::Enqueue {
             job: JobKind::Restore {
                 snapshot: "latest".into(),
+                device: None,
                 plan: Some(plan("photos")),
                 destination: None,
                 paths: vec![],

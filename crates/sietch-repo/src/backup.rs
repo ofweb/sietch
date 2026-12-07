@@ -453,7 +453,7 @@ impl Read for Counted {
 }
 
 // Not on Windows yet: the walk hands over `/`-separated paths, and
-// converting Windows paths comes with M12 (ADR 0007).
+// converting Windows paths comes with M13 (ADR 0007).
 #[cfg(all(test, not(windows)))]
 mod tests {
     use std::fs;

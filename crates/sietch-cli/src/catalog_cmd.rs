@@ -119,7 +119,11 @@ pub fn sync(env: &Env, args: &SyncArgs) -> Result<ExitCode, Exn<CliError>> {
                         .position
                         .map_or_else(|| "-".to_owned(), |p| p.to_string()),
                     device.applied.to_string(),
-                    device.problem.clone().unwrap_or_default(),
+                    device
+                        .problem
+                        .clone()
+                        .or_else(|| device.ignored.as_ref().map(|why| format!("ignored: {why}")))
+                        .unwrap_or_default(),
                 ]);
             }
             if dest.published > 0 {

@@ -3,7 +3,7 @@
 use clap::{Args, Subcommand};
 use exn::Exn;
 use sietch_proto::{Request, Response};
-use sietch_types::{DestinationId, SecretRef};
+use sietch_types::{DestinationId, DeviceId, SecretRef};
 
 use crate::client::{answer, unexpected};
 use crate::table::Table;
@@ -20,6 +20,22 @@ pub enum DestCommand {
     Add(AddArgs),
     /// Remove a destination from the config. Its repository stays.
     Rm(RmArgs),
+    /// Print the password that opens a device's repository in a
+    /// destination, and where it is, for plain restic.
+    Password(PasswordArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PasswordArgs {
+    /// The destination, as named in the config.
+    pub destination: DestinationId,
+    /// Another device's repository, opened with the key it gave this
+    /// device; this device's own if not given.
+    #[arg(long)]
+    pub device: Option<DeviceId>,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -49,10 +65,12 @@ pub struct AddArgs {
     /// The folder backups go in: absolute, or starting with `~/`.
     #[arg(long)]
     pub path: String,
-    /// Where its repository password is kept, like
-    /// `op://vault/sietch-usb/password` or `env://USB_PASSWORD`.
+    /// Where this device's repository password is kept, like
+    /// `op://vault/sietch-usb/password` or `env://USB_PASSWORD`
+    /// [default: one derived from the device key; `sietch dest password`
+    /// shows it]
     #[arg(long)]
-    pub password: SecretRef,
+    pub password: Option<SecretRef>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -83,6 +101,10 @@ impl DestCommand {
             Self::Rm(args) => Request::DestRemove {
                 destination: args.destination.clone(),
             },
+            Self::Password(args) => Request::DestPassword {
+                destination: args.destination.clone(),
+                device: args.device.clone(),
+            },
         }
     }
 
@@ -92,6 +114,7 @@ impl DestCommand {
             Self::Init(args) => args.json,
             Self::Add(args) => args.json,
             Self::Rm(args) => args.json,
+            Self::Password(args) => args.json,
         }
     }
 }
@@ -155,6 +178,17 @@ pub fn run(env: &Env, command: &DestCommand) -> Result<(), Exn<CliError>> {
             "Added destination `{}` to {file}; `sietch dest init {}` creates its repository.",
             args.destination, args.destination
         ),
+        (
+            Response::Password {
+                location, password, ..
+            },
+            _,
+        ) => {
+            // The password alone on stdout, so it pipes into
+            // `restic --password-command`; where to point restic on stderr.
+            eprintln!("Repository: {location}");
+            println!("{password}");
+        }
         (Response::ConfigChanged { file }, DestCommand::Rm(args)) => println!(
             "Removed destination `{}` from {file}; its repository is still there.",
             args.destination

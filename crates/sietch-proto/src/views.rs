@@ -53,6 +53,15 @@ pub struct StatusView {
     /// ones follow on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reading_own_records: bool,
+    /// Another device's status, from its records: when the latest was
+    /// written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_device: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<UnixTime>,
+    /// The other device hasn't been heard from for a while.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
     pub paused: bool,
     pub conditions: Conditions,
     pub plans: Vec<PlanView>,
@@ -80,6 +89,9 @@ pub struct PlanView {
     /// Why its last run failed, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<Failure>,
+    /// It has gone a day past due without a success.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

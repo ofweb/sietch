@@ -1,7 +1,7 @@
 //! The walk over a real temporary folder.
 //!
 //! Not on Windows yet: the walk takes `/`-separated paths, and converting
-//! Windows paths comes with macOS and Windows support (ADR 0007, M12).
+//! Windows paths comes with macOS and Windows support (ADR 0007, M13).
 #![cfg(not(windows))]
 
 use std::fs;

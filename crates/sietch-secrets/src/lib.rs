@@ -29,7 +29,9 @@ use zeroize::Zeroizing;
 pub struct Secret(Arc<Zeroizing<String>>);
 
 impl Secret {
-    fn new(value: String) -> Self {
+    /// A secret sietch made rather than looked up, like a password derived
+    /// from the device key.
+    pub fn new(value: String) -> Self {
         Self(Arc::new(Zeroizing::new(value)))
     }
 

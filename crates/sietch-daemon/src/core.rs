@@ -12,7 +12,7 @@ use sietch_proto::{
     Request, Response, StatusView,
 };
 use sietch_sched::{
-    Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run,
+    Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run, plan_is_stale,
 };
 use sietch_secrets::Resolver;
 use sietch_store::{JobRecord, Outcome, PlanOutcome, PlanStatus, Shared, SharedError, Store};
@@ -24,6 +24,8 @@ use crate::ops;
 use crate::records::{self, RecordsCache, RecordsPass, RecordsReport};
 use crate::runner::{Runner, WorkOrder};
 use crate::{Paths, config};
+
+mod setup;
 
 /// How many finished jobs the queue view shows.
 const FINISHED_SHOWN: usize = 20;
@@ -273,7 +275,9 @@ impl<H: Host, R: Runner> Core<H, R> {
         let pass = RecordsPass {
             device: self.shared.device().clone(),
             key,
+            now: self.host.now(),
             data_dir: self.paths.data_dir.clone(),
+            config_dir: self.paths.config_dir.clone(),
             home: self.paths.home.clone(),
             destinations: loaded
                 .config
@@ -300,6 +304,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             self.host.now().as_secs() + RECORDS_EVERY,
         ));
         let mut problems = Vec::new();
+        if let Some(problem) = &report.settings {
+            problems.push(format!("settings: {}", problem.one_line()));
+        }
         for sync in &report.destinations {
             if let Some(problem) = &sync.problem {
                 problems.push(format!("records: {}", problem.one_line()));
@@ -673,6 +680,7 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     fn status(&self) -> Result<StatusView, Failure> {
         let tz = self.host.time_zone();
+        let now = self.host.now();
         let mut plans = Vec::new();
         if let Some(loaded) = &self.config.loaded {
             for (plan, config) in &loaded.config.plan {
@@ -700,13 +708,17 @@ impl<H: Host, R: Runner> Core<H, R> {
                     next: next_run(config.schedule, record.history, &tz),
                     job,
                     last_error,
+                    stale: plan_is_stale(config.schedule, record.last_success, &tz, now),
                 });
             }
         }
         Ok(StatusView {
-            now: self.host.now(),
+            now,
             device: self.shared.device().clone(),
             reading_own_records: !self.knows_own_records(),
+            other_device: false,
+            seen_at: None,
+            stale: false,
             paused: self.queue.is_paused(),
             conditions: self.host.conditions(),
             plans,
@@ -719,7 +731,7 @@ impl<H: Host, R: Runner> Core<H, R> {
     fn checked(&self, kind: JobKind) -> Result<(JobKind, JobPriority), Failure> {
         let loaded = self.loaded()?;
         let config = &loaded.config;
-        let plan_of = |plan| {
+        let plan_of = |plan: &PlanId| {
             config
                 .plan
                 .get(plan)
@@ -739,14 +751,28 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
             JobKind::Restore {
                 snapshot,
+                device,
                 plan,
                 destination,
                 paths,
                 to,
             } => {
+                // Another device's plans are in the settings it published.
+                let plan_destination = |plan: &PlanId| match &device {
+                    Some(other) if other != self.shared.device() => self
+                        .device_config(other)
+                        .and_then(|theirs| theirs.plan.get(plan).map(|p| p.destination.clone()))
+                        .ok_or_else(|| {
+                            Failure::new(format!(
+                                "`{other}` hasn't published a plan `{plan}`: say which \
+                                 destination to restore from, with --dest"
+                            ))
+                        }),
+                    _ => Ok(plan_of(plan)?.destination.clone()),
+                };
                 let destination = match (destination, &plan) {
                     (Some(dest), _) => dest,
-                    (None, Some(plan)) => plan_of(plan)?.destination.clone(),
+                    (None, Some(plan)) => plan_destination(plan)?,
                     (None, None) if config.destination.len() == 1 => {
                         config.destination.keys().next().cloned().expect("one")
                     }
@@ -769,6 +795,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 Ok((
                     JobKind::Restore {
                         snapshot,
+                        device: device.filter(|device| device != self.shared.device()),
                         plan,
                         destination: Some(destination),
                         paths,
@@ -813,7 +840,11 @@ impl<H: Host, R: Runner> Core<H, R> {
     fn answer(&mut self, request: Request, reply: &Replier) -> Result<Option<Response>, Failure> {
         let queue_failed = |err: sietch_sched::QueueError| Failure::new(err.to_string());
         match request {
-            Request::Status => self.status().map(|s| Some(Response::Status(s))),
+            Request::Status { device } => match self.other_device(device) {
+                None => self.status(),
+                Some(device) => self.remote_status(device),
+            }
+            .map(|s| Some(Response::Status(s))),
             Request::Queue => self.queue_view().map(|q| Some(Response::Queue(q))),
             Request::Enqueue {
                 job,
@@ -919,15 +950,34 @@ impl<H: Host, R: Runner> Core<H, R> {
                 path,
                 password,
             } => self.off_core(reply, move |paths| {
-                ops::dest_add(paths, &destination, &path, &password)
+                ops::dest_add(paths, &destination, &path, password.as_ref())
             }),
             Request::DestRemove { destination } => {
                 self.off_core(reply, move |paths| ops::dest_remove(paths, &destination))
             }
-            Request::Snapshots { plan, destination } => {
+            Request::Snapshots {
+                plan,
+                destination,
+                device,
+            } => {
                 let secrets = Arc::clone(&self.secrets);
                 self.off_core(reply, move |paths| {
-                    ops::snapshots(paths, &secrets, plan.as_ref(), destination.as_ref())
+                    ops::snapshots(
+                        paths,
+                        &secrets,
+                        plan.as_ref(),
+                        destination.as_ref(),
+                        device.as_ref(),
+                    )
+                })
+            }
+            Request::DestPassword {
+                destination,
+                device,
+            } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    ops::dest_password(paths, &secrets, &destination, device.as_ref())
                 })
             }
             Request::Sync => {
@@ -940,6 +990,20 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::History { path, plan, device } => {
                 self.history(&path, plan.as_ref(), device).map(Some)
             }
+            Request::Invite { device } => self.invite(&device).map(Some),
+            Request::Join {
+                file,
+                paths,
+                passwords,
+            } => self.join(&file, &paths, &passwords).map(Some),
+            Request::Devices => self.devices().map(|view| Some(Response::Devices(view))),
+            Request::DeviceRemove { device } => self
+                .remove_device(&device)
+                .map(|view| Some(Response::Devices(view))),
+            Request::ConfigShow { device } => self
+                .config_show(device)
+                .map(|view| Some(Response::Config(view))),
+            Request::ConfigSet { path, text } => self.config_set(&path, text).map(Some),
         }
     }
 

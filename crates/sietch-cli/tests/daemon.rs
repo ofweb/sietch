@@ -22,7 +22,10 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 const MIB: usize = 1024 * 1024;
 
-const DESTINATIONS: &str = r#"[destination.a]
+const DESTINATIONS: &str = r#"[device]
+id = "laptop"
+
+[destination.a]
 plugin = "local"
 path = "~/backups/a"
 password = "env://A_PASSWORD"
@@ -212,8 +215,9 @@ impl Sandbox {
         }
     }
 
+    /// This device's repository in a destination.
     fn repo(&self, destination: &str) -> PathBuf {
-        self.0.join("home/backups").join(destination)
+        self.0.join("home/backups").join(destination).join("laptop")
     }
 }
 

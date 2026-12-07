@@ -15,8 +15,8 @@ use rusqlite::session::{ChangesetIter, ConflictAction, Session};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sietch_catalog::{
-    ChainHash, ContentHash, Current, FileChanges, FileKind, Header, Kind, Listed, PublicKey,
-    is_checkpoint,
+    ChainHash, ContentHash, Current, EncryptionKey, FileChanges, FileKind, Header, Kind, Listed,
+    Peer, PublicKey, PublicKeys, Removed, is_checkpoint,
 };
 use sietch_proto::{CatalogEntry, Failure, FileVersion};
 use sietch_sched::History;
@@ -25,13 +25,21 @@ use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
 /// The version of the shared tables that records carry. Tables only grow
 /// (ADR 0006); a record with a newer schema is refused until sietch is
 /// updated.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// The shared tables, in the order a checkpoint copies them. Each one's
 /// primary key starts with the device that owns the row.
-const SHARED_TABLES: &[&str] = &["device_status", "plan_status", "run", "file_version"];
+const SHARED_TABLES: &[&str] = &[
+    "device_status",
+    "plan_status",
+    "run",
+    "file_version",
+    "peer",
+    "config_file",
+];
 
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE device_status (
     device          TEXT    NOT NULL,
     seen_at         INTEGER NOT NULL,
@@ -106,7 +114,54 @@ CREATE TABLE outbox (
     -- zstd-compressed patchset
     body            BLOB    NOT NULL
 );
-"];
+",
+    r"
+-- Each device's keys are in its peers' listings now.
+DROP TABLE device_key;
+-- The devices each device paired with, and the keys they sign and seal
+-- with (ADR 0011). A removed device stays, with the last of its records
+-- that counts.
+CREATE TABLE peer (
+    device          TEXT    NOT NULL,
+    peer            TEXT    NOT NULL,
+    signing         BLOB    NOT NULL,
+    encryption      BLOB    NOT NULL,
+    added_at        INTEGER NOT NULL,
+    removed_at      INTEGER,
+    removed_after   INTEGER,
+    PRIMARY KEY (device, peer)
+) WITHOUT ROWID;
+-- Each device's config files as it last published them: read-only to every
+-- other device.
+CREATE TABLE config_file (
+    device          TEXT    NOT NULL,
+    path            TEXT    NOT NULL,
+    edited_at       INTEGER NOT NULL,
+    text            TEXT    NOT NULL,
+    PRIMARY KEY (device, path)
+) WITHOUT ROWID;
+
+-- Not shared: small values about this device's pairing, such as the join
+-- proof it publishes until the device that invited it lists it.
+CREATE TABLE setup (
+    key             TEXT    PRIMARY KEY,
+    value           BLOB    NOT NULL
+);
+-- Not shared: invites this device made and that weren't used yet.
+CREATE TABLE invite (
+    device          TEXT    PRIMARY KEY,
+    secret          BLOB    NOT NULL,
+    created_at      INTEGER NOT NULL
+);
+-- Not shared: devices this device paired with before it could list them
+-- itself, from the invite it joined with.
+CREATE TABLE pin (
+    device          TEXT    PRIMARY KEY,
+    signing         BLOB    NOT NULL,
+    encryption      BLOB    NOT NULL
+);
+",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum SharedError {
@@ -122,11 +177,6 @@ pub enum SharedError {
     NotSynced,
     #[error("{0}")]
     Refused(#[from] Refusal),
-    #[error(
-        "device `{device}` signs with a different key than before: another computer may be \
-         using its id"
-    )]
-    KeyChanged { device: DeviceId },
 }
 
 /// Why a record wasn't applied.
@@ -198,6 +248,14 @@ pub struct NewRun {
     pub partial: bool,
 }
 
+/// What a device last said about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceStatus {
+    pub device: DeviceId,
+    pub seen_at: UnixTime,
+    pub sietch_version: String,
+}
+
 pub struct Shared {
     conn: Connection,
     device: DeviceId,
@@ -224,6 +282,24 @@ fn chain(bytes: &[u8]) -> Result<ChainHash, SharedError> {
             what: "chain hash",
             problem: format!("{} bytes", bytes.len()),
         })
+}
+
+fn public_keys(signing: &[u8], encryption: &[u8]) -> Result<PublicKeys, SharedError> {
+    let corrupt = |bytes: &[u8]| SharedError::Corrupt {
+        what: "peer key",
+        problem: format!("{} bytes", bytes.len()),
+    };
+    let signing = <[u8; 32]>::try_from(signing)
+        .ok()
+        .and_then(|bytes| PublicKey::from_bytes(&bytes).ok())
+        .ok_or_else(|| corrupt(signing))?;
+    let encryption = <[u8; 32]>::try_from(encryption)
+        .map(EncryptionKey::from_bytes)
+        .map_err(|_| corrupt(encryption))?;
+    Ok(PublicKeys {
+        signing,
+        encryption,
+    })
 }
 
 /// The folder a path is in: `/` for top-level paths.
@@ -348,47 +424,6 @@ impl Shared {
 
     /// Records that this device has no records anywhere yet: it starts its
     /// own from the first. Does nothing once it has a position.
-    /// The key `device` signs with, if it has been seen.
-    pub fn device_key(&self, device: &DeviceId) -> Result<Option<PublicKey>, SharedError> {
-        let bytes: Option<Vec<u8>> = self
-            .conn
-            .query_row(
-                "SELECT public FROM device_key WHERE device = ?1",
-                [device.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        bytes
-            .map(|bytes| {
-                <[u8; 32]>::try_from(bytes.as_slice())
-                    .ok()
-                    .and_then(|bytes| PublicKey::from_bytes(&bytes).ok())
-                    .ok_or(SharedError::Corrupt {
-                        what: "device key",
-                        problem: format!("{} bytes", bytes.len()),
-                    })
-            })
-            .transpose()
-    }
-
-    /// Remembers the key `device` signs with. Once known, a device's key
-    /// can't change.
-    pub fn trust_device_key(&self, device: &DeviceId, key: PublicKey) -> Result<(), SharedError> {
-        match self.device_key(device)? {
-            Some(known) if known == key => Ok(()),
-            Some(_) => Err(SharedError::KeyChanged {
-                device: device.clone(),
-            }),
-            None => {
-                self.conn.execute(
-                    "INSERT INTO device_key (device, public) VALUES (?1, ?2)",
-                    params![device.as_str(), key.to_bytes().to_vec()],
-                )?;
-                Ok(())
-            }
-        }
-    }
-
     pub fn start_new_device(&mut self) -> Result<(), SharedError> {
         self.conn.execute(
             "INSERT INTO position (device, sequence, chain, last_checkpoint)
@@ -396,6 +431,220 @@ impl Shared {
             params![self.device.as_str(), ChainHash::NONE.0.to_vec()],
         )?;
         Ok(())
+    }
+
+    fn setup_value(&self, key: &str) -> Result<Option<Vec<u8>>, SharedError> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM setup WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// What this device publishes, after joining, until the device that
+    /// invited it lists it.
+    pub fn join_proof(&self) -> Result<Option<[u8; 32]>, SharedError> {
+        self.setup_value("join_proof")?
+            .map(|bytes| {
+                <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| SharedError::Corrupt {
+                    what: "join proof",
+                    problem: format!("{} bytes", bytes.len()),
+                })
+            })
+            .transpose()
+    }
+
+    pub fn set_join_proof(&self, proof: Option<&[u8; 32]>) -> Result<(), SharedError> {
+        match proof {
+            Some(proof) => self.conn.execute(
+                "INSERT INTO setup (key, value) VALUES ('join_proof', ?1)
+                 ON CONFLICT (key) DO UPDATE SET value = ?1",
+                [proof.to_vec()],
+            ),
+            None => self
+                .conn
+                .execute("DELETE FROM setup WHERE key = 'join_proof'", []),
+        }?;
+        Ok(())
+    }
+
+    /// Remembers an invite's secret until `device` joins with it. A new
+    /// invite for the same device replaces the old one.
+    pub fn add_invite(
+        &self,
+        device: &DeviceId,
+        secret: &[u8; 32],
+        now: UnixTime,
+    ) -> Result<(), SharedError> {
+        self.conn.execute(
+            "INSERT INTO invite (device, secret, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (device) DO UPDATE SET secret = ?2, created_at = ?3",
+            params![device.as_str(), secret.to_vec(), now.as_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// The secret of the invite waiting for `device`.
+    pub fn invite(&self, device: &DeviceId) -> Result<Option<[u8; 32]>, SharedError> {
+        let secret: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT secret FROM invite WHERE device = ?1",
+                [device.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        secret
+            .map(|bytes| {
+                <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| SharedError::Corrupt {
+                    what: "invite secret",
+                    problem: format!("{} bytes", bytes.len()),
+                })
+            })
+            .transpose()
+    }
+
+    /// Every device with an invite waiting.
+    pub fn invited(&self) -> Result<Vec<DeviceId>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device FROM invite ORDER BY device")?;
+        let rows = stmt
+            .query_map([], |row| id(&row.get::<_, String>(0)?))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn remove_invite(&self, device: &DeviceId) -> Result<(), SharedError> {
+        self.conn
+            .execute("DELETE FROM invite WHERE device = ?1", [device.as_str()])?;
+        Ok(())
+    }
+
+    /// Trusts `device`'s keys before this device can list it: the device
+    /// that invited it, while it joins.
+    pub fn pin(&self, device: &DeviceId, keys: PublicKeys) -> Result<(), SharedError> {
+        self.conn.execute(
+            "INSERT INTO pin (device, signing, encryption) VALUES (?1, ?2, ?3)
+             ON CONFLICT (device) DO UPDATE SET signing = ?2, encryption = ?3",
+            params![
+                device.as_str(),
+                keys.signing.to_bytes().to_vec(),
+                keys.encryption.to_bytes().to_vec()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn pins(&self) -> Result<Vec<(DeviceId, PublicKeys)>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device, signing, encryption FROM pin ORDER BY device")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    id::<DeviceId>(&row.get::<_, String>(0)?)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(device, signing, encryption)| Ok((device, public_keys(&signing, &encryption)?)))
+            .collect()
+    }
+
+    pub fn remove_pin(&self, device: &DeviceId) -> Result<(), SharedError> {
+        self.conn
+            .execute("DELETE FROM pin WHERE device = ?1", [device.as_str()])?;
+        Ok(())
+    }
+
+    /// Every device's list of peers.
+    pub fn peers(&self) -> Result<Vec<Peer>, SharedError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device, peer, signing, encryption, added_at, removed_at, removed_after
+             FROM peer ORDER BY device, peer",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    id::<DeviceId>(&row.get::<_, String>(0)?)?,
+                    id::<DeviceId>(&row.get::<_, String>(1)?)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(
+                |(by, device, signing, encryption, added_at, removed_at, after)| {
+                    Ok(Peer {
+                        by,
+                        device,
+                        keys: public_keys(&signing, &encryption)?,
+                        added_at: UnixTime::from_secs(added_at),
+                        removed: removed_at.map(|at| Removed {
+                            at: UnixTime::from_secs(at),
+                            after: after.map_or(0, from_sql_u64),
+                        }),
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// `device`'s config files as it last published them: path, when, and
+    /// text.
+    pub fn config_files(
+        &self,
+        device: &DeviceId,
+    ) -> Result<Vec<(String, UnixTime, String)>, SharedError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, edited_at, text FROM config_file WHERE device = ?1 ORDER BY path",
+        )?;
+        let rows = stmt
+            .query_map([device.as_str()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    UnixTime::from_secs(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every device's status, as its latest record says.
+    pub fn device_statuses(&self) -> Result<Vec<DeviceStatus>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device, seen_at, sietch_version FROM device_status ORDER BY device")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(DeviceStatus {
+                    device: id(&row.get::<_, String>(0)?)?,
+                    seen_at: UnixTime::from_secs(row.get(1)?),
+                    sietch_version: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The plans `device` has status for.
+    pub fn plans_of(&self, device: &DeviceId) -> Result<Vec<PlanId>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT plan FROM plan_status WHERE device = ?1 ORDER BY plan")?;
+        let rows = stmt
+            .query_map([device.as_str()], |row| id(&row.get::<_, String>(0)?))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// Changes this device's rows with `change`, and makes the changes its
@@ -991,6 +1240,83 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Lists `device` as paired with this one, or takes it back after a
+    /// removal.
+    pub fn add_peer(
+        &self,
+        device: &DeviceId,
+        keys: PublicKeys,
+        now: UnixTime,
+    ) -> Result<(), SharedError> {
+        let signing = keys.signing.to_bytes().to_vec();
+        let encryption = keys.encryption.to_bytes().to_vec();
+        self.tx.execute(
+            "INSERT INTO peer (device, peer, signing, encryption, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (device, peer) DO UPDATE SET signing = ?3, encryption = ?4,
+                 added_at = ?5, removed_at = NULL, removed_after = NULL
+             WHERE signing != ?3 OR encryption != ?4 OR removed_at IS NOT NULL",
+            params![
+                self.device.as_str(),
+                device.as_str(),
+                signing,
+                encryption,
+                now.as_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks `device` removed: its records after `after` no longer count,
+    /// and nobody trusts it again until a device pairs with it anew.
+    /// Returns whether anything changed.
+    pub fn remove_peer(
+        &self,
+        device: &DeviceId,
+        keys: PublicKeys,
+        now: UnixTime,
+        after: u64,
+    ) -> Result<bool, SharedError> {
+        let changed = self.tx.execute(
+            "INSERT INTO peer (device, peer, signing, encryption, added_at, removed_at,
+                 removed_after)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
+             ON CONFLICT (device, peer) DO UPDATE SET removed_at = ?5, removed_after = ?6
+             WHERE removed_at IS NULL",
+            params![
+                self.device.as_str(),
+                device.as_str(),
+                keys.signing.to_bytes().to_vec(),
+                keys.encryption.to_bytes().to_vec(),
+                now.as_secs(),
+                sql_u64(after)
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Publishes one of this device's config files, or that it's gone.
+    pub fn set_config_file(
+        &self,
+        path: &str,
+        now: UnixTime,
+        text: Option<&str>,
+    ) -> Result<(), SharedError> {
+        match text {
+            Some(text) => self.tx.execute(
+                "INSERT INTO config_file (device, path, edited_at, text) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (device, path) DO UPDATE SET edited_at = ?3, text = ?4
+                 WHERE text != ?4",
+                params![self.device.as_str(), path, now.as_secs(), text],
+            ),
+            None => self.tx.execute(
+                "DELETE FROM config_file WHERE device = ?1 AND path = ?2",
+                params![self.device.as_str(), path],
+            ),
+        }?;
+        Ok(())
+    }
+
     pub fn plan_cleaned_up(&self, plan: &PlanId, at: UnixTime) -> Result<(), SharedError> {
         self.tx.execute(
             "INSERT INTO plan_status (device, plan, last_cleanup_at) VALUES (?1, ?2, ?3)
@@ -1105,20 +1431,140 @@ mod tests {
         }
     }
 
+    fn keys(seed: u8) -> PublicKeys {
+        sietch_catalog::DeviceKey::from_seed([seed; 32]).public_keys()
+    }
+
     #[test]
-    fn a_device_key_is_trusted_once_and_then_held_to() {
-        let shared = Shared::open_in_memory(DeviceId::new("laptop").unwrap(), "0").unwrap();
-        let desk = DeviceId::new("desk").unwrap();
-        let key = sietch_catalog::DeviceKey::from_seed([1; 32]).public();
-        assert_eq!(shared.device_key(&desk).unwrap(), None);
-        shared.trust_device_key(&desk, key).unwrap();
-        shared.trust_device_key(&desk, key).unwrap();
-        assert_eq!(shared.device_key(&desk).unwrap(), Some(key));
-        let other = sietch_catalog::DeviceKey::from_seed([2; 32]).public();
-        assert!(matches!(
-            shared.trust_device_key(&desk, other),
-            Err(SharedError::KeyChanged { .. })
-        ));
+    fn peers_replicate_with_their_removals() {
+        let mut laptop = new_device("laptop");
+        let mut desk = new_device("desk");
+        laptop
+            .commit(UnixTime::from_secs(T), |writer| {
+                writer.add_peer(&device("desk"), keys(2), UnixTime::from_secs(T))?;
+                writer.add_peer(&device("phone"), keys(3), UnixTime::from_secs(T))
+            })
+            .unwrap();
+        // Again: nothing changes, so no record.
+        let (_, again) = laptop
+            .commit(UnixTime::from_secs(T), |writer| {
+                writer.add_peer(&device("desk"), keys(2), UnixTime::from_secs(T + 1))
+            })
+            .unwrap();
+        assert_eq!(again, None);
+        laptop
+            .commit(UnixTime::from_secs(T + 2), |writer| {
+                assert!(writer.remove_peer(
+                    &device("phone"),
+                    keys(3),
+                    UnixTime::from_secs(T + 2),
+                    7
+                )?);
+                assert!(!writer.remove_peer(
+                    &device("phone"),
+                    keys(3),
+                    UnixTime::from_secs(T + 3),
+                    9
+                )?);
+                // Never listed, removed all the same.
+                writer.remove_peer(&device("tablet"), keys(4), UnixTime::from_secs(T + 2), 0)
+            })
+            .unwrap();
+        replicate(&laptop, &mut desk, 1);
+        let peers = desk.peers().unwrap();
+        assert_eq!(peers, laptop.peers().unwrap());
+        assert_eq!(peers.len(), 3);
+        assert!(peers.iter().all(|peer| peer.by == device("laptop")));
+        assert_eq!(peers[0].device, device("desk"));
+        assert_eq!(peers[0].keys, keys(2));
+        assert_eq!(peers[0].removed, None);
+        assert_eq!(
+            peers[1].removed,
+            Some(Removed {
+                at: UnixTime::from_secs(T + 2),
+                after: 7
+            })
+        );
+        assert_eq!(peers[2].removed.unwrap().after, 0);
+
+        // Pairing again takes a removed device back.
+        laptop
+            .commit(UnixTime::from_secs(T + 5), |writer| {
+                writer.add_peer(&device("phone"), keys(3), UnixTime::from_secs(T + 5))
+            })
+            .unwrap();
+        assert_eq!(laptop.peers().unwrap()[1].removed, None);
+    }
+
+    #[test]
+    fn invites_pins_and_join_proofs_stay_on_the_device() {
+        let laptop = new_device("laptop");
+        assert_eq!(laptop.invite(&device("desk")).unwrap(), None);
+        laptop
+            .add_invite(&device("desk"), &[1; 32], UnixTime::from_secs(T))
+            .unwrap();
+        laptop
+            .add_invite(&device("desk"), &[2; 32], UnixTime::from_secs(T))
+            .unwrap();
+        assert_eq!(laptop.invite(&device("desk")).unwrap(), Some([2; 32]));
+        assert_eq!(laptop.invited().unwrap(), [device("desk")]);
+        laptop.remove_invite(&device("desk")).unwrap();
+        assert!(laptop.invited().unwrap().is_empty());
+
+        assert_eq!(laptop.join_proof().unwrap(), None);
+        laptop.set_join_proof(Some(&[3; 32])).unwrap();
+        assert_eq!(laptop.join_proof().unwrap(), Some([3; 32]));
+        laptop.set_join_proof(None).unwrap();
+        assert_eq!(laptop.join_proof().unwrap(), None);
+
+        laptop.pin(&device("desk"), keys(2)).unwrap();
+        assert_eq!(laptop.pins().unwrap(), [(device("desk"), keys(2))]);
+        laptop.remove_pin(&device("desk")).unwrap();
+        assert!(laptop.pins().unwrap().is_empty());
+        // None of it is in a record.
+        assert!(laptop.outbox(0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn config_files_replicate_read_only() {
+        let mut laptop = new_device("laptop");
+        let mut desk = new_device("desk");
+        desk.commit(UnixTime::from_secs(T), |writer| {
+            writer.set_config_file("sietch.toml", UnixTime::from_secs(T), Some("a"))?;
+            writer.set_config_file("conf.d/x.toml", UnixTime::from_secs(T), Some("x"))
+        })
+        .unwrap();
+        // The same text again changes nothing.
+        let (_, same) = desk
+            .commit(UnixTime::from_secs(T), |writer| {
+                writer.set_config_file("sietch.toml", UnixTime::from_secs(T + 1), Some("a"))
+            })
+            .unwrap();
+        assert_eq!(same, None);
+        desk.commit(UnixTime::from_secs(T + 2), |writer| {
+            writer.set_config_file("conf.d/x.toml", UnixTime::from_secs(T + 2), None)
+        })
+        .unwrap();
+        replicate(&desk, &mut laptop, 1);
+        assert_eq!(
+            laptop.config_files(&device("desk")).unwrap(),
+            [(
+                "sietch.toml".to_owned(),
+                UnixTime::from_secs(T),
+                "a".to_owned()
+            )]
+        );
+        assert!(laptop.config_files(&device("laptop")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_first_version_database_is_upgraded() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let shared = Shared::init(conn, device("desk"), "0").unwrap();
+        assert!(shared.peers().unwrap().is_empty());
+        assert!(shared.pins().unwrap().is_empty());
     }
 
     #[test]

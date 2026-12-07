@@ -6,14 +6,18 @@
 //! [`Reply::Done`] or [`Reply::Error`] line.
 
 mod catalog;
+mod devices;
 mod results;
 mod views;
 
 use serde::{Deserialize, Serialize};
 use sietch_sched::{JobKind, Move};
+use std::collections::BTreeMap;
+
 use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, SecretRef};
 
 pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
+pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use views::{
     DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
@@ -36,8 +40,12 @@ pub struct Envelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
-    /// Each plan: its last run, its next run and what it waits for.
-    Status,
+    /// Each plan: its last run, its next run and what it waits for. For
+    /// another device, as its records and settings say.
+    Status {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
     /// Running and waiting jobs, and recently finished ones.
     Queue,
     /// Adds a job. With `wait`, progress follows as events until it ends.
@@ -83,7 +91,9 @@ pub enum Request {
     DestAdd {
         destination: DestinationId,
         path: String,
-        password: SecretRef,
+        /// Without one, the device derives its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretRef>,
     },
     /// Removes a destination from the config; its repository stays.
     DestRemove {
@@ -94,6 +104,18 @@ pub enum Request {
         plan: Option<PlanId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<DestinationId>,
+        /// Another device's snapshots, read with the key it sealed for this
+        /// one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// The password that opens a device's repository in a destination, for
+    /// plain restic: this device's own, or the read key another device
+    /// sealed for it.
+    DestPassword {
+        destination: DestinationId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
     },
     /// Reads every device's new records from the destinations, and writes
     /// this device's.
@@ -117,6 +139,47 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
     },
+    /// Makes an invite for a new device to pair with this one. Any device
+    /// can invite.
+    Invite {
+        device: DeviceId,
+    },
+    /// Pairs with the device that made an invite: names this device as the
+    /// invite says and adds its destinations, each with a repository of
+    /// this device's own.
+    Join {
+        /// The invite file, absolute.
+        file: String,
+        /// Where a destination is on this computer, when not where the
+        /// invite says.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        paths: BTreeMap<DestinationId, String>,
+        /// How this computer gets a destination's password, when not as
+        /// the invite says.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        passwords: BTreeMap<DestinationId, SecretRef>,
+    },
+    /// Every device this one is paired with, and when each was last heard
+    /// from.
+    Devices,
+    /// Unpairs a device, from any device: its records from now on don't
+    /// count anywhere, and the read keys every device sealed for it go.
+    DeviceRemove {
+        device: DeviceId,
+    },
+    /// A device's config files; this device's if not given.
+    ConfigShow {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// Replaces, or adds, one of this device's config files, if the
+    /// config still loads with it. Another device's settings are its own:
+    /// they can be seen, not changed.
+    ConfigSet {
+        /// `sietch.toml` or `conf.d/<name>.toml`.
+        path: String,
+        text: String,
+    },
 }
 
 impl Request {
@@ -138,15 +201,22 @@ impl Request {
         "dest_init",
         "dest_add",
         "dest_remove",
+        "dest_password",
         "snapshots",
         "sync",
         "ls",
         "history",
+        "invite",
+        "join",
+        "devices",
+        "device_remove",
+        "config_show",
+        "config_set",
     ];
 
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::Status => "status",
+            Self::Status { .. } => "status",
             Self::Queue => "queue",
             Self::Enqueue { .. } => "enqueue",
             Self::Wait { .. } => "wait",
@@ -161,9 +231,16 @@ impl Request {
             Self::DestAdd { .. } => "dest_add",
             Self::DestRemove { .. } => "dest_remove",
             Self::Snapshots { .. } => "snapshots",
+            Self::DestPassword { .. } => "dest_password",
             Self::Sync => "sync",
             Self::Ls { .. } => "ls",
             Self::History { .. } => "history",
+            Self::Invite { .. } => "invite",
+            Self::Join { .. } => "join",
+            Self::Devices => "devices",
+            Self::DeviceRemove { .. } => "device_remove",
+            Self::ConfigShow { .. } => "config_show",
+            Self::ConfigSet { .. } => "config_set",
         }
     }
 }
@@ -220,6 +297,27 @@ pub enum Response {
         path: String,
         versions: Vec<FileVersion>,
     },
+    /// An invite's text, to be written to a file and taken to the device.
+    Invited {
+        device: DeviceId,
+        invite: String,
+    },
+    /// This device joined: the config file changed, and the device that
+    /// invited it.
+    Joined {
+        device: DeviceId,
+        inviter: DeviceId,
+        file: String,
+    },
+    Password {
+        destination: DestinationId,
+        device: DeviceId,
+        /// Where the repository is, for `restic -r`.
+        location: String,
+        password: String,
+    },
+    Devices(DevicesView),
+    Config(ConfigView),
     Ok,
 }
 
@@ -286,7 +384,7 @@ mod tests {
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["request"], request.name());
         assert!(Request::NAMES.contains(&request.name()));
-        assert_eq!(Request::Status.name(), "status");
+        assert_eq!(Request::Status { device: None }.name(), "status");
     }
 
     #[test]

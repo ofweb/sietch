@@ -30,6 +30,11 @@ pub fn describe(kind: &JobKind) -> String {
             plan,
             dry_run: true,
         } => format!("check what cleaning up plan `{plan}` would remove"),
+        JobKind::Restore {
+            snapshot,
+            device: Some(device),
+            ..
+        } => format!("restore from `{device}`'s snapshot `{snapshot}`"),
         JobKind::Restore { snapshot, .. } => format!("restore from snapshot `{snapshot}`"),
     }
 }

@@ -8,12 +8,14 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sietch_config::Loaded;
 use sietch_proto::{Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Unreadable};
-use sietch_repo::{BackupRequest, Destination, Progress, Repo};
+use sietch_repo::{BackupRequest, Progress, Repo};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
 use sietch_store::{NewRun, Shared};
 use sietch_types::{DestinationId, DeviceId, PlanId, UnixTime};
 use sietch_walk::Walker;
+
+use crate::access;
 
 /// What the daemon sends a worker on its stdin: one JSON line. The daemon
 /// keeps stdin open; when it closes, the worker stops.
@@ -23,9 +25,12 @@ pub struct WorkerInput {
     /// The device the job's runs are recorded as, and its snapshots' host.
     pub device: DeviceId,
     pub destination: DestinationId,
-    /// The destination's repository password. It travels over a pipe, never
-    /// through a file or the command line.
-    pub password: String,
+    /// The password the config names for this device's repository, if
+    /// it names one. It travels over a pipe, never through a file or the
+    /// command line. Without it, the worker derives the password from the
+    /// device key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
     /// The daemon's time, for the snapshot and for retention.
     pub now: UnixTime,
     pub config_dir: PathBuf,
@@ -57,24 +62,35 @@ fn loaded(input: &WorkerInput) -> Result<Loaded, Failure> {
     crate::load(&input.config_dir, &input.home, &files, None)
 }
 
-/// Opens a configured destination's repository.
+/// Opens `owner`'s repository in the job's destination: this device's if
+/// `owner` is `None`.
 pub(crate) fn open(
+    input: &WorkerInput,
     loaded: &Loaded,
-    home: &str,
-    id: &DestinationId,
-    password: &str,
+    owner: Option<&DeviceId>,
 ) -> Result<Repo, Failure> {
+    let id = &input.destination;
     let dest = loaded
         .config
         .destination
         .get(id)
         .ok_or_else(|| Failure::new(format!("there is no destination `{id}`")))?;
-    let storage = dest
-        .storage(home)
-        .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))?;
-    Destination::from_config(&storage)
-        .open(password)
-        .map_err(|err| crate::failure(format!("can't open destination `{id}`"), &err))
+    let owner = owner.unwrap_or(&input.device);
+    let place = access::place(id, dest, &input.home)?;
+    let password = match (&input.password, owner == &input.device) {
+        (Some(password), true) => sietch_secrets::Secret::new(password.clone()),
+        (None, true) => access::derived_password(&crate::device_key(&input.config_dir)?, owner),
+        (_, false) => access::read_key(
+            id,
+            &place,
+            owner,
+            &input.device,
+            &crate::device_key(&input.config_dir)?,
+        )?,
+    };
+    access::repository(id, &place, owner)?
+        .open(password.expose())
+        .map_err(|err| crate::failure(access::open_failed(id, owner, &input.device), &err))
 }
 
 fn plan_config<'a>(
@@ -140,7 +156,7 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                 )));
             }
             let failed = || format!("can't back up plan `{plan}` to `{dest}`");
-            let repo = open(&loaded, &input.home, dest, &input.password).map_err(|f| Failure {
+            let repo = open(input, &loaded, None).map_err(|f| Failure {
                 message: failed(),
                 causes: std::iter::once(f.message).chain(f.causes).collect(),
             })?;
@@ -184,8 +200,10 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                     "plan `{plan}` has no retention, so cleanup would remove nothing"
                 ))
             })?;
-            open(&loaded, &input.home, dest, &input.password)?
-                .cleanup(plan, &retention, input.now, *dry_run)
+            // The repository is this device's own; the host filter keeps a
+            // snapshot some other computer wrote into it out of reach.
+            open(input, &loaded, None)?
+                .cleanup(plan, input.device.as_str(), &retention, input.now, *dry_run)
                 .map(|cleanup| {
                     JobResult::Cleanup(PlanCleanup {
                         plan: plan.clone(),
@@ -200,11 +218,12 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
         }
         JobKind::Restore {
             snapshot,
+            device,
             plan,
             paths,
             to,
             ..
-        } => open(&loaded, &input.home, dest, &input.password)?
+        } => open(input, &loaded, device.as_ref())?
             .restore(snapshot, plan.as_ref(), paths, Path::new(to))
             .map(JobResult::Restore)
             .map_err(|err| crate::failure(format!("can't restore `{snapshot}`"), &err)),

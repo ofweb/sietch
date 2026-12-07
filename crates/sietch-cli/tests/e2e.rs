@@ -14,7 +14,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const CONFIG: &str = r#"[destination.nas]
+// `usb` names no password: the device derives its own, and `sietch dest
+// password` hands it to plain restic.
+const CONFIG: &str = r#"[device]
+id = "laptop"
+
+[destination.nas]
 plugin   = "local"
 path     = "~/mnt/nas/sietch"
 password = "env://NAS_PASSWORD"
@@ -22,7 +27,6 @@ password = "env://NAS_PASSWORD"
 [destination.usb]
 plugin   = "local"
 path     = "~/mnt/usb/sietch"
-password = "env://USB_PASSWORD"
 
 [plan.nas-hourly]
 destination = "nas"
@@ -65,7 +69,7 @@ match     = "name:*.iso"
 to_remove = ["nas-hourly"]
 "#;
 
-const PASSWORDS: [(&str, &str); 2] = [("NAS_PASSWORD", "nas pw"), ("USB_PASSWORD", "usb pw")];
+const PASSWORDS: [(&str, &str); 1] = [("NAS_PASSWORD", "nas pw")];
 
 /// The generated home folder: path below it → contents.
 fn home_files() -> BTreeMap<&'static str, Vec<u8>> {
@@ -254,10 +258,14 @@ fn two_plans_to_two_destinations_restore_exactly_their_selection() {
     sandbox.sietch(&["run", "nas-hourly", "--wait"]);
     sandbox.sietch(&["run", "usb-daily", "--wait"]);
 
+    let derived = sandbox.sietch(&["dest", "password", "usb"]);
+    let derived = String::from_utf8(derived.stdout).unwrap();
+    let derived = derived.trim();
+    assert_eq!(derived.len(), 64, "{derived}");
     let relative_home = home.strip_prefix("/").unwrap();
     for (plan, dest, password) in [
         ("nas-hourly", "nas", "nas pw"),
-        ("usb-daily", "usb", "usb pw"),
+        ("usb-daily", "usb", derived),
     ] {
         let to = sandbox.0.path().join(format!("restored-{plan}"));
         sandbox.sietch(&[
@@ -271,7 +279,8 @@ fn two_plans_to_two_destinations_restore_exactly_their_selection() {
         ]);
         assert_restored(&home, &to.join(relative_home), plan, "sietch");
 
-        let repo = home.join("mnt").join(dest).join("sietch");
+        // Each device's repository is a folder of the destination.
+        let repo = home.join("mnt").join(dest).join("sietch/laptop");
         if restic(&repo, password, &["check", "--read-data"]).is_none() {
             continue;
         }

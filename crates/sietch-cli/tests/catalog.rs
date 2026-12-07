@@ -1,7 +1,7 @@
 //! M4 end to end: a device backs up several times with changes in between,
 //! loses its local data, and rebuilds the same catalog from the records in
-//! its destinations alone. A second device reads the first one's catalog,
-//! and refuses a tampered record and one out of order.
+//! its destinations alone. A second device pairs with it, reads its
+//! catalog, and refuses a tampered record and one out of order.
 #![cfg(unix)]
 
 mod common;
@@ -297,9 +297,37 @@ fn a_device_rebuilds_its_catalog_from_the_destinations() {
     let more = records(&laptop_records);
     assert!(more.len() > sequences.len(), "{more:?}");
 
-    // Another device reads the laptop's catalog.
+    // Another device pairs with the laptop and reads its catalog. Until it
+    // has, the laptop doesn't count its records.
     let desk = Device::new(dir.path().join("desk"), &config("desk", &mnt, false));
     let desk_daemon = desk.daemon();
+    desk.sietch(&["dest", "init", "nas"]);
+    desk.sietch(&["dest", "init", "usb"]);
+    synced_ok(&desk);
+    let ignored = synced_ok(&laptop);
+    assert!(
+        ignored[0]["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["device"] == "desk" && d["ignored"] == "it isn't paired with this device"),
+        "{ignored:#}"
+    );
+    let invite = dir.path().join("desk.invite");
+    laptop.sietch(&["invite", "desk", "--out", invite.to_str().unwrap()]);
+    desk.sietch(&["join", invite.to_str().unwrap()]);
+    // The desk can't read the laptop yet: it has no key from it.
+    let out = desk.try_sietch(&["sync", "--json"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("hasn't given this device a key"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // The laptop finds the desk's proof, pairs, and gives it a key.
+    synced_ok(&laptop);
+    assert!(mnt.join("nas/sietch/laptop/readers/desk").is_file());
+    assert!(mnt.join("nas/sietch/desk/readers/laptop").is_file());
     synced_ok(&desk);
     let laptop_documents = laptop.json(&["ls", laptop.path("").trim_end_matches('/')]);
     assert_eq!(
@@ -315,7 +343,8 @@ fn a_device_rebuilds_its_catalog_from_the_destinations() {
     // The laptop writes two more records, and they reach the desk damaged:
     // in the nas one is tampered with, in the usb the next one is a copy
     // of it, out of order.
-    let last = *more.last().unwrap();
+    // (Pairing made records of its own since.)
+    let last = *records(&laptop_records).last().unwrap();
     laptop.write("a.txt", "a fourth version");
     laptop.sietch(&["run", "docs", "--wait"]);
     synced_ok(&laptop);
@@ -334,7 +363,11 @@ fn a_device_rebuilds_its_catalog_from_the_destinations() {
     .unwrap();
 
     let out = desk.try_sietch(&["sync", "--json"]);
-    assert!(!out.status.success(), "a damaged record must be reported");
+    assert!(
+        !out.status.success(),
+        "a damaged record must be reported: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let synced: Value = serde_json::from_slice(&out.stdout).unwrap();
     let laptop_in = |dest: &str| -> Value {
         synced
@@ -359,7 +392,8 @@ fn a_device_rebuilds_its_catalog_from_the_destinations() {
         "{nas}"
     );
     let usb = laptop_in("usb");
-    assert_eq!(usb["applied"], 1, "{usb}");
+    // The good copy of the first record is read from the usb (in this pass
+    // or one just before), and nothing after it.
     assert_eq!(usb["position"], last + 1, "{usb}");
     assert!(
         usb["problem"]
@@ -371,6 +405,9 @@ fn a_device_rebuilds_its_catalog_from_the_destinations() {
 
     drop(desk_daemon);
     drop(daemon);
-    restic_check(&mnt.join("nas"), "nas pw");
-    restic_check(&mnt.join("usb"), "usb pw");
+    // Each device's repository is its own, and plain restic reads it.
+    for device in ["laptop", "desk"] {
+        restic_check(&mnt.join("nas").join(device), "nas pw");
+        restic_check(&mnt.join("usb").join(device), "usb pw");
+    }
 }

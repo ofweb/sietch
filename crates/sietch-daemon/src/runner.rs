@@ -23,7 +23,9 @@ pub struct WorkOrder {
     /// Who the job's runs are recorded as.
     pub device: DeviceId,
     pub destination: DestinationId,
-    pub password: SecretRef,
+    /// The config's password reference; without one, the worker derives
+    /// the password from the device key.
+    pub password: Option<SecretRef>,
     pub now: UnixTime,
 }
 
@@ -93,23 +95,27 @@ impl Worker {
     ) -> Result<sietch_proto::JobResult, Failure> {
         let id = order.job.id;
         let secrets = Arc::clone(&self.secrets);
-        let reference = order.password.clone();
-        // A password manager can take a while to answer; the core doesn't
-        // wait for it.
-        let password = tokio::task::spawn_blocking(move || secrets.resolve(&reference))
-            .await
-            .map_err(|err| Failure::new(format!("can't read the password: {err}")))?
-            .map_err(|err| {
-                crate::failure(
-                    format!("can't open destination `{}`", order.destination),
-                    &err,
-                )
-            })?;
+        let password = match order.password.clone() {
+            // A password manager can take a while to answer; the core
+            // doesn't wait for it.
+            Some(reference) => Some(
+                tokio::task::spawn_blocking(move || secrets.resolve(&reference))
+                    .await
+                    .map_err(|err| Failure::new(format!("can't read the password: {err}")))?
+                    .map_err(|err| {
+                        crate::failure(
+                            format!("can't open destination `{}`", order.destination),
+                            &err,
+                        )
+                    })?,
+            ),
+            None => None,
+        };
         let input = WorkerInput {
             job: order.job.kind.clone(),
             device: order.device.clone(),
             destination: order.destination.clone(),
-            password: password.expose().to_owned(),
+            password: password.map(|password| password.expose().to_owned()),
             now: order.now,
             config_dir: self.paths.config_dir,
             home: self.paths.home,

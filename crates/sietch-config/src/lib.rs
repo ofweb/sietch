@@ -6,6 +6,7 @@
 //! the file and line it comes from.
 
 mod edit;
+mod invite;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,6 +21,7 @@ pub use edit::{
     EditError, add_destination, defines_destination, move_rule, remove_destination,
     set_rule_enabled,
 };
+pub use invite::{INVITE_VERSION, Invite, join_config};
 
 /// Top-level sietch configuration, from one file or several merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -50,7 +52,12 @@ pub struct DeviceConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DestinationConfig {
     pub plugin: PluginId,
-    pub password: SecretRef,
+    /// Where the repository's password comes from. Without it, the device
+    /// derives a password of its own from its key
+    /// ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)), and
+    /// `sietch dest password` shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<SecretRef>,
     /// Everything else belongs to the plugin, which validates it.
     #[serde(flatten)]
     pub settings: toml::Table,
