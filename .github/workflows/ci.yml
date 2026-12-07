@@ -38,6 +38,21 @@ jobs:
       - name: Install restic
         run: sudo apt-get update && sudo apt-get install -y restic && restic version
 
+      # The web UI is built with pnpm and tested in Chromium (Playwright).
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install web dependencies and Chromium
+        working-directory: web
+        run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium
+
       - name: Run gate
         run: ./scripts/gate.sh
         env:
@@ -48,6 +63,16 @@ jobs:
           SIETCH_GDRIVE_CLIENT_ID: ${{ secrets.SIETCH_GDRIVE_CLIENT_ID }}
           SIETCH_GDRIVE_CLIENT_SECRET: ${{ secrets.SIETCH_GDRIVE_CLIENT_SECRET }}
           SIETCH_GDRIVE_TOKEN: ${{ secrets.SIETCH_GDRIVE_TOKEN }}
+
+      - name: Upload web UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-screenshots
+          path: |
+            web/screenshots/
+            web/test-results/
+          if-no-files-found: ignore
 
   # Linux first, not Linux only (ADR 0007): the portable crates are built and
   # tested on macOS and Windows so Linux-only assumptions are caught early.

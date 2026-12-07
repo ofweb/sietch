@@ -1,0 +1,34 @@
+import { Layout } from "./components/Layout";
+import { Devices } from "./pages/Devices";
+import { Destinations } from "./pages/Destinations";
+import { Inbox } from "./pages/Inbox";
+import { Overview } from "./pages/Overview";
+import { Queue } from "./pages/Queue";
+import { Setup } from "./pages/Setup";
+import { SignedOut } from "./pages/SignedOut";
+import { isSignedOut, useInbox, useLiveUpdates, useStatus } from "./queries";
+import { usePage } from "./router";
+
+export function App() {
+  const page = usePage();
+  const status = useStatus(null);
+  const signedOut = isSignedOut(status.error);
+  const live = useLiveUpdates(!signedOut);
+  const inbox = useInbox();
+  if (signedOut) return <SignedOut />;
+  return (
+    <Layout
+      page={page}
+      device={status.data?.device}
+      live={live}
+      inbox={inbox.data?.items.length ?? 0}
+    >
+      {page === "/" && <Overview />}
+      {page === "/queue" && <Queue />}
+      {page === "/inbox" && <Inbox />}
+      {page === "/devices" && <Devices />}
+      {page === "/destinations" && <Destinations />}
+      {page === "/setup" && <Setup />}
+    </Layout>
+  );
+}

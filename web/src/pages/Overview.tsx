@@ -1,0 +1,212 @@
+// Every device and its plans: is everything backed up, and if not, why.
+
+import { oneLine } from "../api";
+import type { DeviceView, JobView, PlanView, StatusView, UnixTime } from "../api.generated";
+import {
+  Button,
+  Chip,
+  Empty,
+  ErrorNotice,
+  Icon,
+  Notice,
+  PageHead,
+  Skeleton,
+  type Tone,
+} from "../components/ui";
+import { absolute, bytes, count, nextRun, relative, waitingBecause } from "../format";
+import { useAct, useDevices, useStatus } from "../queries";
+import { Link } from "../router";
+
+function planState(plan: PlanView, now: UnixTime): { tone?: Tone; text: string } {
+  if (plan.job?.state === "running") return { tone: "info", text: "Backing up now" };
+  if (plan.job?.state === "waiting") return { tone: "info", text: "Waiting to run" };
+  if (plan.failures > 0) {
+    return { tone: "bad", text: plan.failures === 1 ? "Last run failed" : `Failed ${plan.failures}×` };
+  }
+  if (plan.stale) return { tone: "warn", text: "Overdue" };
+  if (plan.last_success) {
+    return { tone: "ok", text: `Backed up ${relative(plan.last_success, now)}` };
+  }
+  return { text: "Not backed up yet" };
+}
+
+function Progress({ job }: { job: JobView }) {
+  const progress = job.progress;
+  return (
+    <div className="stack" style={{ gap: 4, width: "100%" }}>
+      <div className="progress" aria-label="Backing up">
+        <span />
+      </div>
+      <span className="item-sub">
+        {progress
+          ? `${count(progress.files_read, "file")} · ${bytes(progress.bytes_read)} read`
+          : "Starting…"}
+      </span>
+    </div>
+  );
+}
+
+function PlanRow({
+  plan,
+  status,
+  ownDevice,
+}: {
+  plan: PlanView;
+  status: StatusView;
+  ownDevice: boolean;
+}) {
+  const act = useAct();
+  const state = planState(plan, status.now);
+  const busy = plan.job !== undefined && plan.job !== null;
+  return (
+    <li data-testid={`plan-${plan.plan}`}>
+      <div className="item-main">
+        <div className="row" style={{ gap: 10 }}>
+          <span className="item-title">{plan.plan}</span>
+          <Chip tone={state.tone}>{state.text}</Chip>
+        </div>
+        <div className="item-sub">
+          to {plan.destination} · {plan.schedule}
+          {!busy && <> · next run {nextRun(plan.next, status.now)}</>}
+          {plan.last_success && state.tone !== "ok" && (
+            <span title={absolute(plan.last_success)}>
+              {" "}
+              · last success {relative(plan.last_success, status.now)}
+            </span>
+          )}
+        </div>
+        {plan.job?.state === "waiting" && (
+          <div className="item-sub">{waitingBecause(plan.job.blocked)}</div>
+        )}
+        {plan.last_error && plan.failures > 0 && (
+          <div className="item-sub" style={{ color: "var(--bad)" }}>
+            {oneLine(plan.last_error)}
+          </div>
+        )}
+      </div>
+      {plan.job?.state === "running" && <Progress job={plan.job} />}
+      {ownDevice && !busy && (
+        <Button
+          size="small"
+          busy={act.isPending}
+          onClick={() =>
+            act.mutate({ request: "enqueue", job: { kind: "run", plan: plan.plan }, wait: false })
+          }
+        >
+          <Icon name="play" />
+          Back up now
+        </Button>
+      )}
+    </li>
+  );
+}
+
+function DeviceCard({ device }: { device: DeviceView }) {
+  const status = useStatus(device.this ? null : device.device);
+  const now = status.data?.now;
+  return (
+    <section className="card" aria-label={device.device} data-testid={`device-${device.device}`}>
+      <div className="card-head">
+        <Icon name="laptop" />
+        <h2>{device.device}</h2>
+        {device.this ? (
+          <Chip tone="accent">This computer</Chip>
+        ) : device.seen_at && now ? (
+          <span className="small muted" title={absolute(device.seen_at)}>
+            seen {relative(device.seen_at, now)}
+          </span>
+        ) : (
+          <span className="small muted">not heard from yet</span>
+        )}
+        {device.stale && <Chip tone="warn">Not heard from for a while</Chip>}
+        {status.data?.paused && <Chip tone="warn">Queue paused</Chip>}
+        <span className="spacer" />
+        {!device.this && <span className="small faint">read-only</span>}
+      </div>
+      {status.isPending && (
+        <div className="card-body">
+          <div className="skeleton" style={{ height: 14, width: "70%" }} />
+        </div>
+      )}
+      {status.isError && (
+        <div className="card-body">
+          <ErrorNotice error={status.error} retry={() => void status.refetch()} />
+        </div>
+      )}
+      {status.data?.config_problem && (
+        <div className="card-body">
+          <Notice tone="bad" title="The config can't be read">
+            {status.data.config_problem.message}
+          </Notice>
+        </div>
+      )}
+      {status.data && status.data.plans.length === 0 && (
+        <div className="card-body muted small">
+          {device.this ? "No plans yet." : "It has no plans."}
+        </div>
+      )}
+      {status.data && status.data.plans.length > 0 && (
+        <ul className="list">
+          {status.data.plans.map((plan) => (
+            <PlanRow
+              key={plan.plan}
+              plan={plan}
+              status={status.data}
+              ownDevice={Boolean(device.this)}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Welcome() {
+  return (
+    <div className="card">
+      <Empty
+        icon="folder"
+        title="Nothing is backed up yet"
+        action={
+          <div className="row" style={{ justifyContent: "center", marginTop: 8 }}>
+            <Link to="/setup" className="btn" data-kind="primary">
+              Set up backups
+            </Link>
+          </div>
+        }
+      >
+        Choose where backups go and which folders to back up. If your other computers already
+        use sietch, invite this one from one of them and join with the invite.
+      </Empty>
+    </div>
+  );
+}
+
+export function Overview() {
+  const devices = useDevices();
+  const own = useStatus(null);
+  const list = devices.data?.devices.filter((d) => !d.removed_at) ?? [];
+  list.sort((a, b) => Number(Boolean(b.this)) - Number(Boolean(a.this)) || a.device.localeCompare(b.device));
+  const noPlans = own.data && own.data.plans.length === 0 && list.length <= 1;
+  return (
+    <>
+      <PageHead title="Overview">
+        {list.length > 1
+          ? `${list.length} computers, and how their backups are doing.`
+          : "How this computer's backups are doing."}
+      </PageHead>
+      <div className="stack">
+        {(devices.isPending || own.isPending) && (
+          <>
+            <Skeleton />
+            <Skeleton lines={2} />
+          </>
+        )}
+        {devices.isError && (
+          <ErrorNotice error={devices.error} retry={() => void devices.refetch()} />
+        )}
+        {noPlans ? <Welcome /> : list.map((device) => <DeviceCard key={device.device} device={device} />)}
+      </div>
+    </>
+  );
+}

@@ -352,6 +352,16 @@ impl<H: Host, R: Runner> Core<H, R> {
                 }
             }
         }
+        // Tell the web UI only about passes that changed something: a new
+        // computer with no destination makes one every tick.
+        let changed = problems != self.records.problems
+            || report
+                .destinations
+                .iter()
+                .any(|d| d.published > 0 || d.devices.iter().any(|device| device.applied > 0));
+        if changed {
+            self.changed(&[Change::Devices, Change::Status]);
+        }
         // Said once, not every pass.
         if problems != self.records.problems {
             for problem in &problems {
@@ -359,7 +369,6 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
             self.records.problems = problems;
         }
-        self.changed(&[Change::Devices, Change::Status]);
         for reply in std::mem::take(&mut self.records.waiting) {
             done(
                 &reply,

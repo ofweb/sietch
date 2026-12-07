@@ -48,18 +48,9 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-The web UI comes first: the family uses sietch through it, and the
-milestones after it each bring their own screens.
+The milestones after the web UI each bring their own screens, mocked up
+first and reviewed as screenshots in the pull request.
 
-- **M10: The web UI: status.** The React app embedded in the binary, the event
-  socket, generated API types, the Overview (every device and its plans), the
-  Devices and Destinations pages, the Queue, the Inbox (failed plans and stale
-  devices until M9's alerts), and first-run setup (start fresh: a destination,
-  a plan for chosen folders; or join with an invite). Mockups first, as
-  screenshots in the pull request.
-  *Done when:* Playwright tests drive each page against a test daemon with two
-  simulated devices, covering empty, loading, error and populated states in
-  light and dark and at phone width, and the screenshots are reviewed.
 - **M7: Getting things back.** Browse any device's files and versions, compare
   two versions of a file or folder, restore onto this computer in place with
   confirmation (M5 restores another device's snapshots into a new folder with
@@ -135,6 +126,17 @@ milestones after it each bring their own screens.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M10: The web UI: status.** `sietch ui` opens the web UI, served by the
+  daemon on `127.0.0.1` and signed in with a one-time link
+  ([ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md)). It has the
+  Overview (every device and its plans, Back up now), the Queue (live
+  progress, move, cancel, retry, pause), the Inbox (failed and overdue plans,
+  stale devices, config problems), Devices (invite, join, remove),
+  Destinations (folders and Google Drive) and first-run setup, in light and
+  dark and at phone width. The API types are generated from the protocol.
+  New: `sietch ui`, `sietch inbox`, `sietch plans add`. Playwright drives
+  every page and state against the real binary with three computers.
 
 - **M6: Google Drive.** A `gdrive` destination: a folder in My Drive reached
   through sietch's own Drive v3 client

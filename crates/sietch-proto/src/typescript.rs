@@ -35,8 +35,7 @@ pub fn typescript() -> String {
     let mut out = String::from(
         "// Generated from `sietch-proto` by `cargo test -p sietch-web`; don't edit.\n\
          // `SIETCH_UPDATE_GENERATED=1 cargo test -p sietch-web` writes it again.\n\n\
-         /* eslint-disable */\n\
-         type JsonValue = number | string | boolean | null | JsonValue[] | { [key: string]: JsonValue };\n",
+         /* eslint-disable */\n",
     );
     for decl in collect.0.values() {
         out.push('\n');

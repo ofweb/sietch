@@ -1,0 +1,277 @@
+// First-run setup: start backing up this computer, or join the computers
+// that already do.
+
+import { useState } from "react";
+
+import { Button, ErrorNotice, Field, Icon, Notice, PageHead } from "../components/ui";
+import { useAct, useDestinations, useStatus } from "../queries";
+import { navigate } from "../router";
+import { AddDestination } from "./Destinations";
+
+const schedules = [
+  { value: "hourly", label: "Every hour" },
+  { value: "every 6h", label: "Every 6 hours" },
+  { value: "daily", label: "Once a day" },
+  { value: "daily 03:00", label: "Every night at 03:00" },
+  { value: "weekly", label: "Once a week" },
+  { value: "manual", label: "Only when I start it" },
+];
+
+type Step = "start" | "destination" | "plan" | "done" | "join";
+
+function Steps({ step }: { step: Step }) {
+  const order: [Step, string][] = [
+    ["destination", "1. Where"],
+    ["plan", "2. What and when"],
+    ["done", "3. Back up"],
+  ];
+  const at = order.findIndex(([s]) => s === step);
+  return (
+    <ol className="steps" aria-label="Steps">
+      {order.map(([s, label], i) => (
+        <li
+          key={s}
+          aria-current={s === step ? "step" : undefined}
+          data-done={i < at ? "true" : undefined}
+        >
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Start({ onFresh, onJoin }: { onFresh: () => void; onJoin: () => void }) {
+  return (
+    <div className="choices">
+      <button type="button" className="choice" onClick={onFresh} style={{ textAlign: "left" }}>
+        <Icon name="folder" />
+        <span>
+          <strong>Start backing up this computer</strong>
+          <br />
+          <span className="small muted">
+            Choose where backups go and which folders to back up.
+          </span>
+        </span>
+      </button>
+      <button type="button" className="choice" onClick={onJoin} style={{ textAlign: "left" }}>
+        <Icon name="devices" />
+        <span>
+          <strong>Join my other computers</strong>
+          <br />
+          <span className="small muted">
+            With an invite from one of them (Devices → Invite a computer).
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function PickDestination({ onPicked }: { onPicked: (name: string) => void }) {
+  const destinations = useDestinations();
+  const usable = destinations.data?.destinations.filter((d) => d.state === "ready") ?? [];
+  const [adding, setAdding] = useState(false);
+  if (usable.length > 0 && !adding) {
+    return (
+      <div className="form">
+        <p style={{ margin: 0 }}>Back up to a destination this computer already has:</p>
+        <div className="row">
+          {usable.map((d) => (
+            <Button key={d.name} onClick={() => onPicked(d.name)}>
+              {d.name}
+            </Button>
+          ))}
+          <Button kind="ghost" onClick={() => setAdding(true)}>
+            <Icon name="plus" />
+            Another one
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  return <AddDestination submit="Continue" onDone={onPicked} />;
+}
+
+function Plan({ destination, onDone }: { destination: string; onDone: (plan: string) => void }) {
+  const act = useAct();
+  const [name, setName] = useState("documents");
+  const [folders, setFolders] = useState("~/Documents\n~/Pictures");
+  const [schedule, setSchedule] = useState("daily");
+  const list = folders
+    .split("\n")
+    .map((f) => f.trim())
+    .filter(Boolean);
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        act.mutate(
+          { request: "plan_add", plan: name.trim(), destination, schedule, folders: list },
+          { onSuccess: () => onDone(name.trim()) },
+        );
+      }}
+    >
+      <Field label="Plan name" hint={`It backs up to ${destination}.`}>
+        {(id) => <input id={id} value={name} onChange={(e) => setName(e.target.value)} />}
+      </Field>
+      <Field
+        label="Folders to back up"
+        hint="One per line; ~ is your home folder. Rules can fine-tune this later."
+      >
+        {(id) => (
+          <textarea
+            id={id}
+            value={folders}
+            onChange={(e) => setFolders(e.target.value)}
+            style={{ minHeight: 90, fontFamily: "var(--mono)" }}
+          />
+        )}
+      </Field>
+      <Field label="How often">
+        {(id) => (
+          <select id={id} value={schedule} onChange={(e) => setSchedule(e.target.value)}>
+            {schedules.map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        )}
+      </Field>
+      {act.isError && <ErrorNotice error={act.error} />}
+      <div className="row">
+        <Button
+          kind="primary"
+          type="submit"
+          disabled={!name.trim() || list.length === 0}
+          busy={act.isPending}
+        >
+          Add plan
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function Done({ plan }: { plan: string }) {
+  const act = useAct();
+  return (
+    <div className="form">
+      <Notice title={`Plan ${plan} is ready`}>
+        It runs on its schedule from now on. The first backup takes longest.
+      </Notice>
+      {act.isError && <ErrorNotice error={act.error} />}
+      <div className="row">
+        <Button
+          kind="primary"
+          busy={act.isPending}
+          onClick={() =>
+            act.mutate(
+              { request: "enqueue", job: { kind: "run", plan }, wait: false },
+              { onSuccess: () => navigate("/") },
+            )
+          }
+        >
+          <Icon name="play" />
+          Back up now
+        </Button>
+        <Button onClick={() => navigate("/")}>Later</Button>
+      </div>
+    </div>
+  );
+}
+
+function Join({ onBack }: { onBack: () => void }) {
+  const act = useAct();
+  const [invite, setInvite] = useState("");
+  const joined = act.data?.response === "joined" ? act.data : undefined;
+  if (joined) {
+    return (
+      <div className="form">
+        <Notice title={`This computer is ${joined.device} now`}>
+          {joined.inviter} invited it. Its destinations are added, each with a repository of
+          this computer's own once created. Add a plan for what to back up here.
+        </Notice>
+        <div className="row">
+          <Button kind="primary" onClick={() => navigate("/destinations")}>
+            Destinations
+          </Button>
+          <Button onClick={() => navigate("/")}>Overview</Button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        act.mutate({ request: "join", invite, paths: {}, passwords: {} });
+      }}
+    >
+      <Field
+        label="Invite"
+        hint="Paste the invite another computer made for this one. Where a destination's folder is somewhere else on this computer, join with `sietch join --path` instead."
+      >
+        {(id) => (
+          <textarea
+            id={id}
+            value={invite}
+            onChange={(e) => setInvite(e.target.value)}
+            placeholder={'version = 1\ndevice = "desk"\n…'}
+          />
+        )}
+      </Field>
+      {act.isError && <ErrorNotice error={act.error} />}
+      <div className="row">
+        <Button kind="primary" type="submit" disabled={!invite.trim()} busy={act.isPending}>
+          Join
+        </Button>
+        <Button onClick={onBack}>Back</Button>
+      </div>
+    </form>
+  );
+}
+
+export function Setup() {
+  const status = useStatus(null);
+  const [step, setStep] = useState<Step>("start");
+  const [destination, setDestination] = useState("");
+  const [plan, setPlan] = useState("");
+  return (
+    <div className="welcome" style={{ margin: "0 auto" }}>
+      <PageHead title="Set up backups">
+        {status.data ? `This computer is called ${status.data.device}.` : undefined}
+      </PageHead>
+      <section className="card">
+        <div className="card-body">
+          {step !== "start" && step !== "join" && <Steps step={step} />}
+          {step === "start" && (
+            <Start onFresh={() => setStep("destination")} onJoin={() => setStep("join")} />
+          )}
+          {step === "join" && <Join onBack={() => setStep("start")} />}
+          {step === "destination" && (
+            <PickDestination
+              onPicked={(name) => {
+                setDestination(name);
+                setStep("plan");
+              }}
+            />
+          )}
+          {step === "plan" && (
+            <Plan
+              destination={destination}
+              onDone={(name) => {
+                setPlan(name);
+                setStep("done");
+              }}
+            />
+          )}
+          {step === "done" && <Done plan={plan} />}
+        </div>
+      </section>
+    </div>
+  );
+}

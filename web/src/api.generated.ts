@@ -2,7 +2,6 @@
 // `SIETCH_UPDATE_GENERATED=1 cargo test -p sietch-web` writes it again.
 
 /* eslint-disable */
-type JsonValue = number | string | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
 export type Blocked = { "reason": "paused" } | { "reason": "limit" } | { "reason": "destination_busy", destination: DestinationId, } | { "reason": "unmet", unmet: Unmet, } | { "reason": "behind" };
 

@@ -170,7 +170,7 @@ The code is structured the way [silt](https://github.com/Urcra/silt) is:
 | `sietch-secrets` | shell | Resolves secret refs (1Password first), in-memory TTL cache |
 | `sietch-os` | shell | Everything that differs per platform: running as a service, power and metered state, sleep inhibition, desktop notifications, the OS keychain, native paths, the local socket or pipe, Tailscale LocalAPI. Linux first (D-Bus, systemd); macOS and Windows later. The only crate where platform-specific code goes. |
 | `sietch-plugin-host` | shell | wasmtime host, granting only what each plugin was given |
-| `sietch-web` | wiring | The embedded web UI (`web/dist`) |
+| `sietch-web` | wiring | The embedded web UI (`web/dist`), built by its `build.rs` when missing (`SIETCH_SKIP_WEB=1` embeds a placeholder) |
 | `sietch-daemon` | wiring | Core, API, bus, record sync, notifications |
 | `sietch-cli` | wiring | The `sietch` binary: CLI + daemon |
 
@@ -205,12 +205,14 @@ holding unix seconds) the daemon takes the time from that file, and
 a backup while it runs. An end-to-end test drives schedules, catch-up,
 conditions, the queue and a killed daemon with them.
 
-**Live updates use one WebSocket per browser tab.** At `GET /api/events` the
-browser subscribes to topics (`status`, `queue`, `jobs:<id>`, `rules`,
-`inbox`, `devices`). Events **say what changed**, and the browser re-fetches.
-The exception is small, frequent ones like job progress, which carry their
-data. After a `lagged` event, the browser re-fetches everything. Commands stay
-plain HTTP routes.
+**Live updates use one WebSocket per browser tab.** `GET /api/events` sends
+every tab every change (`status`, `queue`, `devices`, `destinations`,
+`config`); there are no topics to subscribe to. Changes **say what changed**,
+and the browser re-fetches. The exception is job progress, which is small and
+frequent and carries its data. After a `lagged` change, the browser
+re-fetches everything. Requests go to one route, `POST /api/request`, with
+the same envelope as the unix socket
+([ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md)).
 
 **Types are generated, not copied.** `web/src/api.generated.ts` is generated
 from `sietch-proto`, and a test fails when it's out of date.
@@ -291,8 +293,14 @@ computers, and each is its own.
 
 ### Access and auth
 
-- The API and UI listen on `127.0.0.1` and a unix socket. Every computer has
-  the whole catalog, so each person uses the UI on their own computer.
+- The API and UI listen on `127.0.0.1` (port 7457, or any free one) and a
+  unix socket. Every computer has the whole catalog, so each person uses the
+  UI on their own computer.
+- **`sietch ui` signs the browser in** with a one-time link (five minutes)
+  that sets a cookie derived from the device key. Requests must name the
+  server in `Host` and come from its `Origin`, so other websites and DNS
+  rebinding can't use it
+  ([ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md)).
 - Opening another computer's UI goes through **`tailscale serve`** (HTTPS with
   a real certificate, at `https://<host>.<tailnet>.ts.net`), and
   **authorisation uses Tailscale identity**: the daemon asks tailscaled who is
@@ -1111,3 +1119,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-07 | M5 reworked before merging: no administrator or member list. Each device has its own repository in each destination, which only it writes, with a password derived from its device key; paired devices get a read key sealed to their encryption key. Trust follows the devices' peer lists; any trusted device can remove a lost one, which deletes its read keys. Settings are read-only on other devices; each device cleans up its own repository. See [ADR 0011](docs/adr/0011-devices-and-read-keys.md). |
 | 2026-12-07 | Google Drive moves up to M6, built in through rustic's OpenDAL backend and becoming a plugin with the plugin host. |
 | 2026-12-07 | M5 is done. M6: Google Drive goes through sietch's own Drive v3 client in `sietch-repo` instead of OpenDAL, so it can resume uploads, retry rate limits, trash instead of delete and be tested against a fake Drive server. The user brings their own OAuth client with only `drive.file`; the refresh token is printed by `sietch dest sign-in`, never stored by sietch. Drive repositories use 128 MiB packs. See [ADR 0012](docs/adr/0012-google-drive.md). |
+| 2026-12-07 | M6 is done. The UI moves ahead: M10 (status), then M7, M11 (rules), M8 and M9 each with their screens. The daemon serves the UI on `127.0.0.1:7457`; `sietch ui` signs a browser in with a one-time link that sets a cookie derived from the device key, and Host and Origin are checked. One `POST /api/request` route takes the socket's envelope; `/api/events` sends every change to every tab, with no topics. A missing `sietch.toml` is an empty config, so a new computer is set up from the UI (`plans add`, `inbox` and `ui` are new commands). The UI is tested with Playwright against the real binary. See [ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md). |
