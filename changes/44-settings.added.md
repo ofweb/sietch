@@ -1,4 +1,3 @@
-Settings sync between devices. Each device publishes its config files, and
-the administrator can change another device's with `sietch config set
---device` or `sietch rules … --device`, even while it's off. When a file is
-edited twice, the newest edit ends up on both devices.
+Each device publishes its config files, so `sietch config show --device` and
+`sietch rules ls --device` show another device's settings, even while it's
+off. They are read-only there: only the device itself changes them.

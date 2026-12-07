@@ -2,7 +2,8 @@
 
 > The mechanism is decided in
 > [ADR 0006](adr/0006-shared-state-as-sqlite-records.md), and the details as
-> built in [ADR 0010](adr/0010-records-keys-and-sync.md). The tables under
+> built in [ADR 0010](adr/0010-records-keys-and-sync.md) and
+> [ADR 0011](adr/0011-devices-and-read-keys.md). The tables under
 > **Built** exist since M4; the ones under **Later** are still a draft.
 
 Every device keeps a copy of what every device has, how each device is doing,
@@ -13,20 +14,26 @@ tables, the record files, and how a device syncs.
 ## Where it lives
 
 ```
-<repository>/                  restic repository (config, keys, data, index, snapshots)
-<repository>/sietch/
-    laptop/                    records written by the laptop
-        device.pub                         the key its records are signed with
-        0000000000000001.checkpoint.rec    the first record is a checkpoint
-        0000000000000002.rec
-        ...
-        0000000000000021.checkpoint.rec    every 20 records: all its rows
-    desktop/
-        ...
+<destination>/
+    laptop/                    the laptop's restic repository (config, keys, data, ...)
+    desktop/                   the desktop's
+    sietch/
+        laptop/                records written by the laptop
+            device.pub                         its signing and encryption keys
+            0000000000000001.checkpoint.rec    the first record is a checkpoint
+            0000000000000002.rec
+            ...
+            0000000000000021.checkpoint.rec    every 20 records: all its rows
+            join                               its join proof, while pairing
+            readers/desktop                    the read key it gave the desktop
+        desktop/
+            ...
 ```
 
-Each destination holds the full set, encrypted with that repository's key, so
-any one destination is enough to rebuild everything.
+Each device's records are encrypted with a key derived from its own
+repository, so a device reads another's records after opening that
+repository with the read key it was given. Each destination holds the full
+set, so any one destination is enough to rebuild everything.
 
 ## Tables
 
@@ -117,11 +124,6 @@ CREATE TABLE position (
     chain           BLOB    NOT NULL,     -- the last record's chain hash
     last_checkpoint INTEGER
 );
--- Each device's public key, trusted the first time it is seen.
-CREATE TABLE device_key (
-    device          TEXT    PRIMARY KEY,
-    public          BLOB    NOT NULL
-);
 -- This device's records since its last checkpoint, until every destination
 -- has them.
 CREATE TABLE outbox (
@@ -133,61 +135,50 @@ CREATE TABLE outbox (
 );
 ```
 
-### Built: the setup and its settings (M5)
+### Built: pairing and settings (M5)
 
 Each table starts with its writer, as above, so checkpoints and the "a
-device changes only its own rows" check work unchanged. Only the
-administrator's `member` rows count
-([ADR 0011](adr/0011-joining-members-and-settings.md)).
+device changes only its own rows" check work unchanged
+([ADR 0011](adr/0011-devices-and-read-keys.md)). Migration 2 adds them and
+drops M4's `device_key`.
 
 ```sql
--- The setup's members, as the administrator lists them.
-CREATE TABLE member (
-    device          TEXT    NOT NULL,     -- the administrator who wrote it
-    member          TEXT    NOT NULL,
-    public          BLOB    NOT NULL,     -- Ed25519, checks the member's records
-    role            TEXT    NOT NULL,     -- administrator | member
+-- The devices each device paired with, and their keys. A removed device
+-- stays, with the last of its records that counts.
+CREATE TABLE peer (
+    device          TEXT    NOT NULL,     -- who lists it
+    peer            TEXT    NOT NULL,
+    signing         BLOB    NOT NULL,     -- Ed25519, checks its records
+    encryption      BLOB    NOT NULL,     -- X25519, read keys are sealed to it
     added_at        INTEGER NOT NULL,
     removed_at      INTEGER,
     removed_after   INTEGER,              -- its last record that counts
-    PRIMARY KEY (device, member)
+    PRIMARY KEY (device, peer)
 ) WITHOUT ROWID;
--- Each device's latest edit of each config file. Settings stay TOML
--- (comments, toml_edit); a row carries a whole file.
-CREATE TABLE config_edit (
-    device          TEXT    NOT NULL,     -- who edited
-    scope           TEXT    NOT NULL,     -- whose config file
+-- Each device's config files as it last published them: read-only to every
+-- other device. Settings stay TOML; a row carries a whole file.
+CREATE TABLE config_file (
+    device          TEXT    NOT NULL,
     path            TEXT    NOT NULL,     -- "sietch.toml", "conf.d/rules.toml"
     edited_at       INTEGER NOT NULL,
-    text            TEXT,                 -- NULL: the file was removed
-    PRIMARY KEY (device, scope, path)
-) WITHOUT ROWID;
--- When the administrator last cleaned up a member's plan.
-CREATE TABLE cleanup (
-    device          TEXT    NOT NULL,     -- the administrator
-    member          TEXT    NOT NULL,
-    plan            TEXT    NOT NULL,
-    cleaned_at      INTEGER NOT NULL,
-    PRIMARY KEY (device, member, plan)
+    text            TEXT    NOT NULL,
+    PRIMARY KEY (device, path)
 ) WITHOUT ROWID;
 ```
-
-The edit of a device's file that holds is the newest of the device's own and
-the administrator's (equal times go to the greater editor id), so two edits
-end the same everywhere. A device publishes its files when they change and
-writes the edits that hold, if its config still loads with them.
 
 Bookkeeping that is never in a record:
 
 ```sql
--- The administrator's id and key (pinned from the invite), and the join
--- proof this device publishes until it is a member.
+-- The join proof this device publishes until the device that invited it
+-- lists it.
 CREATE TABLE setup (key TEXT PRIMARY KEY, value BLOB NOT NULL);
--- On the administrator: invites not yet used, with their one-time secret.
-CREATE TABLE invite (member TEXT PRIMARY KEY, secret BLOB NOT NULL,
+-- Invites this device made that weren't used yet, with their one-time secret.
+CREATE TABLE invite (device TEXT PRIMARY KEY, secret BLOB NOT NULL,
                      created_at INTEGER NOT NULL);
--- This device's config files as it last published or wrote them.
-CREATE TABLE config_seen (path TEXT PRIMARY KEY, text TEXT NOT NULL);
+-- The device this one joined through, pinned from the invite until it is
+-- listed by a device this one trusts.
+CREATE TABLE pin (device TEXT PRIMARY KEY, signing BLOB NOT NULL,
+                  encryption BLOB NOT NULL);
 ```
 
 People (who owns which device) are left for the web UI.
@@ -271,24 +262,27 @@ could be read and none holds any of its records does it start new ones.
 
 ## Trust
 
-- A device publishes its public key as `sietch/<device>/device.pub`, and
+- A device publishes its public keys as `sietch/<device>/device.pub`, and
   checks its own records against its own key.
-- Before a setup has an administrator (M4), others trust a key the first
-  time they see it and refuse a different one after.
-- Once it has one (M5), a device reads the administrator's records first.
-  The administrator's key is pinned from the invite. Every other device's
-  records are checked against the key in the administrator's `member` rows.
-  A device not on the list is ignored, and a removed device's records after
-  `removed_after` don't count. `sietch sync` reports both as ignored, not as
-  problems.
+- A device trusts itself, the device it joined through (pinned from the
+  invite), and, breadth first, every device listed in a trusted device's
+  `peer` rows. The nearest listing decides a device's keys. Any other
+  device's records are ignored, and `sietch sync` reports them as ignored,
+  not as problems.
+- A removal by any trusted device counts, at the earliest `removed_after`
+  any of them gave: the device's later records don't count, it vouches for
+  nobody, and every device deletes its read keys. A device never removes
+  itself.
 - A joining device publishes `sietch/<device>/join`, an HMAC of its id and
-  key keyed by the invite's secret. The administrator checks it before adding
-  the device.
-- Revoking a removed device's storage keys comes with storage plugins (M11).
+  keys keyed by the invite's secret. The inviting device checks it before
+  listing the device.
+- restic has no read-only keys: a removed device may have kept the master
+  key of a repository it could read. Revoking its storage keys comes with
+  storage plugins (M12).
 
 ## Open questions
 
 - **Removing old records**: records before every device's latest checkpoint
-  aren't needed by anyone; the administrator's cleanup could remove them.
+  aren't needed by anyone; each device's cleanup could remove its own.
 - **Phones** (later): a computer that backs up a phone's uploads would write
-  the phone's rows; the member table would say which computer hosts it.
+  the phone's rows; its peer rows would say which computer hosts it.

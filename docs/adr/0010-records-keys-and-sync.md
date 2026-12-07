@@ -1,6 +1,6 @@
 # 0010: Records, device keys and sync as built
 
-- Status: accepted; trust before and after an administrator in 0011
+- Status: accepted; trust and the repository layout superseded by [0011](0011-devices-and-read-keys.md)
 - Date: 2026-12-06
 
 ## Context

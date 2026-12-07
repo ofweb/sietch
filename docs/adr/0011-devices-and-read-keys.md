@@ -1,119 +1,134 @@
-# 0011: Joining, the member list and settings as records
+# 0011: Devices, pairing and read keys
 
 - Status: accepted
 - Date: 2026-12-07
 
 ## Context
 
-M4 ([ADR 0010](0010-records-keys-and-sync.md)) lets every device read every
-other device's records, trusting each device's key the first time it sees
-it. Anyone with a destination's password can then add a device whose
-records count, and nothing says which devices belong to a setup. M5 adds:
+M4 ([ADR 0010](0010-records-keys-and-sync.md)) puts every device's
+snapshots in one repository per destination, under one password, and
+trusts each device's key the first time it sees it. Anyone with that
+password can add a device whose records count. A lost or stolen laptop
+holds the password to every device's backups, and nothing can take it
+away again.
 
-- Joining a second computer without copying files around by hand.
-- A member list that decides whose records count and which key each
-  signs with, and removing a device from it.
-- Settings that one device can change for another, even while that
-  device is off, and that end the same on both when edited twice.
-- Status for every device, and noticing devices and plans that stopped.
-- Cleanup and check on one device, so two devices never prune the same
-  repository at once.
+sietch is used by one person with several computers. It has no accounts,
+roles or administrator. What it needs:
+
+- Each computer is its own: its own repository, which only it writes, under
+  a password only it knows.
+- Each computer can read the others' repositories: browse their files and
+  status, and restore from them, also while the other is off.
+- Pairing a second computer without copying passwords around.
+- A lost computer can be removed: it loses what it can still read, and
+  what it writes later doesn't count.
+- Settings stay on the device they belong to. Another device shows them,
+  and never changes them.
 
 ## Decision
 
-1. **The administrator** is the first device that invites another. It
-   writes a `member` row for itself (role `administrator`) and for every
-   device it already reads records from, and keeps its own id and key in
-   `shared.db`'s `setup` table. The administrator doesn't change in M5.
-2. **Only the administrator's member rows count.** Shared tables still
-   start with the writer, so a device may only change its own rows, and
-   checkpoints work as before. `member` is `(device = writer, member,
-   public, role, added_at, removed_at, removed_after)`. A device reads the
-   administrator's records first, then trusts:
-   - itself, with its own key;
-   - the administrator, with the key it was given in the invite;
-   - every device in the administrator's list, with the key listed there,
-     up to `removed_after` once removed;
-   - nothing else. Such a device's records are reported as ignored and
-     never applied.
+1. **One repository per device per destination.** In a destination at
+   path `P`, device `d`'s restic repository is `P/<d>/`. Records and keys
+   are in `P/sietch/<d>/`:
+   - `device.pub`: the device's public keys, an Ed25519 key it signs
+     records with and an X25519 key that read keys are sealed to;
+   - its records, as in ADR 0010;
+   - `join`: the join proof, while it is pairing;
+   - `readers/<reader>`: the read key it gave each paired device.
 
-   Before a setup has an administrator, keys are trusted on first sight,
-   as in M4. A device without an administrator adopts the device whose
-   records list itself as administrator and this device, with this
-   device's key, as a member. That device's key was trusted the same way.
-3. **An invite** is a TOML file (`sietch invite <device>`, mode 0600)
-   holding the device id to join as, the administrator's id and public
-   key, a random 32-byte secret, and the administrator's destinations with
-   their secret references. It holds no password. `sietch join <file>`
-   writes `[device] id` and the destinations into `sietch.toml`
-   (`--path` and `--password` override them per destination), pins the
-   administrator, and publishes `sietch/<device>/join`: HMAC-SHA256,
-   keyed by the secret, over `"sietch join v1\0" ‖ device ‖ "\0" ‖ public
-   key`. The administrator's records pass checks the proof against the
-   pending invite in constant time, adds the member row, and forgets the
-   secret. A copied `device.pub` without the secret can't join.
-4. **Removing** a device (`sietch devices rm`) marks its row removed, with
-   `removed_after` set to the last of its records the administrator has
-   applied. Its earlier rows stay, so its backups can still be browsed.
-   Its later records don't count anywhere.
-5. **Settings are records.** `config_edit (device = editor, scope, path,
-   edited_at, text)` holds each device's latest edit of each config file
-   (`sietch.toml`, `conf.d/<name>.toml`; `text` is NULL for a removed
-   file).
-   - Each pass, a device publishes the files whose text differs from what
-     it last published or wrote (`config_seen`, not shared).
-   - Then it writes the edits of its own files that hold: of the edits by
-     the device itself and by the administrator, the newest by
-     `edited_at`; equal times go to the greater editor id.
-   - The unit is the whole file. Two edits of one file end the same on
-     every device, and the older one is lost, not merged.
-   - An edit is written only if the config still loads with it and still
-     names the same device. An edit outside the config folder's files is
-     refused.
-   - `sietch config show|set --device` and `sietch rules … --device` read
-     another device's files from these edits. Saving there (administrator
-     only) commits an edit, which the device writes at its next sync.
-6. **Staleness** is pure (`sietch-sched`):
-   - A device is stale when its latest record is two days old.
-   - A device with nothing to record says it's running every six hours.
-   - A plan is stale a day past when it was due after its last success.
-   - Manual plans, and plans that never succeeded (they show as failing),
-     are never stale.
-   - `sietch devices` and `sietch status --device` show both, from records
-     and settings alone, so they work while the other device is off.
-7. **Cleanup** applies a plan's retention only to snapshots whose host is
-   the plan's device; before, it grouped every device's snapshots of a
-   same-named plan by host. Once a setup has an administrator, only the
-   administrator cleans up:
-   - Other devices refuse `sietch cleanup` (a dry run still works) and
-     don't queue one after a run.
-   - The administrator queues a cleanup of each member's plan at most daily,
-     by the member's retention from its settings, and records it in its
-     own `cleanup (device, member, plan, cleaned_at)` rows.
-   - `sietch cleanup <plan> --device` cleans one up now.
-   - `check` doesn't exist yet. It will follow the same rule when it comes
-     (M8).
-8. **Schema 2.** The new tables are added by a second migration, and
-   records carry schema 2: a sietch from M4 refuses them until it is
-   updated, as ADR 0006 intends.
+   `sietch` isn't a valid device id, so no repository is named like the
+   records folder.
+2. **Passwords come from the device key.** `device.key` (mode 0600, in the
+   config folder) holds a 32-byte seed. The signing key is the seed; the
+   encryption key and each repository's password are derived from it with
+   HKDF-SHA256. A destination needs no `password` in the config; one that
+   names one (`dest add --password`) uses it instead. `sietch dest
+   password <dest>` prints the password, for plain `restic` or for
+   keeping on paper. Losing `device.key` without that copy loses the
+   repository.
+3. **Records are encrypted with the owner's repository.** The record key
+   is derived from the master key of the repository the records sit next
+   to, so a device reading another's records first opens that device's
+   repository with the read key it was given.
+4. **Pairing.** `sietch invite <device>` writes a TOML file (mode 0600):
+   the device id to join as, the inviter's id and both public keys, a
+   random 32-byte secret, and the inviter's destinations without
+   passwords. `sietch join <file>` writes `[device] id` and the
+   destinations into `sietch.toml`, pins the inviter's keys, and publishes
+   `sietch/<device>/join`: HMAC-SHA256, keyed by the secret, over
+   `"sietch join v2\0" ‖ device ‖ "\0" ‖ signing key ‖ encryption key`.
+   The inviter's records pass checks the proof against its pending invite
+   in constant time, lists the device as a peer, and forgets the secret.
+   The joiner stops publishing the proof once a trusted device lists it.
+   A copied `device.pub` without the secret can't pair.
+5. **Trust is a walk over peer listings.** Each device lists the devices
+   it paired with, and their keys, in its own `peer` rows. A device trusts
+   itself, the devices it pinned when joining, and, breadth first, every
+   device listed by a device it trusts. The nearest listing decides a
+   device's keys. Records of any other device are reported as ignored and
+   never applied.
+6. **Read keys.** For every trusted device, a device adds a restic key to
+   each of its own repositories with a random 32-byte password (the key's
+   hostname is the reader, its username `sietch reader`), and seals that
+   password to the reader's encryption key in `readers/<reader>`:
+   X25519 with an ephemeral key, HKDF-SHA256, XChaCha20-Poly1305, with
+   `"sietch read key v1\0" ‖ owner ‖ "\0" ‖ reader` as associated data.
+   Only the reader can open it, and only for that owner's repository.
+7. **Removing a device** (`sietch devices rm`) marks its peer row removed,
+   with the last of its records this device has applied. Any trusted
+   device's removal counts everywhere, at the earliest point any of them
+   gave; a removed device vouches for nobody, and a device never removes
+   itself. At the next pass every device that trusts the removal deletes
+   the removed device's restic keys and `readers/` file from its own
+   repositories. Its records up to the removal stay, so its backups can
+   still be browsed and restored; later ones don't count.
+8. **Settings are each device's own.** A device publishes its config files
+   (`sietch.toml`, `conf.d/<name>.toml`) as `config_file (device, path,
+   edited_at, text)` rows when they change. `sietch config show --device`,
+   `sietch rules ls --device` and `sietch status --device` read them;
+   nothing writes another device's settings.
+9. **Each device cleans up its own repository**, by its own retention, and
+   only it writes there, so two devices never prune the same repository.
+   `check` (M9) will follow the same rule.
+10. **Staleness** is pure (`sietch-sched`): a device is stale when its
+    latest record is two days old (a device with nothing to record says
+    it's running every six hours); a plan is stale a day past when it was
+    due after its last success. Manual plans, and plans that never
+    succeeded, are never stale.
+11. **Restoring from another device**: `sietch snapshots --device` and
+    `sietch restore --device` open that device's repository with its read
+    key. `--plan` finds the destination in the plans it published.
+12. **Schema 2.** The new tables (`peer`, `config_file`, and the local
+    `setup`, `invite`, `pin`) come with a second migration, which also
+    drops M4's `device_key`. Records carry schema 2: a sietch from M4
+    refuses them until it is updated, as ADR 0006 intends.
 
 ## Consequences
 
-- The M5 test joins two devices through one shared folder and runs the
-  scenarios end to end:
-  - an intruder with the password but no invite is ignored;
-  - a removed device's later records don't count;
-  - a rule the administrator disables for the desk applies there;
-  - two edits of one file end the same on both, whichever syncs first;
-  - three days later the stopped desk shows as stale.
-- Joining takes a sync on each side: the joiner publishes, the
-  administrator admits it, and the joiner then reads the member list.
-- Newest-wins uses each device's clock. A device with a clock far ahead
-  wins every edit it makes; clock skew of minutes doesn't matter for
-  settings people change by hand.
-- A device edits its config by writing files, and the edit counts from
-  the pass that notices it (within ten minutes, or at `sietch sync`), not
-  from when the file was saved.
-- Members can't change one another's settings, only their own. Handing
-  the administrator role to another device, and cleaning up records older
-  than every device's latest checkpoint, are left for later.
+- The M5 test pairs two devices through one shared folder and runs the
+  scenarios end to end: an unpaired device with its own repository there
+  is ignored and given no key; each device shows the other's files,
+  status and settings while the other is off, and restores from its
+  snapshots; three days later the stopped desk shows as stale; removing
+  it deletes its read key, and its later records don't count; plain
+  restic checks each repository with its owner's password.
+- **A removed device may keep what it already read.** restic has no
+  read-only keys: every key unlocks the repository's master key, and the
+  master key never changes. A device that was paired can have kept the
+  master keys of the repositories it could read, so removing it stops it
+  from opening them with its key, not from reading data it could reach
+  with a master key it saved. Changing that takes a new repository (a new
+  master key) and copying the snapshots over; sietch doesn't do that yet.
+  The same holds for writing: the master key also lets a device write, so
+  "only the owner writes" holds for sietch, not against a device that
+  went rogue while it was paired.
+- `device.key` now unlocks the device's own repositories and, through
+  the read keys sealed to it, every repository it was given. It stays in
+  the config folder, mode 0600, and is never sent anywhere.
+- Pairing takes a sync on each side: the joiner publishes its proof, the
+  inviter pairs and gives it a key, and the joiner then reads the
+  inviter's records.
+- Deduplication no longer works across devices: two computers with the
+  same files store them twice. Most data differs per computer anyway.
+- M4's single repository at the root of a destination isn't read any more.
+  M4 was never released, so nothing migrates it.

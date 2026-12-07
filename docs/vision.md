@@ -56,8 +56,9 @@ accounts that can lock them out. What they want:
 - **Private files within one setup.** Everyone in a setup can see all of its
   files. Files that must stay separate go in a separate setup with its own
   storage and password.
-- **Several administrators.** One person administers; everyone else is a
-  person whose computers are looked after.
+- **Accounts and roles.** sietch is one person's computers: no logins, no
+  administrator. Each computer is its own, and pairing decides which
+  computers see each other.
 - **A photo gallery.** Viewing photos is another tool's job (e.g. Immich).
 - **Live databases.** Dump or stop them first.
 
@@ -65,10 +66,12 @@ accounts that can lock them out. What they want:
 
 ### Computers, people and destinations
 
-A **device** is a computer (later also a phone). It belongs to a **person**.
-One device belongs to the **administrator**, who sets everything up. All
-devices of a setup share the same **destinations**: one restic repository per
-destination, so a file on two computers is stored once.
+A **device** is a computer (later also a phone). Devices **pair** with one
+another and share the same **destinations**. Each device has its own restic
+repository in each destination, which only it writes, under a password only
+it holds; it gives the devices it paired with a read key. A lost computer is
+removed from any other: it loses its read keys, and what it writes later
+doesn't count.
 
 ### Backup: each computer sends its own files
 
@@ -114,8 +117,8 @@ weekly, monthly and yearly versions per plan.
   `deleteFiles` plus a lifecycle rule; later an append-only gateway on the
   home lab). Local disks can't enforce it, so they don't protect against
   ransomware; they protect against dead disks, lost computers and mistakes.
-- **Cleanup is the administrator's.** Removing old versions needs keys only
-  the administrator's device holds.
+- **Each device cleans up its own backups**, and no other device writes
+  there.
 - **Mass changes are held.** A backup where a large share of files changed or
   became unreadable is held, and raises an alert, before cleanup can remove
   the versions before it.
@@ -124,10 +127,8 @@ weekly, monthly and yearly versions per plan.
 ### Settings
 
 Each computer's settings (rules, plans, receives) are TOML files in its config
-folder, tracked in git. Settings are also published as records, so the
-administrator can change any computer's settings from any computer, and a
-computer picks the change up when it next syncs. A computer can change its own
-settings too; if two edits meet, the newer one wins.
+folder, tracked in git. Settings are also published as records, so every
+other computer shows them, read-only; only the computer itself changes them.
 
 ## Where today's code fits
 

@@ -49,7 +49,7 @@ new **versions** of, when you decide. Other computers get copies through
 | **Priority** | Decides the order of jobs: **urgent** (pushes, restores), then **normal** (plan runs, receives and cleanups), then **background** (checks). A job gets its priority from its plan (or item), and it can be changed for that one job. Within a priority, jobs run in the order you set. | |
 | **Retention** | Which snapshots a plan keeps. A **cleanup** job removes the rest. | 24 hourly, 7 daily, 4 weekly, 12 monthly |
 | **Pin** | Marks a snapshot that retention never removes. | |
-| **Held** | A run with so many changed or unreadable files that it may be ransomware or a mistake. Cleanup keeps everything before it until the administrator releases it. | |
+| **Held** | A run with so many changed or unreadable files that it may be ransomware or a mistake. Cleanup keeps everything before it until you release it. | |
 | **Hook** | A command run before and after a backup or push. | tell Minecraft to save and pause (RCON) |
 | **Condition** | When a plan waits instead of running. | on battery, metered network |
 | **Stale** | A plan or device with no successful run for longer than it should have. | |
@@ -66,14 +66,15 @@ destination.
 
 ## Current situation
 
-- **Laptop** (CachyOS/Arch): the first device, and the administrator's.
+- **Laptop** (CachyOS/Arch): the first device.
 - **The family's other computers**: next, once one computer works end to end.
   They run Linux, macOS and Windows; Linux comes first
   ([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)).
-- **Storage**: local disks and network shares first; B2 and Google Drive later,
-  as storage plugins ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)).
+- **Storage**: local disks and network shares first, then Google Drive (M6:
+  plenty of space comes with a subscription), then B2; all become storage
+  plugins ([ADR 0008](docs/adr/0008-storage-providers-as-plugins.md)).
 - **Home lab**: down for migration to NixOS. When it's back it gets a NixOS
-  module and may run the administrator's cleanup and an append-only gateway.
+  module and may run an append-only gateway.
 - **Existing backups**: the only thing in B2 today is phone apps backing up
   photos. sietch starts fresh, with its **own bucket(s)**, and never touches
   the phone-app buckets.
@@ -247,39 +248,46 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   nothing to record writes one every six hours, so "last record" is also
   "last seen". A device not seen for two days, or a plan a day past due
   without a success, is **stale**, and every other device notices.
-- **Acting on another device**: what must survive it being off goes into its
-  settings (a new receive, a changed rule), which it applies when it next
-  syncs. Live commands (run now, cancel, show progress) need the live link
-  (later).
+- **Acting on another device**: each device's settings are its own; another
+  device shows them and never changes them. Live commands (run now, cancel,
+  show progress) need the live link (later).
 - **Mixed versions**: records and tables carry a schema version. Tables only
   gain columns; a device that meets a newer schema asks to be updated instead
   of applying it.
 
-### Joining and keys
+### Devices and keys
 
-How it's built is in [ADR 0011](docs/adr/0011-joining-members-and-settings.md).
+How it's built is in [ADR 0011](docs/adr/0011-devices-and-read-keys.md).
+There are no accounts, roles or administrator: it is one person's
+computers, and each is its own.
 
-- The first device to invite another becomes the **administrator**.
-- `sietch invite <device>` writes an invite file (mode 0600) holding:
+- **Each device has its own repository** in each destination (`<dest>/<device>/`),
+  which only it writes, under a password derived from its `device.key`
+  (`sietch dest password <dest>` shows it, for plain restic or paper).
+- **Pairing**: `sietch invite <device>` writes an invite file (mode 0600)
+  holding:
   - the device id to join as;
   - the destinations, with their secret references, never password values;
-  - the administrator's public key;
+  - the inviting device's public keys;
   - a one-time secret.
 
-  The file travels however the family likes (later: a QR code, the live
-  link).
-- The new computer runs `sietch join <file>` (`--path` and `--password`
-  where this computer differs). It makes its own signing key and publishes a
-  join proof keyed by the secret. The administrator checks the proof and adds
-  the device to the **member list**, the only list of whose records count.
-- **Cutting a device off**: `sietch devices rm` takes it off the member list
-  (its later records don't count). Revoking its storage keys at the provider
-  comes with storage plugins. It has seen the repository key, so files it
-  could already read stay readable to it; a new destination is the only full
-  answer.
-- **Settings of another device**: `sietch config show|set --device` and
-  `sietch rules … --device` on the administrator. Each file's newest edit, by
-  the device itself or the administrator, holds on both.
+  The file travels however you like (later: a QR code, the live link). The
+  new computer runs `sietch join <file>` (`--path` and `--password` where
+  this computer differs) and publishes a join proof keyed by the secret.
+  The inviting device checks it and lists the new device as a **peer**. A
+  device trusts the devices it paired with and the devices they list.
+- **Read keys**: each device gives every device it trusts a restic key to
+  each of its own repositories, sealed to that device's encryption key.
+  With it, the other device reads its records (catalog, status, settings),
+  browses its files and restores from it, also while it is off.
+- **A lost or stolen device**: `sietch devices rm` on any other device. Every
+  device then deletes the lost one's read keys from its repositories, and
+  its later records don't count. restic has no read-only keys, so a device
+  that was paired may have kept repositories' master keys; files it could
+  read may stay readable to it. A new repository is the only full answer.
+- **Settings** stay on their device. `sietch config show --device`,
+  `sietch rules ls --device` and `sietch status --device` show another
+  device's, read-only.
 
 ### Access and auth
 
@@ -294,10 +302,10 @@ How it's built is in [ADR 0011](docs/adr/0011-joining-members-and-settings.md).
 
 ### Storage and safety
 
-- **Destinations are shared.** Each destination holds one restic repository
-  for the whole setup; every device's snapshots go into it, so identical files
-  on two computers are stored once. rustic needs no locks, so devices back up
-  at the same time.
+- **Destinations are shared, repositories aren't.** Each device has its own
+  restic repository in each destination, so devices back up at the same time
+  without locks, and a device can't change another's backups through sietch.
+  Identical files on two computers are stored twice.
 - **Devices only add**, where the provider can enforce it. With the B2
   storage plugin, each device gets an application key **without the
   `deleteFiles` capability**, plus a bucket lifecycle rule that keeps hidden
@@ -306,20 +314,16 @@ How it's built is in [ADR 0011](docs/adr/0011-joining-members-and-settings.md).
   don't protect against ransomware**: a device that can write a folder can
   delete from it, and sietch accepts that. They protect against dead disks,
   lost computers and mistakes.
-- **Cleanup and check are the administrator's.** Only the administrator's
-  device (later also the home lab) holds keys that can delete. It runs
-  cleanup for every device's plans, each by that device's retention and only
-  among that device's snapshots (rustic's two-phase prune: mark, then delete
-  on a later run, so backups running meanwhile are safe), and scheduled
-  checks. Before a setup has an administrator, each device cleans up its own
-  plans.
+- **Each device cleans up and checks its own repository**, by its own
+  retention (rustic's two-phase prune: mark, then delete on a later run). No
+  other device writes there.
 - **Retention means what it means in restic**: `daily = 7` keeps the newest
   snapshot of each of the last 7 days that have one, judged per device
   (host), and only among the plan's own snapshots. A retention that keeps
   nothing is a config error, not a way to delete everything.
 - **Held runs**: a run where a large share of files changed or became
   unreadable is published as **held** and raises an alert. Cleanup keeps
-  every snapshot before a held run until the administrator releases it.
+  every snapshot before a held run until you release it.
 - **Same chunker everywhere**: every destination of a setup is created with
   the same chunker parameters, so equal files get equal chunks (and an equal
   content hash in the catalog) in every destination, and snapshots can be
@@ -798,14 +802,16 @@ keychain://name              the OS keychain      (built in, with each platform)
 <scheme>://...               anything else        (plugin)
 ```
 
-What a device needs: each destination's repository password, its own storage
-keys (add-only), and its signing key. The administrator's device also holds the
-keys that can delete.
+What a device needs: its storage keys (add-only where the provider allows)
+and its device key.
 
-The signing key is the one secret sietch writes itself: `device.key` in the
+The device key is the one secret sietch writes itself: `device.key` in the
 config folder (mode 0600), made on first start and kept with the config so a
-device that loses its data stays the same device. It only signs records and
-can't read any backup ([ADR 0010](docs/adr/0010-records-keys-and-sync.md)).
+device that loses its data stays the same device. It signs records, derives
+the password of the device's own repositories, and opens the read keys other
+devices sealed to it ([ADR 0011](docs/adr/0011-devices-and-read-keys.md)).
+Losing it without a copy of the passwords (`sietch dest password`) loses
+the device's backups.
 
 ### 1Password
 
@@ -882,7 +888,7 @@ The host provides these interfaces, each one filtered by the plugin's grants:
 Pure, native parts stay native: the `env://`, `file://`, `systemd-creds://` and
 OS keychain secret refs, and desktop notifications.
 
-**Until the plugin host lands (M11)**, 1Password and ntfy are compiled in
+**Until the plugin host lands (M12)**, 1Password and ntfy are compiled in
 behind the same Rust interface the WASM adapter implements. Then they move
 into shipped plugins, without config changes. The `local` storage plugin is
 native the same way; whether it moves into WASM is decided by measuring
@@ -910,7 +916,7 @@ Events → **inbox** → routing rules → channels.
   - `secret.unavailable`, `check.failed`, `quota.low`, `receive.clash`
 - **Channels**:
   - Desktop notifications (freedesktop D-Bus) on the computer where it is
-    seen. The administrator's computer can notify about every device.
+    seen. Every computer can notify about every device it reads.
   - Plugins (later): ntfy (shipped), email/SMTP, Pushover, Gotify, Matrix,
     Discord/Slack webhooks; Web Push to a phone with the phone milestone.
 - **Routing**: match on event, severity, device or plan → channels.
@@ -924,7 +930,7 @@ Events → **inbox** → routing rules → channels.
 
 ## Destinations
 
-Each destination is one restic repository for the whole setup. Getting the
+Each destination holds one restic repository per device. Getting the
 same files to several destinations means routing them to a plan per
 destination: independent repositories, so a corrupt or lost one doesn't
 affect the other. Copying snapshots between destinations (rustic `copy`)
@@ -935,11 +941,13 @@ Every destination is a storage plugin
 - **`local`** (shipped, first): a folder on a USB disk, or a NAS share
   mounted on each computer. Two computers share a destination through a
   share, or a disk moved between them.
-- **Backblaze B2** (the first storage plugin, M11): a scoped application key
+- **Backblaze B2** (the first storage plugin, M12): a scoped application key
   per device without `deleteFiles`, plus a lifecycle rule keeping hidden
-  versions; the administrator holds a key that can delete.
-- **Google Drive** (a plugin, later): our own OAuth client ID through the
-  `sign-in` capability; no add-only keys, so only an extra copy.
+  versions; a separate key that can delete runs cleanups.
+- **Google Drive** (M6): OAuth with access only to the files sietch creates,
+  large packs, resuming past Drive's daily upload limit, and deletes that go
+  to the trash. Built in through rustic's OpenDAL backend first, a plugin
+  later; no add-only keys, so not a defence against ransomware.
 - **Others** as plugins (S3, SFTP, WebDAV, ...); an rclone plugin, with the
   `command` capability, reaches anything rclone supports.
 - **Mirrors** (plain browsable files, later) may come back as a destination
@@ -1002,7 +1010,7 @@ to a **person**.
   - Linux (first): a systemd user unit with lingering enabled; servers a
     system unit. `sietch.socket` (socket activation) + `sietch.service` with
     `Type=notify` and a watchdog, ordered after `network-online.target`.
-  - macOS: a launchd agent. Windows: a Windows service. (M12)
+  - macOS: a launchd agent. Windows: a Windows service. (M13)
 - **Config**:
   - The files are `~/.config/sietch/sietch.toml` + `conf.d/*.toml`, and they
     are the source of truth on each computer.
@@ -1011,8 +1019,8 @@ to a **person**.
   - Every change is validated (rule tests included) before it's written, and
     recorded in **config history** (the config dir is a local git repo that
     sietch commits to). `sietch config history|diff|revert` / UI "undo".
-  - Every change is also published as a record, so the administrator can edit
-    any computer's settings from any computer.
+  - Every change is also published as a record, so every other computer
+    shows this one's settings, read-only.
 - **Nix**: `flake.nix` with the package, a NixOS module and a home-manager
   module, so the home lab can declare its config in Nix (the UI then shows
   Nix-managed config read-only).
@@ -1093,4 +1101,6 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-06 | `run`, `cleanup` and `restore` queue a job and return; `--wait` follows it with the same output and exit codes as before. |
 | 2026-12-06 | Tests inject the daemon's clock, conditions and read speed through `SIETCH_TEST_*` variables; the M3 end-to-end test drives the real binaries with them. |
 | 2026-12-06 | M3 is done. M4: plan history moves to `shared.db`, so status survives a rebuild. A device is named by `[device] id` or its hostname and signs records with an Ed25519 key in its config folder (the one secret on disk); other devices trust its published key the first time they see it, until M5's member list. Records are XChaCha20-Poly1305 with a key derived from the repository master key, checkpointed every 20. Jobs wait until a device has read its own records; one with none in any reachable destination is new. See [ADR 0010](docs/adr/0010-records-keys-and-sync.md). |
-| 2026-12-07 | M4 is done. M5: the first device to invite another becomes the administrator; only its member list says whose records count, with which key; a device not on it is ignored, and a removed device's later records don't count. An invite carries secret references, never passwords, plus the administrator's key and a one-time secret for the join proof. Settings are records: each device publishes its config files, and each file's newest edit by the device or the administrator holds. Stale devices (two days unseen) and plans (a day past due) show everywhere. Cleanup works per device and, once there is an administrator, only there. See [ADR 0011](docs/adr/0011-joining-members-and-settings.md). |
+| 2026-12-07 | M4 is done. M5: the first device to invite another becomes the administrator; only its member list says whose records count, with which key; a device not on it is ignored, and a removed device's later records don't count. An invite carries secret references, never passwords, plus the administrator's key and a one-time secret for the join proof. Settings are records: each device publishes its config files, and each file's newest edit by the device or the administrator holds. Stale devices (two days unseen) and plans (a day past due) show everywhere. Cleanup works per device and, once there is an administrator, only there. See [ADR 0011](docs/adr/0011-joining-members-and-settings.md). (Superseded below: no administrator.) |
+| 2026-12-07 | M5 reworked before merging: no administrator or member list. Each device has its own repository in each destination, which only it writes, with a password derived from its device key; paired devices get a read key sealed to their encryption key. Trust follows the devices' peer lists; any trusted device can remove a lost one, which deletes its read keys. Settings are read-only on other devices; each device cleans up its own repository. See [ADR 0011](docs/adr/0011-devices-and-read-keys.md). |
+| 2026-12-07 | Google Drive moves up to M6, built in through rustic's OpenDAL backend and becoming a plugin with the plugin host. |
