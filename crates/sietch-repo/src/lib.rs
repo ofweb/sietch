@@ -6,6 +6,9 @@
 mod backend;
 mod backup;
 mod cleanup;
+#[cfg(feature = "fake-gdrive")]
+pub mod fake_gdrive;
+mod gdrive;
 mod listing;
 mod local;
 mod readers;
@@ -17,6 +20,7 @@ mod storage;
 mod testing;
 
 pub use backup::{BackupRequest, PLAN_TAG, Progress};
+pub use gdrive::{DriveEndpoints, DriveSettings, DriveStorage};
 pub use local::LocalStorage;
 pub use readers::ReaderKey;
 pub use records::{DeviceRecords, JOIN_FILE, PUBLIC_KEY_FILE, READERS_DIR, RECORDS_DIR};
