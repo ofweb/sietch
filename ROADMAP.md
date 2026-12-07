@@ -48,18 +48,6 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-- **M6: Google Drive.** A `gdrive` destination through rustic's OpenDAL
-  backend: `sietch dest add --plugin gdrive` signs in with OAuth in the
-  browser, with access only to the files sietch creates (`drive.file`), and
-  keeps the refresh token as a secret reference. Large packs, so a
-  repository is few files; uploads that stop at Drive's 750 GB daily limit
-  resume the next day; deleted files go to Drive's trash. It becomes a
-  storage plugin with the plugin host (M12).
-  *Done when:* the M2–M5 end-to-end tests pass with a Drive destination
-  against a fake Drive server (including a quota error mid-upload that
-  resumes, and deletes that land in the trash), plain restic reads the
-  repository through rclone's Drive backend or a local copy, and a smoke
-  test against real Drive passes when a token is configured.
 - **M7: Getting things back.** Browse any device's files and versions,
   compare two versions of a file or folder, restore onto this computer in
   place with confirmation (M5 restores another device's snapshots into a new
@@ -140,6 +128,27 @@ and finds what tests miss, but no milestone depends on it.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M6: Google Drive.** A `gdrive` destination: a folder in My Drive reached
+  through sietch's own Drive v3 client
+  ([ADR 0012](docs/adr/0012-google-drive.md)). The user brings an OAuth
+  client limited to `drive.file`, so sietch sees only the files it created;
+  `sietch dest sign-in` signs in through the browser and prints a refresh
+  token for the user's secret store, and the config keeps only its
+  reference. Packs are 128 MiB; uploads are resumable and retried with
+  backoff, and a run stopped by Drive's 750 GB daily limit says so and picks
+  up on a later run; deleted files go to Drive's trash. New:
+  `sietch dest add --plugin gdrive`, `sietch dest sign-in`,
+  [docs/google-drive.md](docs/google-drive.md).
+  An end-to-end test runs against a fake Drive server:
+  - a destination that isn't signed in says so, and sign-in yields a token;
+  - a laptop backs up, a desk pairs with it, restores the laptop's files
+    and lists them;
+  - cleanup moves files to the trash;
+  - a run stopped by the daily upload limit fails with that reason and the
+    next run finishes it, restoring identical files;
+  - plain `restic check` passes on a copy of the repository.
+  A smoke test round-trips through real Drive when a token is configured.
 
 - **M5: Several computers.** Each device has its own repository in each
   destination, which only it writes, with a password derived from its device

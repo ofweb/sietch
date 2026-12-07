@@ -201,6 +201,15 @@ impl DriveStorage {
         }
     }
 
+    /// Moves the destination's whole folder to Drive's trash.
+    pub fn trash_folder(&self) -> Result<(), StorageError> {
+        if let Some(id) = self.folder(&[], false)? {
+            self.trash(&id, "")?;
+            self.folders.lock().expect("folders lock").clear();
+        }
+        Ok(())
+    }
+
     fn api(&self, path: &str) -> String {
         format!("{}{path}", self.settings.endpoints.api)
     }
@@ -833,12 +842,8 @@ fn quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, sync::Arc};
-
-    use sietch_types::PlanId;
-
     use super::*;
-    use crate::{BackupRequest, Destination, Progress, fake_gdrive::FakeDrive};
+    use crate::fake_gdrive::FakeDrive;
 
     fn path(path: &str) -> StoragePath {
         StoragePath::new(path).unwrap()
@@ -994,8 +999,16 @@ mod tests {
         assert!(message.contains("sign-in"), "{message}");
     }
 
+    // Not on Windows yet: backups take `/`-separated paths until M13 (ADR 0007).
+    #[cfg(unix)]
     #[test]
     fn plain_restic_reads_a_repository_backed_up_to_drive() {
+        use std::{fs, sync::Arc};
+
+        use sietch_types::PlanId;
+
+        use crate::{BackupRequest, Destination, Progress};
+
         let drive = FakeDrive::start();
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("home");
