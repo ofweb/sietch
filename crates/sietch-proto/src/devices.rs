@@ -42,3 +42,26 @@ pub struct DeviceView {
     /// Plans that haven't succeeded for a while after they were due.
     pub stale_plans: u32,
 }
+
+/// A device's config files: this device's as they are on disk, another's
+/// as the edits that hold have them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigView {
+    pub device: DeviceId,
+    /// What `~` stands for in them, here.
+    pub home: String,
+    /// `sietch.toml` first, then `conf.d/` by name.
+    pub files: Vec<ConfigFileView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigFileView {
+    /// Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
+    pub path: String,
+    pub text: String,
+    /// Who made the edit that holds, for another device's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_by: Option<DeviceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<UnixTime>,
+}

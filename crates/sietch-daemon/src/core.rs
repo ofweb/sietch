@@ -277,6 +277,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             key,
             now: self.host.now(),
             data_dir: self.paths.data_dir.clone(),
+            config_dir: self.paths.config_dir.clone(),
             home: self.paths.home.clone(),
             destinations: loaded
                 .config
@@ -303,6 +304,12 @@ impl<H: Host, R: Runner> Core<H, R> {
             self.host.now().as_secs() + RECORDS_EVERY,
         ));
         let mut problems = Vec::new();
+        if let Some(problem) = &report.settings.problem {
+            problems.push(format!("settings: {}", problem.one_line()));
+        }
+        if !report.settings.written.is_empty() {
+            self.refresh_config();
+        }
         for sync in &report.destinations {
             if let Some(problem) = &sync.problem {
                 problems.push(format!("records: {}", problem.one_line()));
@@ -953,6 +960,12 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::DeviceRemove { device } => self
                 .remove_device(&device)
                 .map(|view| Some(Response::Devices(view))),
+            Request::ConfigShow { device } => self
+                .config_show(device)
+                .map(|view| Some(Response::Config(view))),
+            Request::ConfigSet { device, path, text } => {
+                self.config_set(device, &path, text).map(Some)
+            }
         }
     }
 

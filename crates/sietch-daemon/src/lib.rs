@@ -12,6 +12,7 @@ mod records;
 mod runner;
 mod server;
 mod service;
+mod settings;
 mod work;
 mod worker;
 

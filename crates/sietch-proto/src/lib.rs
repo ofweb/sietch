@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, SecretRef};
 
 pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
-pub use devices::{DeviceView, DevicesView};
+pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use views::{
     DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
@@ -148,6 +148,21 @@ pub enum Request {
     DeviceRemove {
         device: DeviceId,
     },
+    /// A device's config files; this device's if not given.
+    ConfigShow {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// Replaces, or adds, one of a device's config files, if the config
+    /// still loads with it. Another device's are changed by the
+    /// administrator only, and reach it as a record.
+    ConfigSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+        /// `sietch.toml` or `conf.d/<name>.toml`.
+        path: String,
+        text: String,
+    },
 }
 
 impl Request {
@@ -177,6 +192,8 @@ impl Request {
         "join",
         "devices",
         "device_remove",
+        "config_show",
+        "config_set",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -203,6 +220,8 @@ impl Request {
             Self::Join { .. } => "join",
             Self::Devices => "devices",
             Self::DeviceRemove { .. } => "device_remove",
+            Self::ConfigShow { .. } => "config_show",
+            Self::ConfigSet { .. } => "config_set",
         }
     }
 }
@@ -272,6 +291,7 @@ pub enum Response {
         file: String,
     },
     Devices(DevicesView),
+    Config(ConfigView),
     Ok,
 }
 

@@ -3,6 +3,7 @@
 mod catalog_cmd;
 mod cleanup_cmd;
 mod client;
+mod config_cmd;
 mod daemon_cmd;
 mod dest_cmd;
 mod devices_cmd;
@@ -59,8 +60,7 @@ enum Command {
     /// Apply the rules to your files and show the result as a tree.
     Preview(preview_cmd::PreviewArgs),
     /// List and change rules.
-    #[command(subcommand)]
-    Rules(rules_cmd::RulesCommand),
+    Rules(rules_cmd::RulesArgs),
     /// Back up what a plan's rules select, now.
     Run(run_cmd::RunArgs),
     /// List snapshots: when each backup was made, of what, and where.
@@ -85,6 +85,9 @@ enum Command {
     Join(devices_cmd::JoinArgs),
     /// The devices in the setup; take one out.
     Devices(devices_cmd::DevicesArgs),
+    /// Show or replace a device's config files.
+    #[command(subcommand)]
+    Config(config_cmd::ConfigCommand),
     /// Does one job for the daemon; not for people.
     #[command(hide = true)]
     Worker,
@@ -109,6 +112,7 @@ impl Command {
             Self::Invite(args) => args.request(),
             Self::Join(args) => args.request()?,
             Self::Devices(args) => args.request(),
+            Self::Config(command) => command.request()?,
             Self::Daemon(_)
             | Self::Explain(_)
             | Self::Preview(_)
@@ -205,6 +209,7 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Invite(args) => devices_cmd::invite(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Join(args) => devices_cmd::join(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Devices(args) => devices_cmd::devices(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Config(command) => config_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Worker => unreachable!("handled above"),
     }
 }
@@ -274,6 +279,8 @@ mod tests {
             "join invite.toml --path nas=/mnt/nas --password nas=env://PW",
             "devices",
             "devices rm desk",
+            "config show --device desk",
+            "config set sietch.toml --device desk --text x",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

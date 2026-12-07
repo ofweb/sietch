@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 
 use sietch_catalog::PublicKey;
 use sietch_config::{Config, DestinationConfig, INVITE_VERSION, Invite};
-use sietch_proto::{DeviceView, DevicesView, Failure, Response};
+use sietch_proto::{ConfigFileView, ConfigView, DeviceView, DevicesView, Failure, Response};
 use sietch_types::{DestinationId, DeviceId, Role, SecretRef, UnixTime};
 
 use super::{Core, shared_failed};
-use crate::config;
 use crate::host::Host;
 use crate::runner::Runner;
+use crate::{config, settings};
 
 /// Asked of a device that isn't the setup's administrator.
 fn not_administrator(administrator: &DeviceId) -> Failure {
@@ -309,6 +309,114 @@ impl<H: Host, R: Runner> Core<H, R> {
         self.devices()
     }
 
+    /// Whose config a request is about: `None` for this device's own.
+    fn other_device(&self, device: Option<DeviceId>) -> Option<DeviceId> {
+        device.filter(|device| device != self.shared.device())
+    }
+
+    pub(super) fn config_show(&self, device: Option<DeviceId>) -> Result<ConfigView, Failure> {
+        let (dir, home) = (&self.paths.config_dir, &self.paths.home);
+        let Some(device) = self.other_device(device) else {
+            let files = settings::local_files(dir, home)?;
+            return Ok(ConfigView {
+                device: self.shared.device().clone(),
+                home: home.clone(),
+                files: ordered(files.into_iter().map(|(path, text)| ConfigFileView {
+                    path,
+                    text,
+                    edited_by: None,
+                    edited_at: None,
+                })),
+            });
+        };
+        let holding = self
+            .shared
+            .effective_config(&device)
+            .map_err(|e| shared_failed(&e))?;
+        if holding.is_empty() {
+            return Err(Failure::new(format!(
+                "`{device}` hasn't published its settings: it isn't a member yet, or hasn't \
+                 run since it joined"
+            )));
+        }
+        Ok(ConfigView {
+            home: remote_home(&device),
+            device,
+            files: ordered(holding.into_iter().filter_map(|(path, edit)| {
+                Some(ConfigFileView {
+                    path,
+                    text: edit.text?,
+                    edited_by: Some(edit.editor),
+                    edited_at: Some(edit.edited_at),
+                })
+            })),
+        })
+    }
+
+    pub(super) fn config_set(
+        &mut self,
+        device: Option<DeviceId>,
+        path: &str,
+        text: String,
+    ) -> Result<Response, Failure> {
+        if !settings::is_config_path(path) {
+            return Err(Failure::new(format!(
+                "`{path}` isn't a config file: use sietch.toml or conf.d/<name>.toml"
+            )));
+        }
+        let (dir, home) = (self.paths.config_dir.clone(), self.paths.home.clone());
+        let broken = |failure: Failure| Failure {
+            message: "the change would break the config, so it wasn't made".to_owned(),
+            causes: std::iter::once(failure.message)
+                .chain(failure.causes)
+                .collect(),
+        };
+        let Some(device) = self.other_device(device) else {
+            let mut files = settings::local_files(&dir, &home)?;
+            files.insert(path.to_owned(), text.clone());
+            settings::load_files(&files, &home).map_err(broken)?;
+            let file = dir.join(path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| crate::failure("can't make conf.d", &err))?;
+            }
+            config::write_atomic(&file, &text, &home)?;
+            self.refresh_config();
+            return Ok(Response::ConfigChanged {
+                file: path.to_owned(),
+            });
+        };
+        let this = self.shared.device().clone();
+        match self.shared.administrator().map_err(|e| shared_failed(&e))? {
+            Some((administrator, _)) if administrator == this => {}
+            Some((administrator, _)) => return Err(not_administrator(&administrator)),
+            None => {
+                return Err(Failure::new(
+                    "only a setup's administrator changes other devices' settings, and this \
+                     setup has none yet",
+                ));
+            }
+        }
+        let mut files = remote_files(&self.shared, &device)?;
+        if files.is_empty() {
+            return Err(Failure::new(format!(
+                "`{device}` hasn't published its settings yet, so there's nothing to change"
+            )));
+        }
+        files.insert(path.to_owned(), text.clone());
+        settings::check_files(&files, &remote_home(&device), &device).map_err(broken)?;
+        let now = self.host.now();
+        self.shared
+            .commit(now, |writer| {
+                writer.edit_config(&device, path, now, Some(&text))
+            })
+            .map_err(|e| shared_failed(&e))?;
+        self.start_records(Vec::new());
+        Ok(Response::ConfigChanged {
+            file: format!("{path} of `{device}`"),
+        })
+    }
+
     /// A device's plans, as its status and config say.
     fn device_plans(&self, device: &DeviceId) -> Result<Vec<PlanHealth>, Failure> {
         let now = self.host.now();
@@ -359,45 +467,39 @@ struct PlanHealth {
     stale: bool,
 }
 
+/// Config files as a device reads them: `sietch.toml` first.
+fn ordered(files: impl Iterator<Item = ConfigFileView>) -> Vec<ConfigFileView> {
+    let mut files: Vec<_> = files.collect();
+    files.sort_by(|a, b| {
+        (a.path != settings::MAIN, &a.path).cmp(&(b.path != settings::MAIN, &b.path))
+    });
+    files
+}
+
 fn count<T>(items: impl Iterator<Item = T>) -> u32 {
     u32::try_from(items.count()).unwrap_or(u32::MAX)
 }
 
-/// Another device's config, from the edits of its files that hold: its own
-/// `sietch.toml` first, then `conf.d/` by name, as it reads them. `None`
+/// Another device's config, from the edits of its files that hold. `None`
 /// when it published none, or they don't load.
 pub(super) fn remote_config(shared: &sietch_store::Shared, device: &DeviceId) -> Option<Config> {
     let files = remote_files(shared, device).ok()?;
-    let sources: Vec<sietch_config::Source<'_>> = files
-        .iter()
-        .map(|(name, text)| sietch_config::Source { name, text })
-        .collect();
-    if sources
-        .first()
-        .is_none_or(|first| first.name != "sietch.toml")
-    {
-        return None;
-    }
-    Config::load(&sources, &remote_home(device))
+    settings::load_files(&files, &remote_home(device))
         .ok()
         .map(|loaded| loaded.config)
 }
 
-/// Another device's config files as the edits that hold have them, in the
-/// order it reads them.
-pub(super) fn remote_files(
+/// Another device's config files as the edits that hold have them.
+fn remote_files(
     shared: &sietch_store::Shared,
     device: &DeviceId,
-) -> Result<Vec<(String, String)>, Failure> {
-    let holding = shared
+) -> Result<BTreeMap<String, String>, Failure> {
+    Ok(shared
         .effective_config(device)
-        .map_err(|e| shared_failed(&e))?;
-    let mut files: Vec<(String, String)> = holding
+        .map_err(|e| shared_failed(&e))?
         .into_iter()
         .filter_map(|(path, edit)| edit.text.map(|text| (path, text)))
-        .collect();
-    files.sort_by_key(|(path, _)| (path != "sietch.toml", path.clone()));
-    Ok(files)
+        .collect())
 }
 
 /// What `~` stands for in another device's config, here: paths there mean

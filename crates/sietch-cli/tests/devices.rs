@@ -276,6 +276,84 @@ fn two_computers_share_one_setup() {
     laptop.sync();
     desk.sync();
 
+    // The laptop disables one of the desk's rules; it applies there after
+    // a sync.
+    let rules = laptop.json(&["rules", "ls", "--device", "desk"]);
+    assert_eq!(rules[0]["enabled"], true, "{rules:#}");
+    laptop.sietch(&["rules", "disable", "documents", "--device", "desk"]);
+    assert_eq!(
+        laptop.json(&["rules", "ls", "--device", "desk"])[0]["enabled"],
+        false
+    );
+    laptop.sync();
+    desk.sync();
+    assert_eq!(desk.json(&["rules", "ls"])[0]["enabled"], false);
+    assert!(
+        fs::read_to_string(desk.config_file())
+            .unwrap()
+            .contains("enabled = false")
+    );
+    // The desk's daemon uses it: with its only rule off, the plan selects
+    // nothing.
+    let out = desk.try_sietch(&["run", "docs", "--wait"]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("selects nothing"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Two edits of the same file: the newer one ends up on both, whichever
+    // syncs first.
+    let same_on_both = |expected: &str| {
+        laptop.sync();
+        desk.sync();
+        laptop.sync();
+        let here = fs::read_to_string(desk.config_file()).unwrap();
+        let there = laptop.json(&["config", "show", "sietch.toml", "--device", "desk"]);
+        assert_eq!(there["files"][0]["text"], here.as_str());
+        assert!(here.contains(expected), "{here}");
+    };
+    let base = fs::read_to_string(desk.config_file()).unwrap();
+    desk.set_clock(T + 100);
+    fs::write(desk.config_file(), format!("{base}# the desk's edit\n")).unwrap();
+    desk.sync();
+    laptop.set_clock(T + 200);
+    laptop.sietch(&[
+        "config",
+        "set",
+        "sietch.toml",
+        "--device",
+        "desk",
+        "--text",
+        &format!("{base}# the laptop's edit\n"),
+    ]);
+    same_on_both("the laptop's edit");
+    laptop.set_clock(T + 300);
+    laptop.sietch(&[
+        "config",
+        "set",
+        "sietch.toml",
+        "--device",
+        "desk",
+        "--text",
+        &format!("{base}# the laptop's second edit\n"),
+    ]);
+    desk.set_clock(T + 400);
+    fs::write(
+        desk.config_file(),
+        format!("{base}# the desk's second edit\n"),
+    )
+    .unwrap();
+    same_on_both("the desk's second edit");
+    // Only the administrator changes another device's settings.
+    let out = desk.try_sietch(&["rules", "disable", "documents", "--device", "laptop"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("administrator"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
     // Each shows the other's files while the other's daemon is stopped.
     drop(desk_daemon);
     assert_eq!(
@@ -292,6 +370,7 @@ fn two_computers_share_one_setup() {
 
     // The laptop removes the desk: what the desk writes from then on
     // doesn't count.
+    desk.sietch(&["rules", "enable", "documents"]);
     laptop.sietch(&["devices", "rm", "desk"]);
     desk.sync();
     desk.write("later.txt", "after the removal");

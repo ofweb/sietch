@@ -22,6 +22,8 @@ use sietch_secrets::Resolver;
 use sietch_store::{Shared, SharedError};
 use sietch_types::{DestinationId, DeviceId, Role, UnixTime};
 
+use crate::settings::SettingsSync;
+
 /// How often a device that has nothing else to record says it is still
 /// running, so others can tell it from one that stopped.
 const HEARTBEAT_EVERY: i64 = 6 * 3600;
@@ -41,6 +43,7 @@ pub struct RecordsPass {
     pub key: DeviceKey,
     pub now: UnixTime,
     pub data_dir: PathBuf,
+    pub config_dir: PathBuf,
     pub home: String,
     pub destinations: Vec<(DestinationId, DestinationConfig)>,
     pub secrets: Arc<Resolver>,
@@ -50,6 +53,8 @@ pub struct RecordsPass {
 pub struct RecordsReport {
     pub destinations: Vec<DestinationSync>,
     pub cache: RecordsCache,
+    /// What the edits of this device's settings did.
+    pub settings: SettingsSync,
 }
 
 fn shared_failed(err: &SharedError) -> Failure {
@@ -73,11 +78,13 @@ pub fn run(pass: RecordsPass) -> RecordsReport {
         key,
         now,
         data_dir,
+        config_dir,
         home,
         destinations,
         secrets,
         mut cache,
     } = pass;
+    let mut settings = SettingsSync::default();
     let mut shared = match crate::open_shared(&data_dir, device.clone()) {
         Ok(shared) => shared,
         Err(failure) => {
@@ -92,6 +99,7 @@ pub fn run(pass: RecordsPass) -> RecordsReport {
                     })
                     .collect(),
                 cache,
+                settings,
             };
         }
     };
@@ -175,6 +183,7 @@ pub fn run(pass: RecordsPass) -> RecordsReport {
         if let Err(err) = pass.adopt_administrator() {
             eprintln!("{}", shared_failed(&err).one_line());
         }
+        settings = crate::settings::sync(pass.shared, &config_dir, &home, now);
         if let Err(err) = pass.heartbeat() {
             eprintln!("{}", shared_failed(&err).one_line());
         }
@@ -197,6 +206,7 @@ pub fn run(pass: RecordsPass) -> RecordsReport {
     RecordsReport {
         destinations: results,
         cache,
+        settings,
     }
 }
 
