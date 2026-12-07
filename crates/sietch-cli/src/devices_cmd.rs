@@ -1,5 +1,5 @@
-//! `sietch invite`, `sietch join` and `sietch devices`: the computers in a
-//! setup.
+//! `sietch invite`, `sietch join` and `sietch devices`: pairing computers,
+//! each with its own repositories, so each can read the others' backups.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -41,8 +41,9 @@ pub struct JoinArgs {
     /// says: `nas=/mnt/nas`.
     #[arg(long = "path", value_name = "DEST=PATH", value_parser = pair::<String>)]
     pub paths: Vec<(DestinationId, String)>,
-    /// How this computer gets a destination's password, when not as the
-    /// invite says: `nas=op://Family/nas/password`.
+    /// Where this computer's repository password for a destination is
+    /// kept, instead of one derived from its key:
+    /// `nas=op://Family/nas/password`.
     #[arg(long = "password", value_name = "DEST=REF", value_parser = pair::<SecretRef>)]
     pub passwords: Vec<(DestinationId, SecretRef)>,
 }
@@ -83,10 +84,12 @@ pub struct DevicesArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DevicesCommand {
-    /// List the devices in the setup, and when each was last heard from.
+    /// List the devices paired with this one, directly or through another,
+    /// and when each was last heard from.
     Ls,
-    /// Take a device out of the setup: what it writes from now on doesn't
-    /// count. Its backups stay.
+    /// Unpair a device, such as a lost laptop: what it writes from now on
+    /// doesn't count, and every device takes back the keys it gave it to
+    /// read its backups. Its own backups stay, readable from here.
     Rm { device: DeviceId },
 }
 
@@ -118,8 +121,8 @@ pub fn invite(env: &Env, args: &InviteArgs) -> Result<(), Exn<CliError>> {
         .or_raise(|| CliError::new(format!("can't write {}", out.display())))?;
     println!(
         "Wrote the invite for `{device}` to {}. On that computer, run\n\n    sietch join {}\n\n\
-         then delete the file. It joins once this device reads its records: within ten \
-         minutes, or at the next `sietch sync`.",
+         then delete the file. The two are paired once this device reads that one's records: \
+         within ten minutes, or at the next `sietch sync`.",
         out.display(),
         out.file_name().map_or_else(
             || out.display().to_string(),
@@ -145,15 +148,16 @@ pub fn join(env: &Env, args: &JoinArgs) -> Result<(), Exn<CliError>> {
     let response = answer(env, args.request()?)?;
     let Response::Joined {
         device,
-        administrator,
+        inviter,
         file,
     } = response
     else {
         return Err(unexpected(&response));
     };
     println!(
-        "This computer is `{device}` now, and {file} has the setup's destinations. It is a \
-         member once `{administrator}` reads its records; `sietch devices` shows the setup."
+        "This computer is `{device}` now, and {file} has `{inviter}`'s destinations. \
+         `sietch dest init <dest>` makes this device's own repository in each; the two are \
+         paired once `{inviter}` reads its records. `sietch devices` shows them."
     );
     Ok(())
 }
@@ -171,7 +175,7 @@ pub fn devices(env: &Env, args: &DevicesArgs) -> Result<(), Exn<CliError>> {
 }
 
 fn render(view: &DevicesView) -> String {
-    let mut table = Table::new(["DEVICE", "ROLE", "SEEN", "PLANS", "STATE"]);
+    let mut table = Table::new(["DEVICE", "VIA", "SEEN", "PLANS", "STATE"]);
     for device in &view.devices {
         let name = if device.this {
             format!("{} (this)", device.device)
@@ -179,7 +183,12 @@ fn render(view: &DevicesView) -> String {
             device.device.to_string()
         };
         let state = if let Some(removed) = device.removed_at {
-            format!("removed {}", relative(removed, view.now))
+            let by: Vec<String> = device.removed_by.iter().map(|d| format!("`{d}`")).collect();
+            format!(
+                "removed {} by {}",
+                relative(removed, view.now),
+                by.join(", ")
+            )
         } else if device.stale {
             "stale: not heard from for over two days".to_owned()
         } else if device.failing > 0 {
@@ -198,8 +207,9 @@ fn render(view: &DevicesView) -> String {
         table.row([
             name,
             device
-                .role
-                .map_or_else(|| "-".to_owned(), |role| role.to_string()),
+                .via
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), ToString::to_string),
             device
                 .seen_at
                 .map_or_else(|| "never".to_owned(), |seen| relative(seen, view.now)),
@@ -208,11 +218,8 @@ fn render(view: &DevicesView) -> String {
         ]);
     }
     let mut out = table.render();
-    if view.administrator.is_none() {
-        out.push_str(
-            "\nThe setup has no administrator yet: the first device to `sietch invite` \
-             another becomes it.\n",
-        );
+    if view.devices.len() == 1 {
+        out.push_str("\nNo other devices yet: `sietch invite <device>` pairs one.\n");
     }
     for invited in &view.invited {
         out.push_str(&format!("\nInvited, not joined yet: `{invited}`\n"));

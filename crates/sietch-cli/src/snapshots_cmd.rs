@@ -9,7 +9,7 @@ use exn::{Exn, ResultExt};
 use sietch_proto::{Request, Response};
 use sietch_rules::tilde;
 use sietch_sched::JobKind;
-use sietch_types::{DestinationId, PlanId, UnixTime};
+use sietch_types::{DestinationId, DeviceId, PlanId, UnixTime};
 
 use crate::client::{answer, exn, unexpected};
 use crate::table::Table;
@@ -24,6 +24,10 @@ pub struct SnapshotsArgs {
     /// Only this destination's snapshots.
     #[arg(long)]
     dest: Option<DestinationId>,
+    /// Another device's snapshots, from its repositories, read with the key
+    /// it gave this device.
+    #[arg(long)]
+    device: Option<DeviceId>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -47,6 +51,10 @@ pub struct RestoreArgs {
     /// one]
     #[arg(long)]
     dest: Option<DestinationId>,
+    /// Restore another device's snapshot: from its repository in the
+    /// destination, read with the key it gave this device.
+    #[arg(long)]
+    device: Option<DeviceId>,
     /// Follow the restore to the end.
     #[arg(long)]
     wait: bool,
@@ -60,6 +68,7 @@ impl SnapshotsArgs {
         Request::Snapshots {
             plan: self.plan.clone(),
             destination: self.dest.clone(),
+            device: self.device.clone(),
         }
     }
 }
@@ -123,6 +132,7 @@ impl RestoreArgs {
             .or_raise(|| CliError::new(format!("can't find the folder {}", self.to.display())))?;
         let job = JobKind::Restore {
             snapshot: self.snapshot.clone(),
+            device: self.device.clone(),
             plan: self.plan.clone(),
             destination: self.dest.clone(),
             paths,

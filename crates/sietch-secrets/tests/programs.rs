@@ -2,7 +2,7 @@
 //! first on `PATH`.
 //!
 //! The fakes are shell scripts, so this runs where there's a shell
-//! (Windows' providers come with M12).
+//! (Windows' providers come with M13).
 #![cfg(unix)]
 
 use std::{

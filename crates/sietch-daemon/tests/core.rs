@@ -671,8 +671,6 @@ fn jobs_asked_for_are_checked() {
             &mut core,
             JobKind::Cleanup {
                 plan: plan("photos"),
-                device: None,
-                destination: None,
                 dry_run: true
             }
         )
@@ -680,6 +678,7 @@ fn jobs_asked_for_are_checked() {
     );
     let restore = |to: &str| JobKind::Restore {
         snapshot: "latest".into(),
+        device: None,
         plan: None,
         destination: None,
         paths: vec![],
@@ -694,6 +693,7 @@ fn jobs_asked_for_are_checked() {
         Request::Enqueue {
             job: JobKind::Restore {
                 snapshot: "latest".into(),
+                device: None,
                 plan: Some(plan("photos")),
                 destination: None,
                 paths: vec![],

@@ -18,3 +18,4 @@ serde.workspace = true
 sha2.workspace = true
 sietch-types.workspace = true
 thiserror.workspace = true
+x25519-dalek.workspace = true

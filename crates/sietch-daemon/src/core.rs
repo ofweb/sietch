@@ -25,7 +25,6 @@ use crate::records::{self, RecordsCache, RecordsPass, RecordsReport};
 use crate::runner::{Runner, WorkOrder};
 use crate::{Paths, config};
 
-mod cleanup;
 mod setup;
 
 /// How many finished jobs the queue view shows.
@@ -305,11 +304,8 @@ impl<H: Host, R: Runner> Core<H, R> {
             self.host.now().as_secs() + RECORDS_EVERY,
         ));
         let mut problems = Vec::new();
-        if let Some(problem) = &report.settings.problem {
+        if let Some(problem) = &report.settings {
             problems.push(format!("settings: {}", problem.one_line()));
-        }
-        if !report.settings.written.is_empty() {
-            self.refresh_config();
         }
         for sync in &report.destinations {
             if let Some(problem) = &sync.problem {
@@ -375,11 +371,6 @@ impl<H: Host, R: Runner> Core<H, R> {
                 eprintln!("{}", failure.one_line());
             }
         }
-        if self.knows_own_records()
-            && let Err(failure) = self.enqueue_member_cleanups(now)
-        {
-            eprintln!("{}", failure.one_line());
-        }
         self.start_jobs();
     }
 
@@ -429,10 +420,6 @@ impl<H: Host, R: Runner> Core<H, R> {
     /// The destination a job uses, so two jobs never write to one at once.
     fn destination_of(loaded: Option<&Loaded>, job: &Job) -> Option<DestinationId> {
         match &job.kind {
-            JobKind::Cleanup {
-                destination: Some(destination),
-                ..
-            } => Some(destination.clone()),
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .map(|p| p.destination.clone()),
@@ -442,10 +429,6 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     fn unmet_for(loaded: Option<&Loaded>, conditions: Conditions, job: &Job) -> Option<Unmet> {
         match &job.kind {
-            // Another device's plan: its conditions are about that device.
-            JobKind::Cleanup {
-                device: Some(_), ..
-            } => None,
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .and_then(|p| p.when.unmet(conditions)),
@@ -504,7 +487,6 @@ impl<H: Host, R: Runner> Core<H, R> {
             destination,
             password: dest.password.clone(),
             now,
-            retention: self.cleanup_retention(&job.kind)?,
         })
     }
 
@@ -568,17 +550,13 @@ impl<H: Host, R: Runner> Core<H, R> {
                     .as_ref()
                     .and_then(|l| l.config.plan.get(plan).cloned());
                 let last_cleanup = self.plan_status(plan).ok().and_then(|s| s.last_cleanup);
-                let may_clean_up = matches!(self.other_administrator(), Ok(None));
                 if succeeded
-                    && may_clean_up
                     && let Some(config) = config
                     && config.retention.is_some()
                     && cleanup_due(last_cleanup, now)
                 {
                     let cleanup = JobKind::Cleanup {
                         plan: plan.clone(),
-                        device: None,
-                        destination: None,
                         dry_run: false,
                     };
                     if let Err(failure) = self.enqueue(cleanup, config.priority) {
@@ -588,15 +566,12 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
             JobKind::Cleanup {
                 plan,
-                device,
                 dry_run: false,
-                ..
             } if succeeded => {
-                let committed = self.shared.commit(now, |writer| match device {
-                    Some(member) => writer.member_cleaned_up(member, plan, now),
-                    None => writer.plan_cleaned_up(plan, now),
-                });
-                if let Err(err) = committed {
+                if let Err(err) = self
+                    .shared
+                    .commit(now, |writer| writer.plan_cleaned_up(plan, now))
+                {
                     eprintln!("{}", shared_failed(&err).one_line());
                 }
             }
@@ -756,7 +731,7 @@ impl<H: Host, R: Runner> Core<H, R> {
     fn checked(&self, kind: JobKind) -> Result<(JobKind, JobPriority), Failure> {
         let loaded = self.loaded()?;
         let config = &loaded.config;
-        let plan_of = |plan| {
+        let plan_of = |plan: &PlanId| {
             config
                 .plan
                 .get(plan)
@@ -764,22 +739,40 @@ impl<H: Host, R: Runner> Core<H, R> {
         };
         match kind {
             JobKind::Run { ref plan } => Ok((kind.clone(), plan_of(plan)?.priority)),
-            JobKind::Cleanup {
-                plan,
-                device,
-                dry_run,
-                ..
-            } => self.checked_cleanup(plan, device, dry_run),
+            JobKind::Cleanup { ref plan, .. } => {
+                let plan_config = plan_of(plan)?;
+                if plan_config.retention.is_none() {
+                    return Err(Failure::new(format!(
+                        "plan `{plan}` has no retention, so cleanup would remove nothing; add \
+                         one, like `retention = {{ daily = 7, weekly = 4 }}`"
+                    )));
+                }
+                Ok((kind.clone(), plan_config.priority))
+            }
             JobKind::Restore {
                 snapshot,
+                device,
                 plan,
                 destination,
                 paths,
                 to,
             } => {
+                // Another device's plans are in the settings it published.
+                let plan_destination = |plan: &PlanId| match &device {
+                    Some(other) if other != self.shared.device() => self
+                        .device_config(other)
+                        .and_then(|theirs| theirs.plan.get(plan).map(|p| p.destination.clone()))
+                        .ok_or_else(|| {
+                            Failure::new(format!(
+                                "`{other}` hasn't published a plan `{plan}`: say which \
+                                 destination to restore from, with --dest"
+                            ))
+                        }),
+                    _ => Ok(plan_of(plan)?.destination.clone()),
+                };
                 let destination = match (destination, &plan) {
                     (Some(dest), _) => dest,
-                    (None, Some(plan)) => plan_of(plan)?.destination.clone(),
+                    (None, Some(plan)) => plan_destination(plan)?,
                     (None, None) if config.destination.len() == 1 => {
                         config.destination.keys().next().cloned().expect("one")
                     }
@@ -802,6 +795,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 Ok((
                     JobKind::Restore {
                         snapshot,
+                        device: device.filter(|device| device != self.shared.device()),
                         plan,
                         destination: Some(destination),
                         paths,
@@ -956,15 +950,34 @@ impl<H: Host, R: Runner> Core<H, R> {
                 path,
                 password,
             } => self.off_core(reply, move |paths| {
-                ops::dest_add(paths, &destination, &path, &password)
+                ops::dest_add(paths, &destination, &path, password.as_ref())
             }),
             Request::DestRemove { destination } => {
                 self.off_core(reply, move |paths| ops::dest_remove(paths, &destination))
             }
-            Request::Snapshots { plan, destination } => {
+            Request::Snapshots {
+                plan,
+                destination,
+                device,
+            } => {
                 let secrets = Arc::clone(&self.secrets);
                 self.off_core(reply, move |paths| {
-                    ops::snapshots(paths, &secrets, plan.as_ref(), destination.as_ref())
+                    ops::snapshots(
+                        paths,
+                        &secrets,
+                        plan.as_ref(),
+                        destination.as_ref(),
+                        device.as_ref(),
+                    )
+                })
+            }
+            Request::DestPassword {
+                destination,
+                device,
+            } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    ops::dest_password(paths, &secrets, &destination, device.as_ref())
                 })
             }
             Request::Sync => {
@@ -990,9 +1003,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::ConfigShow { device } => self
                 .config_show(device)
                 .map(|view| Some(Response::Config(view))),
-            Request::ConfigSet { device, path, text } => {
-                self.config_set(device, &path, text).map(Some)
-            }
+            Request::ConfigSet { path, text } => self.config_set(&path, text).map(Some),
         }
     }
 

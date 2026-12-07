@@ -1,18 +1,15 @@
-//! The devices in a setup: who is a member, who administers it, and when
-//! each was last heard from.
+//! The devices this one is paired with, directly or through another, and
+//! when each was last heard from.
 
 use serde::{Deserialize, Serialize};
-use sietch_types::{DeviceId, Role, UnixTime};
+use sietch_types::{DeviceId, UnixTime};
 
 /// Every device this one knows of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicesView {
     pub now: UnixTime,
-    /// `None` until a device has invited another.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub administrator: Option<DeviceId>,
     pub devices: Vec<DeviceView>,
-    /// On the administrator: invites not used yet.
+    /// Invites this device made that weren't used yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invited: Vec<DeviceId>,
 }
@@ -20,9 +17,10 @@ pub struct DevicesView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceView {
     pub device: DeviceId,
-    /// Its place in the member list; `None` before the setup has one.
+    /// The device whose word it is trusted on: this one for a device it
+    /// paired with itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<Role>,
+    pub via: Option<DeviceId>,
     /// The device answering.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub this: bool,
@@ -33,6 +31,9 @@ pub struct DeviceView {
     pub sietch_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<UnixTime>,
+    /// The devices that removed it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_by: Vec<DeviceId>,
     /// It hasn't been heard from for a while: it may be off, or broken.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
@@ -44,7 +45,7 @@ pub struct DeviceView {
 }
 
 /// A device's config files: this device's as they are on disk, another's
-/// as the edits that hold have them.
+/// as it last published them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigView {
     pub device: DeviceId,
@@ -59,9 +60,7 @@ pub struct ConfigFileView {
     /// Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
     pub path: String,
     pub text: String,
-    /// Who made the edit that holds, for another device's file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edited_by: Option<DeviceId>,
+    /// When another device's file was published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<UnixTime>,
 }

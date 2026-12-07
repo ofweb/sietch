@@ -96,7 +96,7 @@ impl Repo {
     }
 }
 
-// Not on Windows yet: backups take `/`-separated paths until M12 (ADR 0007).
+// Not on Windows yet: backups take `/`-separated paths until M13 (ADR 0007).
 #[cfg(all(test, not(windows)))]
 mod tests {
     use std::{fs, sync::Arc};

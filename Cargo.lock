@@ -170,7 +170,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2326,6 +2326,7 @@ dependencies = [
  "sha2",
  "sietch-types",
  "thiserror",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -2421,6 +2422,7 @@ dependencies = [
  "ignore",
  "rustic_core",
  "serde",
+ "serde_json",
  "sietch-catalog",
  "sietch-config",
  "sietch-proto",
@@ -3042,6 +3044,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core",
+ "zeroize",
 ]
 
 [[package]]

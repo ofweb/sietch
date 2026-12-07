@@ -271,7 +271,8 @@ mod tests {
             "dest init usb --new-chunker-params",
             "dest add usb --path /mnt/usb --password env://PW",
             "dest rm usb",
-            "snapshots --plan docs",
+            "dest password usb --device desk",
+            "snapshots --plan docs --device desk",
             "sync",
             "ls ~/docs --plan docs --device desk",
             "history /home/u/docs/a.txt",
@@ -280,7 +281,7 @@ mod tests {
             "devices",
             "devices rm desk",
             "config show --device desk",
-            "config set sietch.toml --device desk --text x",
+            "config set sietch.toml --text x",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

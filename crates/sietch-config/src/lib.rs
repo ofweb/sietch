@@ -52,7 +52,12 @@ pub struct DeviceConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DestinationConfig {
     pub plugin: PluginId,
-    pub password: SecretRef,
+    /// Where the repository's password comes from. Without it, the device
+    /// derives a password of its own from its key
+    /// ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)), and
+    /// `sietch dest password` shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<SecretRef>,
     /// Everything else belongs to the plugin, which validates it.
     #[serde(flatten)]
     pub settings: toml::Table,

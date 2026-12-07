@@ -1,4 +1,5 @@
-//! An invite: what a new computer needs to join a setup.
+//! An invite: what a new computer needs to pair with the device that made
+//! it ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
 
 use std::collections::BTreeMap;
 
@@ -10,7 +11,7 @@ use crate::DestinationConfig;
 use crate::edit::EditError;
 
 /// The invite format's version.
-pub const INVITE_VERSION: u32 = 1;
+pub const INVITE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,14 +19,20 @@ pub struct Invite {
     pub sietch_invite: u32,
     /// The id the new computer joins as.
     pub device: DeviceId,
-    pub administrator: DeviceId,
-    /// The administrator's public key, hex: the new computer trusts the
-    /// member list it signs.
-    pub administrator_key: String,
-    /// A one-time secret, hex. The new computer proves with it that the key
-    /// it publishes is the invited device's.
+    /// The device that made the invite.
+    pub from: DeviceId,
+    /// Its public signing key, hex: the new computer trusts the records it
+    /// signs, and the devices those list.
+    pub from_signing_key: String,
+    /// Its public encryption key, hex: the new computer seals the read keys
+    /// to its own repositories to it.
+    pub from_encryption_key: String,
+    /// A one-time secret, hex. The new computer proves with it that the keys
+    /// it publishes are the invited device's.
     pub secret: String,
-    /// The destinations to join: the same repositories, the same names.
+    /// The destinations to use, by the same names: the new computer gets a
+    /// repository of its own in each, beside the others'. No passwords: it
+    /// derives its own.
     #[serde(default)]
     pub destination: BTreeMap<DestinationId, DestinationConfig>,
 }
@@ -35,10 +42,10 @@ impl Invite {
     pub fn to_text(&self) -> String {
         let body = toml::to_string(self).unwrap_or_default();
         format!(
-            "# A sietch invite for `{}`, from `{}`. With this file and the\n\
-             # destinations' passwords, a computer can join the setup as that device:\n\
-             # keep it private, and delete it once `sietch join` has used it.\n\n{body}",
-            self.device, self.administrator
+            "# A sietch invite for `{}`, from `{}`. With this file, a computer can\n\
+             # pair with `{}` as that device, once: keep it private, and delete it\n\
+             # once `sietch join` has used it.\n\n{body}",
+            self.device, self.from, self.from
         )
     }
 
@@ -92,7 +99,9 @@ pub fn join_config(
                 .map_err(|err| EditError::Parse(err.to_string()))?;
             table.insert(key, toml_edit::Item::Value(setting));
         }
-        table.insert("password", value(dest.password.as_str()));
+        if let Some(password) = &dest.password {
+            table.insert("password", value(password.as_str()));
+        }
         table.decor_mut().set_prefix("\n");
         all.insert(id.as_str(), toml_edit::Item::Table(table));
     }
@@ -110,7 +119,6 @@ mod tests {
 [destination.nas]
 plugin   = "local"
 path     = "/mnt/nas"
-password = "env://NAS"
 "#,
             "/home/u",
         )
@@ -119,8 +127,9 @@ password = "env://NAS"
         Invite {
             sietch_invite: INVITE_VERSION,
             device: DeviceId::new("desk").unwrap(),
-            administrator: DeviceId::new("laptop").unwrap(),
-            administrator_key: "ab".repeat(32),
+            from: DeviceId::new("laptop").unwrap(),
+            from_signing_key: "ab".repeat(32),
+            from_encryption_key: "ef".repeat(32),
             secret: "cd".repeat(32),
             destination: config.destination,
         }
@@ -131,8 +140,9 @@ password = "env://NAS"
         let text = invite().to_text();
         assert!(text.starts_with("# A sietch invite for `desk`, from `laptop`."));
         assert_eq!(Invite::parse(&text).unwrap(), invite());
-        let newer = text.replace("sietch_invite = 1", "sietch_invite = 2");
-        assert!(Invite::parse(&newer).unwrap_err().contains("version 2"));
+        assert!(!text.contains("password"));
+        let newer = text.replace("sietch_invite = 2", "sietch_invite = 3");
+        assert!(Invite::parse(&newer).unwrap_err().contains("version 3"));
     }
 
     #[test]

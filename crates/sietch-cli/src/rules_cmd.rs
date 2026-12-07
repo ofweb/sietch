@@ -17,9 +17,8 @@ use crate::{CliError, Env};
 pub struct RulesArgs {
     #[command(subcommand)]
     pub command: RulesCommand,
-    /// Another device's rules, as the edits of its settings have them.
-    /// Changing them takes the setup's administrator, and reaches the
-    /// device as a record.
+    /// Another device's rules, as it published them: to look at; they're
+    /// changed on that device.
     #[arg(long, global = true, value_name = "DEVICE")]
     pub device: Option<DeviceId>,
 }
@@ -315,7 +314,7 @@ fn write_checked(
             files::indent(&broken.join("\n"))
         )));
     }
-    files.save(env, path, new_text)
+    files.save(path, new_text)
 }
 
 fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>> {

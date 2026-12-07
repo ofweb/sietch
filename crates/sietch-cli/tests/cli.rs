@@ -192,7 +192,10 @@ fn config_problems_point_at_lines() {
     );
 }
 
-const DESTINATIONS: &str = r#"[destination.nas]
+const DESTINATIONS: &str = r#"[device]
+id = "laptop"
+
+[destination.nas]
 plugin = "local"
 path = "~/nas/sietch"
 password = "env://NAS_PASSWORD"
@@ -260,7 +263,7 @@ fn destinations_are_listed_and_initialised_with_shared_chunker_params() {
     for (name, password) in [("nas", "nas pw"), ("usb", "usb pw")] {
         let restic = Command::new("restic")
             .args(["--no-cache", "--repo"])
-            .arg(home.join(name).join("sietch"))
+            .arg(home.join(name).join("sietch/laptop"))
             .args(["cat", "config"])
             .env("RESTIC_PASSWORD", password)
             .output();
@@ -305,10 +308,18 @@ fn a_missing_password_names_its_reference() {
     let err = stderr(&out);
     assert!(err.contains("can't initialise destination `nas`"), "{err}");
     assert!(err.contains("env://NAS_PASSWORD"), "{err}");
-    assert!(!sandbox.home().join("home/nas/sietch/config").exists());
+    assert!(
+        !sandbox
+            .home()
+            .join("home/nas/sietch/laptop/config")
+            .exists()
+    );
 }
 
-const RUN_CONFIG: &str = r#"[destination.nas]
+const RUN_CONFIG: &str = r#"[device]
+id = "laptop"
+
+[destination.nas]
 plugin = "local"
 path = "~/nas/sietch"
 password = "env://NAS_PASSWORD"
@@ -404,7 +415,7 @@ fn back_up_list_restore_and_clean_up() {
     assert_eq!(first["paths"][0], home.join("Documents").to_str().unwrap());
 
     let documents = home.join("Documents");
-    if let Some(paths) = restic_ls(&home.join("nas/sietch"), "nas pw", &documents) {
+    if let Some(paths) = restic_ls(&home.join("nas/sietch/laptop"), "nas pw", &documents) {
         assert_eq!(
             paths,
             [
@@ -526,7 +537,7 @@ fn back_up_list_restore_and_clean_up() {
     assert_eq!(cleaned["kept"][0]["id"], listed[1]["id"]);
     let left = json(&sandbox.sietch_with(&["snapshots", "--json"], &password));
     assert_eq!(left.as_array().unwrap().len(), 1);
-    if let Some(check) = restic_check(&home.join("nas/sietch"), "nas pw") {
+    if let Some(check) = restic_check(&home.join("nas/sietch/laptop"), "nas pw") {
         assert!(check.contains("no errors were found"), "{check}");
     }
 }
@@ -700,7 +711,10 @@ const MIB: u64 = 1024 * 1024;
 fn a_cancelled_backup_leaves_a_valid_repository() {
     let sandbox = Sandbox::new("cancel");
     sandbox.write_config(
-        r#"[destination.nas]
+        r#"[device]
+id = "laptop"
+
+[destination.nas]
 plugin = "local"
 path = "~/nas/sietch"
 password = "env://NAS_PASSWORD"
@@ -740,7 +754,7 @@ to = ["docs"]
         .spawn()
         .unwrap();
     let mut lines = std::io::BufRead::lines(std::io::BufReader::new(run.stdout.take().unwrap()));
-    let repo = sandbox.home().join("home/nas/sietch");
+    let repo = sandbox.home().join("home/nas/sietch/laptop");
     let files_in = |dir: &str| {
         let mut found = Vec::new();
         if repo.join(dir).exists() {

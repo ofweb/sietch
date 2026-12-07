@@ -20,8 +20,8 @@ pub struct ConfigFiles {
     pub home: String,
     /// Absolute path and text of `sietch.toml`, then `conf.d/*.toml` by name.
     pub files: Vec<(PathBuf, String)>,
-    /// Another device's config, as the daemon has it: saved through the
-    /// daemon, which publishes the edit.
+    /// Another device's config, as it published it: to look at, not to
+    /// change.
     pub remote: Option<DeviceId>,
 }
 
@@ -61,25 +61,14 @@ impl ConfigFiles {
         })
     }
 
-    /// Writes one of the files: here, or through the daemon for another
-    /// device.
-    pub fn save(&self, env: &Env, path: &Path, text: &str) -> Result<(), Exn<CliError>> {
+    /// Writes one of this device's files. Another device's settings are
+    /// its own: they're changed on it.
+    pub fn save(&self, path: &Path, text: &str) -> Result<(), Exn<CliError>> {
         match &self.remote {
             None => write_atomic(path, text, &self.home),
-            Some(device) => {
-                let response = answer(
-                    env,
-                    Request::ConfigSet {
-                        device: Some(device.clone()),
-                        path: self.name(path),
-                        text: text.to_owned(),
-                    },
-                )?;
-                match response {
-                    Response::ConfigChanged { .. } => Ok(()),
-                    other => Err(unexpected(&other)),
-                }
-            }
+            Some(device) => exn::bail!(CliError::new(format!(
+                "`{device}`'s settings are its own: change them on `{device}`"
+            ))),
         }
     }
 

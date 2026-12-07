@@ -17,6 +17,7 @@ sietch-config.workspace = true
 sietch-proto.workspace = true
 sietch-types.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

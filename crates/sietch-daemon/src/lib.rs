@@ -2,6 +2,7 @@
 //! the socket clients reach it through, and the worker processes that do
 //! the jobs.
 
+mod access;
 mod config;
 mod core;
 mod device;

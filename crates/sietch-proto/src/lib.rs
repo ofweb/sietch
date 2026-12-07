@@ -91,7 +91,9 @@ pub enum Request {
     DestAdd {
         destination: DestinationId,
         path: String,
-        password: SecretRef,
+        /// Without one, the device derives its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretRef>,
     },
     /// Removes a destination from the config; its repository stays.
     DestRemove {
@@ -102,6 +104,18 @@ pub enum Request {
         plan: Option<PlanId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<DestinationId>,
+        /// Another device's snapshots, read with the key it sealed for this
+        /// one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// The password that opens a device's repository in a destination, for
+    /// plain restic: this device's own, or the read key another device
+    /// sealed for it.
+    DestPassword {
+        destination: DestinationId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
     },
     /// Reads every device's new records from the destinations, and writes
     /// this device's.
@@ -125,14 +139,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
     },
-    /// Makes an invite for `device` to join the setup. The first device to
-    /// invite another becomes the setup's administrator; after that, only
-    /// it can invite.
+    /// Makes an invite for a new device to pair with this one. Any device
+    /// can invite.
     Invite {
         device: DeviceId,
     },
-    /// Joins the setup an invite is for: names this device as the invite
-    /// says and adds its destinations.
+    /// Pairs with the device that made an invite: names this device as the
+    /// invite says and adds its destinations, each with a repository of
+    /// this device's own.
     Join {
         /// The invite file, absolute.
         file: String,
@@ -145,10 +159,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         passwords: BTreeMap<DestinationId, SecretRef>,
     },
-    /// Every device in the setup, and when each was last heard from.
+    /// Every device this one is paired with, and when each was last heard
+    /// from.
     Devices,
-    /// Takes a device out of the setup: its records from now on don't
-    /// count. Only the administrator can.
+    /// Unpairs a device, from any device: its records from now on don't
+    /// count anywhere, and the read keys every device sealed for it go.
     DeviceRemove {
         device: DeviceId,
     },
@@ -157,12 +172,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
     },
-    /// Replaces, or adds, one of a device's config files, if the config
-    /// still loads with it. Another device's are changed by the
-    /// administrator only, and reach it as a record.
+    /// Replaces, or adds, one of this device's config files, if the
+    /// config still loads with it. Another device's settings are its own:
+    /// they can be seen, not changed.
     ConfigSet {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device: Option<DeviceId>,
         /// `sietch.toml` or `conf.d/<name>.toml`.
         path: String,
         text: String,
@@ -188,6 +201,7 @@ impl Request {
         "dest_init",
         "dest_add",
         "dest_remove",
+        "dest_password",
         "snapshots",
         "sync",
         "ls",
@@ -217,6 +231,7 @@ impl Request {
             Self::DestAdd { .. } => "dest_add",
             Self::DestRemove { .. } => "dest_remove",
             Self::Snapshots { .. } => "snapshots",
+            Self::DestPassword { .. } => "dest_password",
             Self::Sync => "sync",
             Self::Ls { .. } => "ls",
             Self::History { .. } => "history",
@@ -285,14 +300,21 @@ pub enum Response {
     /// An invite's text, to be written to a file and taken to the device.
     Invited {
         device: DeviceId,
-        administrator: DeviceId,
         invite: String,
     },
-    /// This device joined: the config file changed and the administrator.
+    /// This device joined: the config file changed, and the device that
+    /// invited it.
     Joined {
         device: DeviceId,
-        administrator: DeviceId,
+        inviter: DeviceId,
         file: String,
+    },
+    Password {
+        destination: DestinationId,
+        device: DeviceId,
+        /// Where the repository is, for `restic -r`.
+        location: String,
+        password: String,
     },
     Devices(DevicesView),
     Config(ConfigView),

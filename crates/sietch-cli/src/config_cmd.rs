@@ -1,6 +1,6 @@
-//! `sietch config`: a device's config files, shown or replaced. Another
-//! device's are as the edits that hold have them; replacing them takes the
-//! setup's administrator.
+//! `sietch config`: a device's config files, shown, or this device's
+//! replaced. Another device's are as it last published them: its settings
+//! are its own, changed on it.
 
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -17,8 +17,8 @@ use crate::{CliError, Env};
 pub enum ConfigCommand {
     /// Print a device's config files.
     Show(ShowArgs),
-    /// Replace one of a device's config files, or add one, if the config
-    /// still loads with it.
+    /// Replace one of this device's config files, or add one, if the
+    /// config still loads with it.
     Set(SetArgs),
 }
 
@@ -39,9 +39,6 @@ pub struct ShowArgs {
 pub struct SetArgs {
     /// `sietch.toml` or `conf.d/<name>.toml`.
     pub path: String,
-    /// Another device's; this one's if not given.
-    #[arg(long)]
-    pub device: Option<DeviceId>,
     /// Read the new text from this file [default: standard input].
     #[arg(long, group = "from")]
     pub file: Option<PathBuf>,
@@ -70,7 +67,6 @@ impl ConfigCommand {
                     }
                 };
                 Request::ConfigSet {
-                    device: args.device.clone(),
                     path: args.path.clone(),
                     text,
                 }
@@ -97,9 +93,10 @@ pub fn run(env: &Env, command: &ConfigCommand) -> Result<(), Exn<CliError>> {
                 if several {
                     println!("# ==> {} <==", file.path);
                 }
-                if let (Some(by), Some(at)) = (&file.edited_by, file.edited_at) {
+                if let Some(at) = file.edited_at {
                     println!(
-                        "# edited by `{by}`, {}",
+                        "# as `{}` published it, {}",
+                        view.device,
                         crate::snapshots_cmd::local_time(at)
                     );
                 }

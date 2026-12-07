@@ -1,31 +1,36 @@
-//! Requests about the setup: inviting a device, joining with an invite,
-//! the member list ([ADR 0011](../../../docs/adr/0011-joining-members-and-settings.md)).
+//! Requests about pairing devices: inviting one, joining with an invite,
+//! listing and removing them, and seeing another device's settings and
+//! status ([ADR 0011](../../../docs/adr/0011-devices-and-read-keys.md)).
 
 use std::collections::BTreeMap;
 
-use sietch_catalog::PublicKey;
+use sietch_catalog::{EncryptionKey, PublicKey, PublicKeys, Trusted};
 use sietch_config::{Config, DestinationConfig, INVITE_VERSION, Invite};
 use sietch_proto::{
     ConfigFileView, ConfigView, DeviceView, DevicesView, Failure, PlanView, Response, StatusView,
 };
-use sietch_types::{DestinationId, DeviceId, Role, SecretRef, UnixTime};
+use sietch_types::{DestinationId, DeviceId, SecretRef};
 
 use super::{Core, shared_failed};
 use crate::host::Host;
 use crate::runner::Runner;
 use crate::{config, settings};
 
-/// Asked of a device that isn't the setup's administrator.
-fn not_administrator(administrator: &DeviceId) -> Failure {
-    Failure::new(format!(
-        "only the setup's administrator, `{administrator}`, can do that"
-    ))
-}
-
 impl<H: Host, R: Runner> Core<H, R> {
     /// This device's key, or a failure that says why it can't be read.
     fn own_key(&self) -> Result<sietch_catalog::DeviceKey, Failure> {
         crate::device_key(&self.paths.config_dir)
+    }
+
+    /// Every device whose records count here.
+    fn trusted(&self) -> Result<BTreeMap<DeviceId, Trusted>, Failure> {
+        let failed = |err: sietch_store::SharedError| shared_failed(&err);
+        Ok(sietch_catalog::trust(
+            self.shared.device(),
+            self.own_key()?.public_keys(),
+            &self.shared.pins().map_err(failed)?,
+            &self.shared.peers().map_err(failed)?,
+        ))
     }
 
     pub(super) fn invite(&mut self, device: &DeviceId) -> Result<Response, Failure> {
@@ -44,22 +49,15 @@ impl<H: Host, R: Runner> Core<H, R> {
         if device == &this {
             return Err(Failure::new(format!("`{device}` is this device")));
         }
-        let key = self.own_key()?.public();
+        let keys = self.own_key()?.public_keys();
         let now = self.host.now();
-        match self.shared.administrator().map_err(|e| shared_failed(&e))? {
-            Some((administrator, _)) if administrator != this => {
-                return Err(not_administrator(&administrator));
-            }
-            Some(_) => {}
-            None => self.become_administrator(key, now)?,
-        }
-        let members = self.shared.members().map_err(|e| shared_failed(&e))?;
-        if members
-            .iter()
-            .any(|member| &member.device == device && member.removed.is_none())
+        if self
+            .trusted()?
+            .get(device)
+            .is_some_and(|trusted| trusted.until.is_none())
         {
             return Err(Failure::new(format!(
-                "`{device}` is already a member of the setup"
+                "`{device}` is already paired with this device"
             )));
         }
         let mut secret = [0_u8; 32];
@@ -68,54 +66,26 @@ impl<H: Host, R: Runner> Core<H, R> {
         self.shared
             .add_invite(device, &secret, now)
             .map_err(|e| shared_failed(&e))?;
+        let mut destinations = loaded.config.destination.clone();
+        for dest in destinations.values_mut() {
+            // The new device has a repository and a password of its own.
+            dest.password = None;
+        }
         let invite = Invite {
             sietch_invite: INVITE_VERSION,
             device: device.clone(),
-            administrator: this.clone(),
-            administrator_key: key.to_string(),
+            from: this,
+            from_signing_key: keys.signing.to_string(),
+            from_encryption_key: keys.encryption.to_string(),
             secret: hex::encode(secret),
-            destination: loaded.config.destination.clone(),
+            destination: destinations,
         };
-        // Publish the member list, so the new device finds it.
+        // Publish this device's keys and records, so the new one finds them.
         self.start_records(Vec::new());
         Ok(Response::Invited {
             device: device.clone(),
-            administrator: this,
             invite: invite.to_text(),
         })
-    }
-
-    /// The first invite makes this device the administrator. Every device
-    /// it already reads records from stays a member.
-    fn become_administrator(&mut self, key: PublicKey, now: UnixTime) -> Result<(), Failure> {
-        let this = self.shared.device().clone();
-        let mut known = Vec::new();
-        for (device, _) in self.shared.positions().map_err(|e| shared_failed(&e))? {
-            if device == this {
-                continue;
-            }
-            if let Some(key) = self
-                .shared
-                .device_key(&device)
-                .map_err(|e| shared_failed(&e))?
-            {
-                known.push((device, key));
-            }
-        }
-        self.shared
-            .commit(now, |writer| {
-                writer.add_member(&this, key, Role::Administrator, now)?;
-                for (device, key) in &known {
-                    writer.add_member(device, *key, Role::Member, now)?;
-                }
-                Ok(())
-            })
-            .map_err(|e| shared_failed(&e))?;
-        self.shared
-            .set_administrator(&this, key)
-            .map_err(|e| shared_failed(&e))?;
-        eprintln!("this device, `{this}`, administers the setup");
-        Ok(())
     }
 
     pub(super) fn join(
@@ -128,43 +98,38 @@ impl<H: Host, R: Runner> Core<H, R> {
             .map_err(|err| crate::failure(format!("can't read {file}"), &err))?;
         let invite = Invite::parse(&text)
             .map_err(|problem| Failure::new(format!("{file} isn't a sietch invite: {problem}")))?;
-        let administrator_key = hex::decode(&invite.administrator_key)
-            .ok()
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .and_then(|bytes| PublicKey::from_bytes(&bytes).ok())
-            .ok_or_else(|| Failure::new("the invite's administrator key is damaged"))?;
+        let damaged = || Failure::new(format!("{file} is damaged: its keys don't read"));
+        let inviter = PublicKeys {
+            signing: PublicKey::from_hex(&invite.from_signing_key).map_err(|_| damaged())?,
+            encryption: EncryptionKey::from_hex(&invite.from_encryption_key)
+                .map_err(|_| damaged())?,
+        };
         let secret = hex::decode(&invite.secret)
             .ok()
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
             .ok_or_else(|| Failure::new("the invite's secret is damaged"))?;
-        match self.shared.administrator().map_err(|e| shared_failed(&e))? {
-            Some((known, key)) if known == invite.administrator && key == administrator_key => {}
-            Some((known, _)) => {
-                return Err(Failure::new(format!(
-                    "this device is already in the setup `{known}` administers"
-                )));
-            }
-            None => {}
+        if invite.from == invite.device {
+            return Err(Failure::new("the invite is for the device that made it"));
         }
         let destinations = destinations(invite.destination.clone(), paths, passwords)?;
         let file = self.write_joined_config(&invite.device, &destinations)?;
         // The config names the device now: its records are the invite's.
         self.refresh_config();
-        let key = self.own_key()?.public();
+        let keys = self.own_key()?.public_keys();
         self.shared
-            .set_administrator(&invite.administrator, administrator_key)
+            .pin(&invite.from, inviter)
             .map_err(|e| shared_failed(&e))?;
         self.shared
-            .set_join_proof(&sietch_catalog::join_proof(
+            .set_join_proof(Some(&sietch_catalog::join_proof(
                 &secret,
                 invite.device.as_str(),
-                key,
-            ))
+                &keys,
+            )))
             .map_err(|e| shared_failed(&e))?;
         self.start_records(Vec::new());
         Ok(Response::Joined {
             device: invite.device,
-            administrator: invite.administrator,
+            inviter: invite.from,
             file,
         })
     }
@@ -200,88 +165,57 @@ impl<H: Host, R: Runner> Core<H, R> {
     pub(super) fn devices(&self) -> Result<DevicesView, Failure> {
         let now = self.host.now();
         let this = self.shared.device().clone();
-        let administrator = self
-            .shared
-            .administrator()
-            .map_err(|e| shared_failed(&e))?
-            .map(|(device, _)| device);
-        let members = self.shared.members().map_err(|e| shared_failed(&e))?;
-        let statuses = self
+        let trusted = self.trusted()?;
+        let peers = self.shared.peers().map_err(|e| shared_failed(&e))?;
+        let statuses: BTreeMap<DeviceId, _> = self
             .shared
             .device_statuses()
-            .map_err(|e| shared_failed(&e))?;
-        let mut devices: BTreeMap<DeviceId, DeviceView> = BTreeMap::new();
-        let blank = |device: &DeviceId| DeviceView {
-            device: device.clone(),
-            role: None,
-            this: device == &this,
-            seen_at: None,
-            sietch_version: None,
-            removed_at: None,
-            stale: false,
-            plans: 0,
-            failing: 0,
-            stale_plans: 0,
-        };
-        // With an administrator, the member list says who is in the setup;
-        // without one, every device whose records this one reads.
-        for member in &members {
-            let view = devices
-                .entry(member.device.clone())
-                .or_insert_with(|| blank(&member.device));
-            view.role = Some(member.role);
-            view.removed_at = member.removed.map(|removed| removed.at);
+            .map_err(|e| shared_failed(&e))?
+            .into_iter()
+            .map(|status| (status.device.clone(), status))
+            .collect();
+        let mut devices = Vec::new();
+        for (device, trusted) in &trusted {
+            let status = statuses.get(device);
+            let removed_at = trusted.until.and_then(|_| {
+                peers
+                    .iter()
+                    .filter(|peer| &peer.device == device)
+                    .filter_map(|peer| peer.removed.map(|removed| removed.at))
+                    .min()
+            });
+            let plans = self.device_plans(device)?;
+            let seen_at = status.map(|status| status.seen_at);
+            devices.push(DeviceView {
+                device: device.clone(),
+                via: (device != &this).then(|| trusted.via.clone()),
+                this: device == &this,
+                seen_at,
+                sietch_version: status.map(|status| status.sietch_version.clone()),
+                removed_at,
+                removed_by: trusted.removed_by.clone(),
+                stale: device != &this
+                    && removed_at.is_none()
+                    && seen_at.is_some_and(|seen| sietch_sched::device_is_stale(seen, now)),
+                plans: count(plans.iter()),
+                failing: count(plans.iter().filter(|plan| plan.failing)),
+                stale_plans: count(plans.iter().filter(|plan| plan.stale)),
+            });
         }
-        for status in statuses {
-            if administrator.is_some() && !devices.contains_key(&status.device) {
-                continue;
-            }
-            let view = devices
-                .entry(status.device.clone())
-                .or_insert_with(|| blank(&status.device));
-            view.seen_at = Some(status.seen_at);
-            view.sietch_version = Some(status.sietch_version);
-        }
-        devices.entry(this.clone()).or_insert_with(|| blank(&this));
-        for view in devices.values_mut() {
-            let plans = self.device_plans(&view.device)?;
-            view.plans = u32::try_from(plans.len()).unwrap_or(u32::MAX);
-            view.failing = count(plans.iter().filter(|plan| plan.failing));
-            view.stale_plans = count(plans.iter().filter(|plan| plan.stale));
-            view.stale = !view.this
-                && view.removed_at.is_none()
-                && view
-                    .seen_at
-                    .is_some_and(|seen| sietch_sched::device_is_stale(seen, now));
-        }
-        let invited = if administrator.as_ref() == Some(&this) {
-            self.shared.invited().map_err(|e| shared_failed(&e))?
-        } else {
-            Vec::new()
-        };
         Ok(DevicesView {
             now,
-            administrator,
-            devices: devices.into_values().collect(),
-            invited,
+            devices,
+            invited: self.shared.invited().map_err(|e| shared_failed(&e))?,
         })
     }
 
+    /// Unpairs `device`, everywhere: every device that trusts this one
+    /// stops counting its records and takes back the read keys it gave it.
     pub(super) fn remove_device(&mut self, device: &DeviceId) -> Result<DevicesView, Failure> {
         let this = self.shared.device().clone();
-        match self.shared.administrator().map_err(|e| shared_failed(&e))? {
-            Some((administrator, _)) if administrator == this => {}
-            Some((administrator, _)) => return Err(not_administrator(&administrator)),
-            None => {
-                return Err(Failure::new(
-                    "the setup has no administrator yet: the first device to invite another \
-                     becomes it",
-                ));
-            }
-        }
         if device == &this {
             return Err(Failure::new(
-                "the administrator can't remove itself from the setup",
+                "a device can't remove itself; remove it from another device",
             ));
         }
         let invited = self
@@ -292,21 +226,30 @@ impl<H: Host, R: Runner> Core<H, R> {
         self.shared
             .remove_invite(device)
             .map_err(|e| shared_failed(&e))?;
+        let trusted = self.trusted()?;
+        let Some(found) = trusted.get(device) else {
+            if invited {
+                return self.devices();
+            }
+            return Err(Failure::new(format!(
+                "`{device}` isn't paired with this device; `sietch devices` lists them"
+            )));
+        };
         let after = self
             .shared
             .position(device)
             .map_err(|e| shared_failed(&e))?
             .map_or(0, |at| at.sequence);
+        let after = found.until.map_or(after, |until| until.min(after));
         let now = self.host.now();
-        let (removed, _) = self
-            .shared
-            .commit(now, |writer| writer.remove_member(device, now, after))
+        let keys = found.keys;
+        self.shared
+            .commit(now, |writer| writer.remove_peer(device, keys, now, after))
             .map_err(|e| shared_failed(&e))?;
-        if !removed && !invited {
-            return Err(Failure::new(format!(
-                "`{device}` isn't a member of the setup"
-            )));
-        }
+        self.shared
+            .remove_pin(device)
+            .map_err(|e| shared_failed(&e))?;
+        // Takes its read keys back and tells the other devices.
         self.start_records(Vec::new());
         self.devices()
     }
@@ -326,96 +269,62 @@ impl<H: Host, R: Runner> Core<H, R> {
                 files: ordered(files.into_iter().map(|(path, text)| ConfigFileView {
                     path,
                     text,
-                    edited_by: None,
                     edited_at: None,
                 })),
             });
         };
-        let holding = self
+        let published = self
             .shared
-            .effective_config(&device)
+            .config_files(&device)
             .map_err(|e| shared_failed(&e))?;
-        if holding.is_empty() {
+        if published.is_empty() {
             return Err(Failure::new(format!(
-                "`{device}` hasn't published its settings: it isn't a member yet, or hasn't \
-                 run since it joined"
+                "`{device}` hasn't published its settings: it isn't paired with this device, \
+                 or hasn't run since it paired"
             )));
         }
         Ok(ConfigView {
             home: remote_home(&device),
             device,
-            files: ordered(holding.into_iter().filter_map(|(path, edit)| {
-                Some(ConfigFileView {
-                    path,
-                    text: edit.text?,
-                    edited_by: Some(edit.editor),
-                    edited_at: Some(edit.edited_at),
-                })
-            })),
+            files: ordered(
+                published
+                    .into_iter()
+                    .map(|(path, edited_at, text)| ConfigFileView {
+                        path,
+                        text,
+                        edited_at: Some(edited_at),
+                    }),
+            ),
         })
     }
 
-    pub(super) fn config_set(
-        &mut self,
-        device: Option<DeviceId>,
-        path: &str,
-        text: String,
-    ) -> Result<Response, Failure> {
+    /// Changes one of this device's config files. Another device's
+    /// settings are its own: they are seen, never changed, from here.
+    pub(super) fn config_set(&mut self, path: &str, text: String) -> Result<Response, Failure> {
         if !settings::is_config_path(path) {
             return Err(Failure::new(format!(
                 "`{path}` isn't a config file: use sietch.toml or conf.d/<name>.toml"
             )));
         }
         let (dir, home) = (self.paths.config_dir.clone(), self.paths.home.clone());
-        let broken = |failure: Failure| Failure {
+        let this = self.shared.device().clone();
+        let mut files = settings::local_files(&dir, &home)?;
+        files.insert(path.to_owned(), text.clone());
+        settings::check_files(&files, &home, &this).map_err(|failure| Failure {
             message: "the change would break the config, so it wasn't made".to_owned(),
             causes: std::iter::once(failure.message)
                 .chain(failure.causes)
                 .collect(),
-        };
-        let Some(device) = self.other_device(device) else {
-            let mut files = settings::local_files(&dir, &home)?;
-            files.insert(path.to_owned(), text.clone());
-            settings::load_files(&files, &home).map_err(broken)?;
-            let file = dir.join(path);
-            if let Some(parent) = file.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|err| crate::failure("can't make conf.d", &err))?;
-            }
-            config::write_atomic(&file, &text, &home)?;
-            self.refresh_config();
-            return Ok(Response::ConfigChanged {
-                file: path.to_owned(),
-            });
-        };
-        let this = self.shared.device().clone();
-        match self.shared.administrator().map_err(|e| shared_failed(&e))? {
-            Some((administrator, _)) if administrator == this => {}
-            Some((administrator, _)) => return Err(not_administrator(&administrator)),
-            None => {
-                return Err(Failure::new(
-                    "only a setup's administrator changes other devices' settings, and this \
-                     setup has none yet",
-                ));
-            }
+        })?;
+        let file = dir.join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| crate::failure("can't make conf.d", &err))?;
         }
-        let mut files = remote_files(&self.shared, &device)?;
-        if files.is_empty() {
-            return Err(Failure::new(format!(
-                "`{device}` hasn't published its settings yet, so there's nothing to change"
-            )));
-        }
-        files.insert(path.to_owned(), text.clone());
-        settings::check_files(&files, &remote_home(&device), &device).map_err(broken)?;
-        let now = self.host.now();
-        self.shared
-            .commit(now, |writer| {
-                writer.edit_config(&device, path, now, Some(&text))
-            })
-            .map_err(|e| shared_failed(&e))?;
-        self.start_records(Vec::new());
+        config::write_atomic(&file, &text, &home)?;
+        self.refresh_config();
         Ok(Response::ConfigChanged {
-            file: format!("{path} of `{device}`"),
+            file: path.to_owned(),
         })
     }
 
@@ -434,7 +343,10 @@ impl<H: Host, R: Runner> Core<H, R> {
             return Err(Failure::new(if seen_at.is_some() {
                 format!("`{device}` hasn't published its settings yet")
             } else {
-                format!("nothing has been heard from `{device}`; `sietch devices` lists the setup")
+                format!(
+                    "nothing has been heard from `{device}`; `sietch devices` lists the devices \
+                     paired with this one"
+                )
             }));
         };
         let mut plans = Vec::new();
@@ -538,8 +450,8 @@ fn count<T>(items: impl Iterator<Item = T>) -> u32 {
     u32::try_from(items.count()).unwrap_or(u32::MAX)
 }
 
-/// Another device's config, from the edits of its files that hold. `None`
-/// when it published none, or they don't load.
+/// Another device's config, as it published it. `None` when it published
+/// none, or it doesn't load.
 pub(super) fn remote_config(shared: &sietch_store::Shared, device: &DeviceId) -> Option<Config> {
     let files = remote_files(shared, device).ok()?;
     settings::load_files(&files, &remote_home(device))
@@ -547,16 +459,16 @@ pub(super) fn remote_config(shared: &sietch_store::Shared, device: &DeviceId) ->
         .map(|loaded| loaded.config)
 }
 
-/// Another device's config files as the edits that hold have them.
+/// Another device's config files as it published them.
 fn remote_files(
     shared: &sietch_store::Shared,
     device: &DeviceId,
 ) -> Result<BTreeMap<String, String>, Failure> {
     Ok(shared
-        .effective_config(device)
+        .config_files(device)
         .map_err(|e| shared_failed(&e))?
         .into_iter()
-        .filter_map(|(path, edit)| edit.text.map(|text| (path, text)))
+        .map(|(path, _, text)| (path, text))
         .collect())
 }
 
@@ -594,7 +506,7 @@ fn destinations(
                 .insert("path".to_owned(), toml::Value::String(path.clone()));
         }
         if let Some(password) = passwords.get(id) {
-            dest.password = password.clone();
+            dest.password = Some(password.clone());
         }
     }
     Ok(destinations)
@@ -611,7 +523,6 @@ mod tests {
 [destination.nas]
 plugin   = "local"
 path     = "/mnt/nas"
-password = "env://NAS"
 "#,
             "/home/u",
         )
@@ -626,7 +537,10 @@ password = "env://NAS"
         )
         .unwrap();
         assert_eq!(joined[&nas].settings["path"].as_str(), Some("/media/nas"));
-        assert_eq!(joined[&nas].password.as_str(), "env://MINE");
+        assert_eq!(
+            joined[&nas].password.as_ref().map(SecretRef::as_str),
+            Some("env://MINE")
+        );
         let err = destinations(
             config.destination,
             &BTreeMap::from([(usb, "/x".to_owned())]),

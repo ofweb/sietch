@@ -1,9 +1,10 @@
-//! M5 end to end: two simulated computers join one setup through a shared
-//! destination folder. Each shows the other's status and files while the
-//! other's daemon is stopped; a rule changed for one device on the other
-//! applies after a sync; two edits of the same setting end the same on
-//! both; records from a device that wasn't invited, or was removed, don't
-//! count; and a device that stops running shows as stale.
+//! M5 end to end: two simulated computers pair through a shared
+//! destination folder. Each keeps its own repository there, with a password
+//! only it can derive, and gives the other a read key; each shows the
+//! other's status, files and settings while the other's daemon is stopped,
+//! and restores from the other's snapshots. A device that wasn't paired is
+//! ignored, a device that stops running shows as stale, and removing a
+//! device takes its read keys away.
 #![cfg(unix)]
 
 mod common;
@@ -25,7 +26,6 @@ id = "laptop"
 [destination.nas]
 plugin   = "local"
 path     = "{nas}"
-password = "env://NAS_PASSWORD"
 
 [plan.docs]
 destination = "nas"
@@ -89,8 +89,7 @@ impl Device {
             .env("SIETCH_CONFIG_DIR", self.root.join("config"))
             .env("SIETCH_HOME", self.root.join("data"))
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
-            .env("SIETCH_TEST_CLOCK", self.root.join("clock"))
-            .env("NAS_PASSWORD", "nas pw");
+            .env("SIETCH_TEST_CLOCK", self.root.join("clock"));
     }
 
     fn daemon(&self) -> common::Daemon {
@@ -131,6 +130,22 @@ impl Device {
         synced[0]["devices"].as_array().unwrap().clone()
     }
 
+    /// Syncs, expecting problems, and returns what it printed.
+    fn try_sync(&self) -> String {
+        let out = self.try_sietch(&["sync", "--json"]);
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    /// The password of this device's own repository in the nas.
+    fn password(&self) -> String {
+        let out = self.sietch(&["dest", "password", "nas"]);
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
     fn write(&self, file: &str, contents: &str) {
         let path = self.home().join("Documents").join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -141,8 +156,8 @@ impl Device {
         format!("{}/Documents", self.home().display())
     }
 
-    /// The devices this one lists, by name: role, and whether stale and
-    /// removed.
+    /// The devices this one lists, by name: through which device it trusts
+    /// it, and whether stale and removed.
     fn devices(&self) -> Vec<(String, Value, bool, bool)> {
         self.json(&["devices"])["devices"]
             .as_array()
@@ -151,7 +166,7 @@ impl Device {
             .map(|d| {
                 (
                     d["device"].as_str().unwrap().to_owned(),
-                    d["role"].clone(),
+                    d["via"].clone(),
                     d["stale"].as_bool().unwrap_or(false),
                     !d["removed_at"].is_null(),
                 )
@@ -185,7 +200,7 @@ fn names(listing: &Value) -> Vec<String> {
 }
 
 #[test]
-fn two_computers_share_one_setup() {
+fn two_computers_pair() {
     let dir = tempfile::tempdir().unwrap();
     let nas = dir.path().join("nas");
     fs::create_dir_all(&nas).unwrap();
@@ -194,204 +209,145 @@ fn two_computers_share_one_setup() {
     laptop.sietch(&["dest", "init", "nas"]);
     laptop.write("laptop.txt", "from the laptop");
     laptop.sietch(&["run", "docs", "--wait"]);
+    assert!(nas.join("laptop/config").is_file(), "its own repository");
 
-    // The laptop invites the desk, and becomes the administrator.
-    let devices = laptop.devices();
-    assert_eq!(devices.len(), 1);
-    assert!(devices[0].1.is_null(), "no administrator yet: {devices:?}");
+    // The laptop invites the desk.
+    assert_eq!(laptop.devices().len(), 1);
     laptop.sietch(&["invite", "desk", "--out", "invite.toml"]);
     let invite = laptop.root.join("invite.toml");
     let text = fs::read_to_string(&invite).unwrap();
-    assert!(text.contains("administrator = \"laptop\""), "{text}");
-    assert!(!text.contains("nas pw"), "an invite holds no password");
+    assert!(text.contains("from = \"laptop\""), "{text}");
+    assert!(
+        !text.contains("password"),
+        "an invite holds no password: {text}"
+    );
     assert_eq!(
         fs::metadata(&invite).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let view = laptop.json(&["devices"]);
-    assert_eq!(view["administrator"], "laptop");
-    assert_eq!(view["invited"][0], "desk");
+    assert_eq!(laptop.json(&["devices"])["invited"][0], "desk");
 
-    // The desk starts from nothing and joins.
+    // The desk starts from nothing, joins, and makes its own repository.
     let desk = Device::new(dir.path().join("desk"), "# a new computer\n");
     let desk_daemon = desk.daemon();
     desk.sietch(&["join", invite.to_str().unwrap()]);
     let config = fs::read_to_string(desk.config_file()).unwrap();
     assert!(config.contains("id = \"desk\"") && config.contains("[destination.nas]"));
-    let synced = desk.sync();
-    assert_eq!(about(&synced, "laptop")["problem"], Value::Null);
+    fs::write(desk.config_file(), config + DESK_PLANS).unwrap();
+    desk.sietch(&["dest", "init", "nas"]);
+    assert!(nas.join("desk/config").is_file());
+    desk.write("desk.txt", "from the desk");
+    desk.sietch(&["run", "docs", "--wait"]);
+    // It can't read the laptop's repository until the laptop gives it a key.
+    let out = desk.try_sync();
+    assert!(out.contains("hasn't given this device a key"), "{out}");
 
-    // An intruder with the password, but no invite, writes records too.
+    // An intruder with its own repository in the nas, and no invite.
     let intruder = Device::new(
         dir.path().join("intruder"),
         &laptop_config(&nas).replace("id = \"laptop\"", "id = \"intruder\""),
     );
     let intruder_daemon = intruder.daemon();
+    intruder.sietch(&["dest", "init", "nas"]);
     intruder.write("intruder.txt", "not invited");
     intruder.sietch(&["run", "docs", "--wait"]);
-    intruder.sync();
+    let out = intruder.try_sync();
+    assert!(out.contains("isn't paired"), "{out}");
 
-    // The laptop checks the desk's join proof and adds it; the intruder's
-    // records don't count.
+    // The laptop checks the desk's join proof, pairs, and gives it a read
+    // key; the intruder is ignored, and gets none.
     let synced = laptop.sync();
     assert_eq!(
         about(&synced, "desk")["problem"],
         Value::Null,
         "{synced:#?}"
     );
-    assert!(
-        about(&synced, "intruder")["ignored"]
-            .as_str()
-            .unwrap()
-            .contains("isn't a member"),
+    assert_eq!(
+        about(&synced, "intruder")["ignored"],
+        "it isn't paired with this device",
         "{synced:#?}"
     );
-    let members: Vec<_> = laptop.devices().into_iter().map(|d| (d.0, d.1)).collect();
-    assert_eq!(
-        members,
-        [
-            ("desk".to_owned(), Value::from("member")),
-            ("laptop".to_owned(), Value::from("administrator")),
-        ]
-    );
+    let readers = |owner: &str| -> Vec<String> {
+        let mut readers: Vec<String> = fs::read_dir(nas.join("sietch").join(owner).join("readers"))
+            .map(|entries| {
+                entries
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        readers.sort();
+        readers
+    };
+    assert_eq!(readers("laptop"), ["desk"]);
+    assert_eq!(readers("desk"), ["laptop"]);
+    let keys = |owner: &str| fs::read_dir(nas.join(owner).join("keys")).unwrap().count();
+    assert_eq!(keys("laptop"), 2, "its own and the desk's");
+    let paired: Vec<_> = laptop.devices().into_iter().map(|d| d.0).collect();
+    assert_eq!(paired, ["desk", "laptop"]);
     assert_eq!(
         laptop.json(&["ls", &intruder.documents(), "--device", "intruder"]),
         Value::Array(Vec::new())
     );
 
-    // The desk reads the member list, and ignores the intruder too.
+    // The desk reads the laptop's records now, and ignores the intruder
+    // too.
     let synced = desk.sync();
+    assert_eq!(
+        about(&synced, "laptop")["problem"],
+        Value::Null,
+        "{synced:#?}"
+    );
     assert!(
         about(&synced, "intruder")["ignored"].is_string(),
         "{synced:#?}"
     );
-    assert_eq!(desk.json(&["devices"])["administrator"], "laptop");
+    let view = desk.json(&["devices"]);
+    assert!(
+        view["invited"].as_array().is_none_or(Vec::is_empty),
+        "{view:#}"
+    );
     drop(intruder_daemon);
 
-    // The desk backs up its own documents.
-    let config = fs::read_to_string(desk.config_file()).unwrap();
-    fs::write(desk.config_file(), config + DESK_PLANS).unwrap();
-    desk.write("desk.txt", "from the desk");
-    desk.sietch(&["run", "docs", "--wait"]);
-    desk.sync();
+    // Settings are each device's own: the laptop sees the desk's, and
+    // can't change them.
     laptop.sync();
-    desk.sync();
-
-    // The laptop disables one of the desk's rules; it applies there after
-    // a sync.
     let rules = laptop.json(&["rules", "ls", "--device", "desk"]);
-    assert_eq!(rules[0]["enabled"], true, "{rules:#}");
-    laptop.sietch(&["rules", "disable", "documents", "--device", "desk"]);
+    assert_eq!(rules[0]["name"], "documents", "{rules:#}");
+    let shown = laptop.json(&["config", "show", "sietch.toml", "--device", "desk"]);
     assert_eq!(
-        laptop.json(&["rules", "ls", "--device", "desk"])[0]["enabled"],
-        false
+        shown["files"][0]["text"],
+        fs::read_to_string(desk.config_file()).unwrap().as_str()
     );
-    laptop.sync();
-    desk.sync();
-    assert_eq!(desk.json(&["rules", "ls"])[0]["enabled"], false);
-    assert!(
-        fs::read_to_string(desk.config_file())
-            .unwrap()
-            .contains("enabled = false")
-    );
-    // The desk's daemon uses it: with its only rule off, the plan selects
-    // nothing.
-    let out = desk.try_sietch(&["run", "docs", "--wait"]);
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("selects nothing"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    // Two edits of the same file: the newer one ends up on both, whichever
-    // syncs first.
-    let same_on_both = |expected: &str| {
-        laptop.sync();
-        desk.sync();
-        laptop.sync();
-        let here = fs::read_to_string(desk.config_file()).unwrap();
-        let there = laptop.json(&["config", "show", "sietch.toml", "--device", "desk"]);
-        assert_eq!(there["files"][0]["text"], here.as_str());
-        assert!(here.contains(expected), "{here}");
-    };
-    let base = fs::read_to_string(desk.config_file()).unwrap();
-    desk.set_clock(T + 100);
-    fs::write(desk.config_file(), format!("{base}# the desk's edit\n")).unwrap();
-    desk.sync();
-    laptop.set_clock(T + 200);
-    laptop.sietch(&[
-        "config",
-        "set",
-        "sietch.toml",
-        "--device",
-        "desk",
-        "--text",
-        &format!("{base}# the laptop's edit\n"),
-    ]);
-    same_on_both("the laptop's edit");
-    laptop.set_clock(T + 300);
-    laptop.sietch(&[
-        "config",
-        "set",
-        "sietch.toml",
-        "--device",
-        "desk",
-        "--text",
-        &format!("{base}# the laptop's second edit\n"),
-    ]);
-    desk.set_clock(T + 400);
-    fs::write(
-        desk.config_file(),
-        format!("{base}# the desk's second edit\n"),
-    )
-    .unwrap();
-    same_on_both("the desk's second edit");
-    // Only the administrator changes another device's settings.
-    let out = desk.try_sietch(&["rules", "disable", "documents", "--device", "laptop"]);
+    let out = laptop.try_sietch(&["rules", "disable", "documents", "--device", "desk"]);
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("administrator"),
+        String::from_utf8_lossy(&out.stderr).contains("desk"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // An edit on the desk shows on the laptop after a sync.
+    desk.set_clock(T + 100);
+    let edited = format!(
+        "{}# the desk's edit\n",
+        fs::read_to_string(desk.config_file()).unwrap()
+    );
+    fs::write(desk.config_file(), &edited).unwrap();
+    desk.sync();
+    laptop.sync();
+    let shown = laptop.json(&["config", "show", "sietch.toml", "--device", "desk"]);
+    assert_eq!(shown["files"][0]["text"], edited.as_str());
 
-    // Only the administrator cleans up: the desk's own plan too, by the
-    // desk's retention, among the desk's snapshots.
-    desk.sietch(&["rules", "enable", "documents"]);
+    // Each device cleans up its own repository, by its own retention.
     desk.write("more.txt", "a second run");
     desk.sietch(&["run", "docs", "--wait"]);
-    let out = desk.try_sietch(&["cleanup", "docs"]);
-    assert!(!out.status.success());
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("administrator, `laptop`"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    desk.sietch(&["cleanup", "docs", "--wait"]);
+    assert_eq!(desk.json(&["snapshots"]).as_array().unwrap().len(), 1);
+    assert_eq!(laptop.json(&["snapshots"]).as_array().unwrap().len(), 1);
     desk.sync();
     laptop.sync();
-    laptop.sietch(&["cleanup", "docs", "--device", "desk", "--wait"]);
-    let hosts = |device: &Device| -> Vec<String> {
-        let mut hosts: Vec<String> = device
-            .json(&["snapshots"])
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|snap| snap["host"].as_str().unwrap().to_owned())
-            .collect();
-        hosts.sort();
-        hosts
-    };
-    let left = hosts(&laptop);
-    assert_eq!(
-        left.iter().filter(|host| *host == "desk").count(),
-        1,
-        "{left:?}"
-    );
-    assert!(left.iter().any(|host| host == "laptop"), "{left:?}");
-    desk.sync();
 
     // Each shows the other's status and files while the other's daemon is
-    // stopped.
+    // stopped, and restores from the other's snapshots.
     drop(desk_daemon);
     assert_eq!(
         names(&laptop.json(&["ls", &desk.documents(), "--device", "desk"])),
@@ -402,6 +358,29 @@ fn two_computers_share_one_setup() {
     assert_eq!(status["other_device"], true);
     assert_eq!(status["plans"][0]["plan"], "docs");
     assert!(!status["plans"][0]["last_success"].is_null(), "{status:#}");
+    let snapshots = laptop.json(&["snapshots", "--device", "desk"]);
+    assert_eq!(snapshots.as_array().unwrap().len(), 1, "{snapshots:#}");
+    let to = dir.path().join("from-the-desk");
+    laptop.sietch(&[
+        "restore",
+        "latest",
+        "--plan",
+        "docs",
+        "--device",
+        "desk",
+        "--to",
+        to.to_str().unwrap(),
+        "--wait",
+    ]);
+    let restored = to.join(desk.documents().trim_start_matches('/'));
+    assert_eq!(
+        fs::read_to_string(restored.join("desk.txt")).unwrap(),
+        "from the desk"
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join("more.txt")).unwrap(),
+        "a second run"
+    );
     drop(laptop_daemon);
     let desk_daemon = desk.daemon();
     assert_eq!(
@@ -429,20 +408,25 @@ fn two_computers_share_one_setup() {
     let text = String::from_utf8_lossy(&laptop.sietch(&["devices"]).stdout).into_owned();
     assert!(text.contains("stale"), "{text}");
 
-    // The laptop removes the desk: what the desk writes from then on
-    // doesn't count.
+    // The desk is lost. The laptop removes it: its read key goes, and what
+    // the desk writes from then on doesn't count.
     let desk_daemon = desk.daemon();
     laptop.sietch(&["devices", "rm", "desk"]);
-    desk.sync();
+    laptop.sync();
+    assert_eq!(readers("laptop"), Vec::<String>::new());
+    assert_eq!(keys("laptop"), 1, "only its own");
+    let out = desk.try_sync();
+    assert!(out.contains("hasn't given this device a key"), "{out}");
+    let out = desk.try_sietch(&["snapshots", "--device", "laptop"]);
+    assert!(!out.status.success());
     desk.write("later.txt", "after the removal");
     desk.sietch(&["run", "docs", "--wait"]);
-    desk.sync();
+    desk.try_sync();
     let synced = laptop.sync();
     assert!(
         about(&synced, "desk")["ignored"]
             .as_str()
-            .unwrap()
-            .contains("removed"),
+            .is_some_and(|ignored| ignored.contains("removed")),
         "{synced:#?}"
     );
     assert_eq!(
@@ -452,12 +436,17 @@ fn two_computers_share_one_setup() {
     let removed = laptop.devices();
     assert!(removed.iter().any(|d| d.0 == "desk" && d.3), "{removed:?}");
 
+    // Plain restic reads each repository with its owner's password.
+    let laptop_password = laptop.password();
+    let desk_password = desk.password();
+    assert_ne!(laptop_password, desk_password);
     drop(desk_daemon);
     drop(laptop_daemon);
-    restic_check(&nas, "nas pw");
+    restic_check(&nas.join("laptop"), &laptop_password);
+    restic_check(&nas.join("desk"), &desk_password);
 }
 
-/// Plain restic reads the repository the devices share.
+/// Plain restic reads a device's repository.
 fn restic_check(repo: &Path, password: &str) {
     let out = match Command::new("restic")
         .args(["--no-cache", "--repo"])

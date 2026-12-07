@@ -159,9 +159,130 @@ pub trait Storage: Send + Sync {
     fn remove(&self, path: &StoragePath) -> Result<(), StorageError>;
 }
 
+/// A folder of another storage, as a storage of its own: how each device's
+/// repository sits in a folder named after it.
+pub struct Within {
+    inner: std::sync::Arc<dyn Storage>,
+    folder: StoragePath,
+}
+
+impl Within {
+    pub fn new(inner: std::sync::Arc<dyn Storage>, folder: StoragePath) -> Self {
+        Self { inner, folder }
+    }
+
+    fn inner_path(&self, path: &StoragePath) -> StoragePath {
+        if path.is_root() {
+            self.folder.clone()
+        } else {
+            StoragePath(format!("{}/{}", self.folder.0, path.0))
+        }
+    }
+}
+
+impl Storage for Within {
+    fn location(&self) -> String {
+        format!("{}/{}", self.inner.location(), self.folder)
+    }
+
+    /// Only the outer storage is made: a folder appears with its first file.
+    fn create(&self) -> Result<(), StorageError> {
+        self.inner.create()
+    }
+
+    fn info(&self) -> Result<StorageInfo, StorageError> {
+        let outer = self.inner.info()?;
+        let used = self.list(&StoragePath::ROOT)?.iter().map(|e| e.size).sum();
+        Ok(StorageInfo {
+            can_delete: outer.can_delete,
+            used: Some(ByteSize::from_bytes(used)),
+        })
+    }
+
+    fn list(&self, dir: &StoragePath) -> Result<Vec<Entry>, StorageError> {
+        let prefix = format!("{}/", self.folder.0);
+        Ok(self
+            .inner
+            .list(&self.inner_path(dir))?
+            .into_iter()
+            .filter_map(|entry| {
+                let path = entry.path.0.strip_prefix(&prefix)?.to_owned();
+                Some(Entry {
+                    path: StoragePath(path),
+                    size: entry.size,
+                })
+            })
+            .collect())
+    }
+
+    fn read(
+        &self,
+        path: &StoragePath,
+        range: Option<Range<u64>>,
+    ) -> Result<Box<dyn Read + Send>, StorageError> {
+        self.inner
+            .read(&self.inner_path(path), range)
+            .map_err(|err| match err {
+                StorageError::NotFound(_) => StorageError::NotFound(path.clone()),
+                err => err,
+            })
+    }
+
+    fn write(&self, path: &StoragePath, data: &mut dyn Read) -> Result<(), StorageError> {
+        self.inner.write(&self.inner_path(path), data)
+    }
+
+    fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
+        self.inner.remove(&self.inner_path(path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_a_storage_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer: std::sync::Arc<dyn Storage> =
+            std::sync::Arc::new(crate::LocalStorage::new(dir.path()));
+        let laptop = Within::new(outer.clone(), StoragePath::new("laptop").unwrap());
+        let path = StoragePath::new("keys/k1").unwrap();
+        laptop.write(&path, &mut &b"key"[..]).unwrap();
+        outer
+            .write(&StoragePath::new("desk/config").unwrap(), &mut &b"x"[..])
+            .unwrap();
+        assert!(dir.path().join("laptop/keys/k1").is_file());
+        assert_eq!(
+            laptop.list(&StoragePath::ROOT).unwrap(),
+            [Entry {
+                path: path.clone(),
+                size: 3
+            }]
+        );
+        assert_eq!(
+            laptop
+                .list(&StoragePath::new("keys").unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut text = String::new();
+        laptop
+            .read(&path, None)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "key");
+        assert!(matches!(
+            laptop.read(&StoragePath::new("config").unwrap(), None),
+            Err(StorageError::NotFound(missing)) if missing.as_str() == "config"
+        ));
+        assert!(laptop.location().ends_with("/laptop"));
+        assert_eq!(laptop.info().unwrap().used, Some(ByteSize::from_bytes(3)));
+        laptop.remove(&path).unwrap();
+        assert!(laptop.list(&StoragePath::ROOT).unwrap().is_empty());
+    }
 
     #[test]
     fn paths_are_relative_and_slash_separated() {

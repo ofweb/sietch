@@ -3,18 +3,28 @@
 
 use std::path::Path;
 
-use sietch_config::{Config, DestinationConfig, Loaded};
+use sietch_catalog::DeviceKey;
+use sietch_config::{Config, Loaded};
 use sietch_proto::{DestinationView, Failure, ListedSnapshot, Response};
-use sietch_repo::{Destination, Repo, State};
+use sietch_repo::{Repo, State};
 use sietch_secrets::Resolver;
-use sietch_types::{DestinationId, PlanId, SecretRef};
+use sietch_types::{DestinationId, DeviceId, PlanId, SecretRef};
 
 use crate::Paths;
+use crate::access::{Access, place, repository};
 use crate::config::{load, name, read_sources, write_atomic};
 
 fn loaded(paths: &Paths) -> Result<Loaded, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     load(&paths.config_dir, &paths.home, &files, None)
+}
+
+/// This device's id and key, for opening repositories.
+fn this(paths: &Paths, config: &Config) -> Result<(DeviceId, DeviceKey), Failure> {
+    Ok((
+        crate::device_id(config),
+        crate::device_key(&paths.config_dir)?,
+    ))
 }
 
 fn unknown_destination(config: &Config, id: &DestinationId) -> Failure {
@@ -41,34 +51,17 @@ pub(crate) fn unknown_plan(config: &Config, plan: &PlanId) -> Failure {
     ))
 }
 
-fn destination(
-    paths: &Paths,
-    id: &DestinationId,
-    dest: &DestinationConfig,
-) -> Result<Destination, Failure> {
-    let storage = dest
-        .storage(&paths.home)
-        .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))?;
-    Ok(Destination::from_config(&storage))
-}
-
 fn open(
-    paths: &Paths,
+    access: &Access<'_>,
     config: &Config,
     id: &DestinationId,
-    secrets: &Resolver,
+    owner: Option<&DeviceId>,
 ) -> Result<Repo, Failure> {
     let dest = config
         .destination
         .get(id)
         .ok_or_else(|| unknown_destination(config, id))?;
-    let failed = || format!("can't open destination `{id}`");
-    let password = secrets
-        .resolve(&dest.password)
-        .map_err(|err| crate::failure(failed(), &err))?;
-    destination(paths, id, dest)?
-        .open(password.expose())
-        .map_err(|err| crate::failure(failed(), &err))
+    access.open(id, dest, owner)
 }
 
 fn one_line(err: &dyn std::error::Error) -> String {
@@ -84,9 +77,10 @@ fn settings_json(settings: &toml::Table) -> serde_json::Map<String, serde_json::
 
 pub fn dest_list(paths: &Paths) -> Result<Response, Failure> {
     let config = loaded(paths)?.config;
+    let device = crate::device_id(&config);
     let mut destinations = Vec::new();
     for (id, dest) in &config.destination {
-        let target = destination(paths, id, dest)?;
+        let target = repository(id, &place(id, dest, &paths.home)?, &device)?;
         let (state, problem) = match target.state() {
             State::Ready => ("ready", None),
             State::Empty => ("empty", None),
@@ -111,22 +105,30 @@ pub fn dest_init(
     new_chunker_params: bool,
 ) -> Result<Response, Failure> {
     let config = loaded(paths)?.config;
+    let (device, key) = this(paths, &config)?;
+    let access = Access {
+        device: &device,
+        key: &key,
+        secrets,
+        home: &paths.home,
+    };
     let dest = config
         .destination
         .get(id)
         .ok_or_else(|| unknown_destination(&config, id))?;
-    let target = destination(paths, id, dest)?;
+    let target = repository(id, &place(id, dest, &paths.home)?, &device)?;
     if let State::Ready = target.state() {
         return Err(Failure::new(format!(
             "destination `{id}` already holds a repository ({}); nothing changed",
             target.location()
         )));
     }
-    let (like_name, like) = chunker_source(paths, &config, id, secrets, new_chunker_params)?;
+    let (like_name, like) = chunker_source(&access, &config, id, new_chunker_params)?;
     let failed = || format!("can't initialise destination `{id}`");
-    let password = secrets
-        .resolve(&dest.password)
-        .map_err(|err| crate::failure(failed(), &err))?;
+    let password = access.own_password(id, dest).map_err(|f| Failure {
+        message: failed(),
+        causes: f.causes,
+    })?;
     let repo = target
         .init(password.expose(), like.as_ref())
         .map_err(|err| crate::failure(failed(), &err))?;
@@ -139,22 +141,22 @@ pub fn dest_init(
     })
 }
 
-/// Every destination of a setup shares chunker settings (ADR 0005): the
-/// first other destination that already holds a repository lends its own.
+/// A device's repositories share chunker settings (ADR 0005): the first
+/// other destination that already holds one of this device's lends its own.
 /// If one can't be checked, guessing could split the setup in two, so that
 /// needs `new_params`.
 fn chunker_source(
-    paths: &Paths,
+    access: &Access<'_>,
     config: &Config,
     target: &DestinationId,
-    secrets: &Resolver,
     new_params: bool,
 ) -> Result<(Option<DestinationId>, Option<Repo>), Failure> {
     let mut unchecked = Vec::new();
     for (id, dest) in config.destination.iter().filter(|(id, _)| *id != target) {
-        match destination(paths, id, dest)?.state() {
+        let own = repository(id, &place(id, dest, access.home)?, access.device)?;
+        match own.state() {
             State::Ready => {
-                let repo = open(paths, config, id, secrets).map_err(|f| Failure {
+                let repo = open(access, config, id, None).map_err(|f| Failure {
                     message: format!("can't open `{id}` to reuse its chunker settings"),
                     causes: f.causes,
                 })?;
@@ -179,10 +181,21 @@ pub fn snapshots(
     secrets: &Resolver,
     plan: Option<&PlanId>,
     dest: Option<&DestinationId>,
+    owner: Option<&DeviceId>,
 ) -> Result<Response, Failure> {
     let config = loaded(paths)?.config;
+    let (device, key) = this(paths, &config)?;
+    let access = Access {
+        device: &device,
+        key: &key,
+        secrets,
+        home: &paths.home,
+    };
+    let owner = owner.filter(|owner| **owner != device);
     let dests: Vec<DestinationId> = match (dest, plan) {
         (Some(dest), _) => vec![dest.clone()],
+        // Another device's plans aren't this device's config.
+        (None, Some(_)) if owner.is_some() => config.destination.keys().cloned().collect(),
         (None, Some(plan)) => vec![
             config
                 .plan
@@ -196,7 +209,7 @@ pub fn snapshots(
     let mut snapshots = Vec::new();
     let mut problems = Vec::new();
     for id in &dests {
-        let listed = open(paths, &config, id, secrets).and_then(|repo| {
+        let listed = open(&access, &config, id, owner).and_then(|repo| {
             repo.snapshots(plan)
                 .map_err(|err| crate::failure(format!("can't list snapshots in `{id}`"), &err))
         });
@@ -239,7 +252,7 @@ pub fn dest_add(
     paths: &Paths,
     id: &DestinationId,
     path: &str,
-    password: &SecretRef,
+    password: Option<&SecretRef>,
 ) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     if files
@@ -256,7 +269,7 @@ pub fn dest_add(
         id.as_str(),
         "local",
         &[("path", path)],
-        password.as_str(),
+        password.map(SecretRef::as_str),
     )
     .map_err(edit_failed)?;
     edit(paths, main, &new)
@@ -285,4 +298,35 @@ pub fn dest_remove(paths: &Paths, id: &DestinationId) -> Result<Response, Failur
         .ok_or_else(|| unknown_destination(&config, id))?;
     let new = sietch_config::remove_destination(text, id.as_str()).map_err(edit_failed)?;
     edit(paths, path, &new)
+}
+
+/// The password to a device's repository in a destination, and where the
+/// repository is, for plain restic.
+pub fn dest_password(
+    paths: &Paths,
+    secrets: &Resolver,
+    id: &DestinationId,
+    owner: Option<&DeviceId>,
+) -> Result<Response, Failure> {
+    let config = loaded(paths)?.config;
+    let (device, key) = this(paths, &config)?;
+    let access = Access {
+        device: &device,
+        key: &key,
+        secrets,
+        home: &paths.home,
+    };
+    let dest = config
+        .destination
+        .get(id)
+        .ok_or_else(|| unknown_destination(&config, id))?;
+    let owner = owner.unwrap_or(&device);
+    let place = place(id, dest, &paths.home)?;
+    let password = access.password(id, dest, &place, owner)?;
+    Ok(Response::Password {
+        destination: id.clone(),
+        device: owner.clone(),
+        location: repository(id, &place, owner)?.location(),
+        password: password.expose().to_owned(),
+    })
 }

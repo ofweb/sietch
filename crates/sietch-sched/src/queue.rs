@@ -12,22 +12,20 @@ use crate::Unmet;
 pub enum JobKind {
     /// Back up a plan.
     Run { plan: PlanId },
-    /// Apply a plan's retention to its snapshots from one device.
+    /// Apply a plan's retention to its snapshots, in this device's own
+    /// repositories.
     Cleanup {
         plan: PlanId,
-        /// Whose plan: another device's, on the setup's administrator. This
-        /// device's if not given.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device: Option<DeviceId>,
-        /// Filled in when the job is queued, for another device's plan.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<DestinationId>,
         #[serde(default)]
         dry_run: bool,
     },
     /// Restore paths of a snapshot into an empty folder.
     Restore {
         snapshot: String,
+        /// Whose snapshot: another device's, read with the key it sealed
+        /// for this one. This device's if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan: Option<PlanId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,8 +408,6 @@ mod tests {
                 JobId::new(id),
                 JobKind::Cleanup {
                     plan: plan("a"),
-                    device: None,
-                    destination: None,
                     dry_run,
                 },
                 Normal,

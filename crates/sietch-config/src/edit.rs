@@ -82,13 +82,13 @@ pub fn defines_destination(text: &str, id: &str) -> bool {
 }
 
 /// Adds `[destination.<id>]` with `plugin`, then `settings` in order, then
-/// `password`, at the end of the file.
+/// `password` if given, at the end of the file.
 pub fn add_destination(
     text: &str,
     id: &str,
     plugin: &str,
     settings: &[(&str, &str)],
-    password: &str,
+    password: Option<&str>,
 ) -> Result<String, EditError> {
     let mut doc = parse(text)?;
     if defines_destination(text, id) {
@@ -108,7 +108,9 @@ pub fn add_destination(
     for (key, setting) in settings {
         table.insert(key, value(*setting));
     }
-    table.insert("password", value(password));
+    if let Some(password) = password {
+        table.insert("password", value(password));
+    }
     if !text.is_empty() && !text.ends_with("\n\n") {
         table.decor_mut().set_prefix("\n");
     }
@@ -207,7 +209,7 @@ action = "exclude"
             "nas",
             "local",
             &[("path", "/mnt/nas")],
-            "op://v/nas/pw",
+            Some("op://v/nas/pw"),
         )
         .unwrap();
         // It goes after the other destinations, not at the end of the file.
@@ -220,7 +222,7 @@ action = "exclude"
         );
         assert!(defines_destination(&added, "nas"));
         assert_eq!(
-            add_destination(&added, "usb", "local", &[], "env://X"),
+            add_destination(&added, "usb", "local", &[], Some("env://X")),
             Err(EditError::DestinationExists("usb".into()))
         );
         assert_eq!(remove_destination(&added, "nas").unwrap(), text);
@@ -233,7 +235,8 @@ action = "exclude"
             remove_destination(&without_usb, "usb"),
             Err(EditError::NoDestination("usb".into()))
         );
-        let first = add_destination("", "usb", "local", &[("path", "/x")], "env://PW").unwrap();
+        let first =
+            add_destination("", "usb", "local", &[("path", "/x")], Some("env://PW")).unwrap();
         assert_eq!(
             first,
             "[destination.usb]\nplugin = \"local\"\npath = \"/x\"\npassword = \"env://PW\"\n"
