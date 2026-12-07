@@ -49,7 +49,8 @@ cargo build --target wasm32-unknown-unknown \
   -p sietch-config \
   -p sietch-rules \
   -p sietch-sched \
-  -p sietch-proto
+  -p sietch-proto \
+  -p sietch-catalog
 
 step "Generated files up to date"
 # No generated files yet; CLI reference and TypeScript API checks will run here.

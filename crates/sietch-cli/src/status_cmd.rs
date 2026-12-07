@@ -80,6 +80,13 @@ pub fn run(env: &Env, args: &StatusArgs) -> Result<(), Exn<CliError>> {
     if status.paused {
         println!("The queue is paused: `sietch queue resume` starts it again.");
     }
+    if status.reading_own_records {
+        println!(
+            "Jobs wait until device `{}` has read its own records from a destination; \
+             `sietch sync` shows what stops it.",
+            status.device
+        );
+    }
     if status.plans.is_empty() {
         println!("No plans yet: add a [plan.<name>] to the config.");
         return Ok(());

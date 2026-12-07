@@ -8,10 +8,11 @@ use std::sync::Arc;
 use sietch_proto::Failure;
 use sietch_sched::Job;
 use sietch_secrets::Resolver;
-use sietch_types::{DestinationId, JobId, SecretRef, UnixTime};
+use sietch_types::{DestinationId, DeviceId, JobId, SecretRef, UnixTime};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
+use crate::Paths;
 use crate::core::{CoreMsg, CoreSender};
 use crate::work::{WorkerInput, WorkerOutput};
 
@@ -19,6 +20,8 @@ use crate::work::{WorkerInput, WorkerOutput};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkOrder {
     pub job: Job,
+    /// Who the job's runs are recorded as.
+    pub device: DeviceId,
     pub destination: DestinationId,
     pub password: SecretRef,
     pub now: UnixTime,
@@ -35,18 +38,16 @@ pub trait Runner: Send + 'static {
 /// Runs each job in a `sietch worker` process.
 pub struct ProcessRunner {
     exe: PathBuf,
-    config_dir: PathBuf,
-    home: String,
+    paths: Paths,
     secrets: Arc<Resolver>,
     stops: HashMap<JobId, oneshot::Sender<()>>,
 }
 
 impl ProcessRunner {
-    pub fn new(exe: PathBuf, config_dir: PathBuf, home: String, secrets: Arc<Resolver>) -> Self {
+    pub fn new(exe: PathBuf, paths: Paths, secrets: Arc<Resolver>) -> Self {
         Self {
             exe,
-            config_dir,
-            home,
+            paths,
             secrets,
             stops: HashMap::new(),
         }
@@ -61,8 +62,7 @@ impl Runner for ProcessRunner {
         let job = order.job.id;
         let worker = Worker {
             exe: self.exe.clone(),
-            config_dir: self.config_dir.clone(),
-            home: self.home.clone(),
+            paths: self.paths.clone(),
             secrets: Arc::clone(&self.secrets),
         };
         tokio::spawn(async move {
@@ -80,8 +80,7 @@ impl Runner for ProcessRunner {
 
 struct Worker {
     exe: PathBuf,
-    config_dir: PathBuf,
-    home: String,
+    paths: Paths,
     secrets: Arc<Resolver>,
 }
 
@@ -108,11 +107,13 @@ impl Worker {
             })?;
         let input = WorkerInput {
             job: order.job.kind.clone(),
+            device: order.device.clone(),
             destination: order.destination.clone(),
             password: password.expose().to_owned(),
             now: order.now,
-            config_dir: self.config_dir,
-            home: self.home,
+            config_dir: self.paths.config_dir,
+            home: self.paths.home,
+            data_dir: self.paths.data_dir,
         };
         let mut line = serde_json::to_string(&input)
             .map_err(|err| Failure::new(format!("can't start the worker: {err}")))?;
@@ -155,7 +156,7 @@ impl Worker {
                         Ok(WorkerOutput::Progress(progress)) => {
                             let _ = to_core.send(CoreMsg::Progress { job: id, progress });
                         }
-                        Ok(WorkerOutput::Done(done)) => result = Some(Ok(done)),
+                        Ok(WorkerOutput::Done(done)) => result = Some(Ok(*done)),
                         Ok(WorkerOutput::Failed(failure)) => result = Some(Err(failure)),
                         Err(_) => eprintln!("job {id}: {line}"),
                     },

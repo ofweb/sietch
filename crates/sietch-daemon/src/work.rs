@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sietch_config::Loaded;
@@ -10,7 +11,8 @@ use sietch_proto::{Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Un
 use sietch_repo::{BackupRequest, Destination, Progress, Repo};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
-use sietch_types::{DestinationId, PlanId, UnixTime};
+use sietch_store::{NewRun, Shared};
+use sietch_types::{DestinationId, DeviceId, PlanId, UnixTime};
 use sietch_walk::Walker;
 
 /// What the daemon sends a worker on its stdin: one JSON line. The daemon
@@ -18,6 +20,8 @@ use sietch_walk::Walker;
 #[derive(Serialize, Deserialize)]
 pub struct WorkerInput {
     pub job: JobKind,
+    /// The device the job's runs are recorded as, and its snapshots' host.
+    pub device: DeviceId,
     pub destination: DestinationId,
     /// The destination's repository password. It travels over a pipe, never
     /// through a file or the command line.
@@ -26,6 +30,17 @@ pub struct WorkerInput {
     pub now: UnixTime,
     pub config_dir: PathBuf,
     pub home: String,
+    /// Where `shared.db` is.
+    pub data_dir: PathBuf,
+}
+
+/// The name of the shared database in the data folder.
+pub const SHARED_DB: &str = "shared.db";
+
+/// Opens this device's `shared.db`.
+pub fn open_shared(data_dir: &Path, device: DeviceId) -> Result<Shared, Failure> {
+    Shared::open(&data_dir.join(SHARED_DB), device, env!("CARGO_PKG_VERSION"))
+        .map_err(|err| crate::failure("can't open the shared database", &err))
 }
 
 /// What a worker prints on its stdout: JSON lines.
@@ -33,7 +48,7 @@ pub struct WorkerInput {
 #[serde(rename_all = "snake_case")]
 pub enum WorkerOutput {
     Progress(ProgressView),
-    Done(JobResult),
+    Done(Box<JobResult>),
     Failed(Failure),
 }
 
@@ -73,8 +88,39 @@ fn plan_config<'a>(
         .ok_or_else(|| Failure::new(format!("there is no plan `{plan}` in the config")))
 }
 
+/// Records a run in the catalog: the files its snapshot holds that the
+/// plan's last run didn't, and the ones it no longer holds.
+fn catalog(
+    input: &WorkerInput,
+    repo: Repo,
+    summary: &RunSummary,
+    finished: UnixTime,
+) -> Result<u64, Failure> {
+    let listed = repo
+        .listing(&summary.backup.snapshot)
+        .map_err(|err| crate::failure("can't list the snapshot", &err))?;
+    let mut shared = open_shared(&input.data_dir, input.device.clone())?;
+    let stored =
+        |err: sietch_store::SharedError| crate::failure("the shared database failed", &err);
+    let current = shared.current_versions(&summary.plan).map_err(stored)?;
+    let changes = sietch_catalog::diff(current, listed);
+    let run = NewRun {
+        plan: summary.plan.clone(),
+        destination: summary.destination.clone(),
+        snapshot: summary.backup.snapshot.clone(),
+        started_at: input.now,
+        finished_at: finished,
+        partial: summary.backup.errors > 0 || !summary.unreadable.is_empty(),
+    };
+    let (number, _) = shared
+        .commit(finished, |writer| writer.add_run(&run, &changes))
+        .map_err(stored)?;
+    Ok(number)
+}
+
 /// Does the job, reporting how far it has got through `progress`.
 pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResult, Failure> {
+    let started = Instant::now();
     let loaded = loaded(input)?;
     let dest = &input.destination;
     match &input.job {
@@ -103,20 +149,34 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                 roots: selection.roots.clone(),
                 paths: selection.paths,
                 time: Some(input.now),
+                host: Some(input.device.to_string()),
             };
-            let backup = repo
-                .backup(&request, progress)
+            let (backup, repo) = repo
+                .backup_keeping(&request, progress)
                 .map_err(|err| crate::failure(failed(), &err))?;
-            Ok(JobResult::Run(RunSummary {
+            let mut summary = RunSummary {
                 plan: plan.clone(),
                 destination: dest.clone(),
                 backup,
+                run: None,
                 unreadable: selection
                     .unreadable
                     .into_iter()
                     .map(|(path, error)| Unreadable { path, error })
                     .collect(),
-            }))
+            };
+            let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
+            let finished = UnixTime::from_secs(input.now.as_secs().saturating_add(elapsed));
+            summary.run = Some(
+                catalog(input, repo, &summary, finished).map_err(|f| Failure {
+                    message: format!(
+                        "plan `{plan}` is backed up as snapshot {}, but it can't go in the catalog",
+                        summary.backup.snapshot
+                    ),
+                    causes: std::iter::once(f.message).chain(f.causes).collect(),
+                })?,
+            );
+            Ok(JobResult::Run(summary))
         }
         JobKind::Cleanup { plan, dry_run } => {
             let retention = plan_config(&loaded, plan)?.retention.ok_or_else(|| {

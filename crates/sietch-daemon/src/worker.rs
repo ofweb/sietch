@@ -87,7 +87,7 @@ pub fn main() -> ExitCode {
     let _ = reporter.join();
     match result {
         Ok(result) => {
-            emit(&WorkerOutput::Done(result));
+            emit(&WorkerOutput::Done(Box::new(result)));
             ExitCode::SUCCESS
         }
         Err(failure) => {

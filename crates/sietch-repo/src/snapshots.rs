@@ -148,6 +148,7 @@ mod tests {
                 .map(|p| format!("{src_str}/{p}"))
                 .collect(),
             time: Some(UnixTime::from_secs(1_700_000_000)),
+            host: None,
         };
         let backup = dest
             .init("pw", None)

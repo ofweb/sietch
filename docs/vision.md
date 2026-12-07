@@ -137,7 +137,7 @@ settings too; if two edits meet, the newer one wins.
 | Walk and preview (`sietch-walk`, `sietch preview`) | Selects exactly the files each backup gets; preview also shows what a receive would bring. |
 | `sietch explain`, rule tests | Unchanged. |
 | Plans | Back up a computer's selected files to one destination on a schedule. |
-| `HostId` in the protocol | Becomes the device id. |
+| `HostId` in the protocol | Became the device id (`DeviceId`), named in `[device] id`. |
 
 ## Open questions
 

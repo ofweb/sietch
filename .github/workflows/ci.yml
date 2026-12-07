@@ -1,13 +1,16 @@
 name: CI
 
+# Runs for pull requests and `main` only: a push to a branch with a pull
+# request would otherwise run everything twice. The gate also runs locally
+# (`./scripts/gate.sh`) before every push. `workflow_dispatch` runs it all on
+# any branch by hand.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
-      # Agents' branches, so work is checked on every platform before a
-      # pull request exists.
-      - "claude/**"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -43,8 +46,12 @@ jobs:
 
   # Linux first, not Linux only (ADR 0007): the portable crates are built and
   # tested on macOS and Windows so Linux-only assumptions are caught early.
+  # Their minutes cost more, so a pull request runs them when it's opened,
+  # reopened or marked ready, not on every push; `main` and manual runs always
+  # do.
   portable:
     name: portable (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.action != 'synchronize'
     strategy:
       fail-fast: false
       matrix:
@@ -60,4 +67,4 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Test the portable crates
-        run: cargo test -p sietch-types -p sietch-config -p sietch-rules -p sietch-sched -p sietch-proto -p sietch-store -p sietch-os -p sietch-walk -p sietch-repo -p sietch-secrets
+        run: cargo test -p sietch-types -p sietch-config -p sietch-rules -p sietch-sched -p sietch-proto -p sietch-catalog -p sietch-store -p sietch-os -p sietch-walk -p sietch-repo -p sietch-secrets

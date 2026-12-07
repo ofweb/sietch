@@ -1,7 +1,13 @@
 # 0006: Shared state as SQLite session records
 
-- Status: accepted
+- Status: accepted; details settled by [0010](0010-records-keys-and-sync.md)
 - Date: 2026-12-05
+
+> Building it (M4) changed three details, recorded in ADR 0010: sync
+> positions live in `shared.db`, not `local.db`; until the `member` table
+> exists (M5), a device's public key is trusted the first time it's seen;
+> and a checkpoint is built as a patchset of inserts, not with
+> `VACUUM INTO`.
 
 ## Context
 

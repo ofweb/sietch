@@ -143,6 +143,7 @@ mod tests {
                 roots: vec![src.clone()],
                 paths: vec![file.clone()],
                 time: Some(UnixTime::from_secs(time)),
+                host: None,
             };
             dest.open("pw")
                 .unwrap()
@@ -160,6 +161,7 @@ mod tests {
             roots: vec![src.clone()],
             paths: vec![format!("{src}/other")],
             time: Some(UnixTime::from_secs(times[0])),
+            host: None,
         };
         dest.open("pw")
             .unwrap()

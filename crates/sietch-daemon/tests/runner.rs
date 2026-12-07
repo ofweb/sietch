@@ -7,11 +7,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sietch_daemon::{CoreMsg, ProcessRunner, Runner, WorkOrder};
+use sietch_daemon::{CoreMsg, Paths, ProcessRunner, Runner, WorkOrder};
 use sietch_proto::{Failure, JobResult};
 use sietch_sched::{Job, JobKind};
 use sietch_secrets::{Env, Resolver};
-use sietch_types::{DestinationId, JobId, JobPriority, PlanId, SecretRef, UnixTime};
+use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, SecretRef, UnixTime};
 use tokio::sync::mpsc;
 
 fn worker(dir: &Path, script: &str) -> ProcessRunner {
@@ -19,7 +19,13 @@ fn worker(dir: &Path, script: &str) -> ProcessRunner {
     std::fs::write(&exe, format!("#!/bin/sh\n{script}")).unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let secrets = Resolver::new(Env::process().set("SIETCH_TEST_RUNNER_PW", "pw"));
-    ProcessRunner::new(exe, dir.to_owned(), "/home/u".to_owned(), Arc::new(secrets))
+    let paths = Paths {
+        config_dir: dir.to_owned(),
+        home: "/home/u".to_owned(),
+        data_dir: dir.to_owned(),
+        socket: dir.join("sietch.sock"),
+    };
+    ProcessRunner::new(exe, paths, Arc::new(secrets))
 }
 
 fn order(id: u64) -> WorkOrder {
@@ -31,6 +37,7 @@ fn order(id: u64) -> WorkOrder {
             },
             JobPriority::Normal,
         ),
+        device: DeviceId::new("laptop").unwrap(),
         destination: DestinationId::new("nas").unwrap(),
         password: SecretRef::new("env://SIETCH_TEST_RUNNER_PW").unwrap(),
         now: UnixTime::from_secs(0),
@@ -63,7 +70,9 @@ async fn run(
                 assert_eq!(job, JobId::new(id));
                 return (progress, result);
             }
-            CoreMsg::Request { .. } => panic!("the runner doesn't make requests"),
+            CoreMsg::Request { .. } | CoreMsg::Records(_) => {
+                panic!("the runner only reports on its jobs")
+            }
         }
     }
 }

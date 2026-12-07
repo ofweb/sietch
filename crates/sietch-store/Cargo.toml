@@ -9,7 +9,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+fallible-streaming-iterator.workspace = true
 rusqlite.workspace = true
+sietch-catalog.workspace = true
+zstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sietch-proto.workspace = true
