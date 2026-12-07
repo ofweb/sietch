@@ -5,6 +5,7 @@ import { Inbox } from "./pages/Inbox";
 import { Overview } from "./pages/Overview";
 import { Files } from "./pages/Files";
 import { Queue } from "./pages/Queue";
+import { Rules } from "./pages/Rules";
 import { Setup } from "./pages/Setup";
 import { SignedOut } from "./pages/SignedOut";
 import { isSignedOut, useInbox, useLiveUpdates, useStatus } from "./queries";
@@ -26,6 +27,7 @@ export function App() {
     >
       {page === "/" && <Overview />}
       {page === "/files" && <Files />}
+      {page === "/rules" && <Rules />}
       {page === "/queue" && <Queue />}
       {page === "/inbox" && <Inbox />}
       {page === "/devices" && <Devices />}

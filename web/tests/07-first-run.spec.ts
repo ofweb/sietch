@@ -1,12 +1,12 @@
 import { join } from "node:path";
 
-import { expect, shot, test } from "./fixtures";
+import { expect, go, shot, test } from "./fixtures";
 
 test("a new computer: empty pages, then setup", async ({ page, world, signIn }, info) => {
   await signIn(page, world.fresh);
   await expect(page.getByText("Nothing is backed up yet")).toBeVisible();
   await shot(page, info, "overview-empty");
-  const nav = (name: RegExp | string) => page.getByRole("link", { name }).first().click();
+  const nav = (name: RegExp | string) => go(page, name);
 
   await nav("Queue");
   await expect(page.getByText("Nothing has run yet")).toBeVisible();

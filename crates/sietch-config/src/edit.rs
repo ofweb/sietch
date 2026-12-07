@@ -120,20 +120,31 @@ fn fill_rule(table: &mut Table, rule: &RuleSpec) {
         value.to_string()
     };
     let keys = rule_keys(rule);
-    let kept: Vec<(toml_edit::Key, toml_edit::Item)> = keys
+    // A key that stays keeps its formatting (the padding that lines the `=`
+    // up, its comment); one whose value is unchanged keeps the value as
+    // written too.
+    let old: Vec<(toml_edit::Key, toml_edit::Item)> = keys
         .iter()
-        .filter_map(|(key, new)| {
-            let new = new.as_ref()?;
-            let (old_key, old) = table.get_key_value(key)?;
-            (old.as_value().map(bare) == Some(bare(new))).then(|| (old_key.clone(), old.clone()))
+        .filter_map(|(key, _)| {
+            let (old_key, item) = table.get_key_value(key)?;
+            Some((old_key.clone(), item.clone()))
         })
         .collect();
     table.clear();
     for (key, new) in keys {
         let Some(new) = new else { continue };
-        match kept.iter().find(|(k, _)| k.get() == key) {
+        match old.iter().find(|(k, _)| k.get() == key) {
             Some((old_key, item)) => {
-                table.insert_formatted(old_key, item.clone());
+                let item = match item.as_value() {
+                    Some(value) if bare(value) == bare(&new) => item.clone(),
+                    Some(value) => {
+                        let mut new = new;
+                        *new.decor_mut() = value.decor().clone();
+                        toml_edit::Item::Value(new)
+                    }
+                    None => toml_edit::Item::Value(new.decorated(" ", "")),
+                };
+                table.insert_formatted(old_key, item);
             }
             None => {
                 table.insert(key, toml_edit::Item::Value(new.decorated(" ", "")));
@@ -394,6 +405,19 @@ action = "exclude"
         ), "{out}");
         let parsed: crate::Config = toml::from_str(&out).unwrap();
         assert_eq!(parsed.rule[1], not);
+    }
+
+    #[test]
+    fn replace_keeps_a_changed_keys_alignment_and_comment() {
+        let text = "[[rule]]\nname   = \"docs\"\nmatch  = \"glob:~/Documents/**\"\naction = \"include\"\nto     = [\"a\", \"b\"]   # both disks\n";
+        let mut docs = rule("glob:~/Documents/**", "docs");
+        docs.action = Some(sietch_rules::Action::Include);
+        docs.to = Some(vec![sietch_types::PlanId::new("a").unwrap()]);
+        let out = replace_rule(text, 0, &docs).unwrap();
+        assert_eq!(
+            out,
+            "[[rule]]\nname   = \"docs\"\nmatch  = \"glob:~/Documents/**\"\naction = \"include\"\nto     = [\"a\"]   # both disks\n"
+        );
     }
 
     #[test]

@@ -1,20 +1,26 @@
 // The frame around every page: navigation, connection state and theme.
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { Link, type Page } from "../router";
 import type { Live } from "../queries";
 import { useTheme, type Theme } from "../theme";
 import { Icon, Logo } from "./ui";
 
-const nav: { to: Page; label: string; icon: Parameters<typeof Icon>[0]["name"] }[] = [
+type NavItem = { to: Page; label: string; icon: Parameters<typeof Icon>[0]["name"] };
+
+const nav: NavItem[] = [
   { to: "/", label: "Overview", icon: "home" },
   { to: "/files", label: "Files", icon: "folder" },
+  { to: "/rules", label: "Rules", icon: "rules" },
   { to: "/queue", label: "Queue", icon: "queue" },
   { to: "/inbox", label: "Inbox", icon: "inbox" },
   { to: "/devices", label: "Devices", icon: "devices" },
   { to: "/destinations", label: "Destinations", icon: "drive" },
 ];
+
+/** What fits in the phone's bottom bar; the rest is under More. */
+const PHONE_BAR = 5;
 
 const liveText: Record<Live, string> = {
   connecting: "Connecting…",
@@ -22,10 +28,10 @@ const liveText: Record<Live, string> = {
   offline: "Reconnecting…",
 };
 
-function NavLinks({ page, inbox }: { page: Page; inbox: number }) {
+function NavLinks({ page, inbox, items }: { page: Page; inbox: number; items: NavItem[] }) {
   return (
     <>
-      {nav.map((item) => (
+      {items.map((item) => (
         <Link
           key={item.to}
           to={item.to}
@@ -42,6 +48,31 @@ function NavLinks({ page, inbox }: { page: Page; inbox: number }) {
         </Link>
       ))}
     </>
+  );
+}
+
+function MoreMenu({ page, items }: { page: Page; items: NavItem[] }) {
+  const [open, setOpen] = useState(false);
+  const here = items.some((item) => item.to === page);
+  useEffect(() => setOpen(false), [page]);
+  return (
+    <div className="more-wrap">
+      <button
+        type="button"
+        className="nav-link"
+        aria-expanded={open}
+        aria-current={here ? "page" : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="more" />
+        <span>More</span>
+      </button>
+      {open && (
+        <div className="more-menu">
+          <NavLinks page={page} inbox={0} items={items} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -88,7 +119,7 @@ export function Layout({
           <Logo />
           sietch
         </div>
-        <NavLinks page={page} inbox={inbox} />
+        <NavLinks page={page} inbox={inbox} items={nav} />
         <div className="sidebar-foot">
           {device && (
             <div className="row" style={{ gap: 6 }}>
@@ -115,7 +146,8 @@ export function Layout({
       </header>
       <main className="main">{children}</main>
       <nav className="bottombar" aria-label="Main">
-        <NavLinks page={page} inbox={inbox} />
+        <NavLinks page={page} inbox={inbox} items={nav.slice(0, PHONE_BAR)} />
+        <MoreMenu page={page} items={nav.slice(PHONE_BAR)} />
       </nav>
     </div>
   );

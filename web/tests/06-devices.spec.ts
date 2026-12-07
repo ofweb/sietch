@@ -1,11 +1,11 @@
 import { join } from "node:path";
 
-import { expect, shot, test } from "./fixtures";
+import { expect, go, shot, test } from "./fixtures";
 import { Computer } from "./world";
 
 test("invite a computer, join it, and remove a lost one", async ({ browser, page, world, signIn }, info) => {
   await signIn(page, world.laptop);
-  await page.getByRole("link", { name: "Devices" }).first().click();
+  await go(page, "Devices");
   const list = page.getByRole("region", { name: "Devices" });
   await expect(list.getByTestId("device-desk").getByText("Not heard from for a while")).toBeVisible();
   await shot(page, info, "devices");

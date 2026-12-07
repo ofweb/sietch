@@ -139,6 +139,11 @@ name   = "videos"
 match  = "glob:~/Videos/**"
 action = "include"
 to     = ["videos"]
+
+[[test]]
+path   = "~/Documents/letter.txt"
+expect = "include"
+to     = ["documents", "usb-weekly"]
 `;
 
 const deskPlans = `

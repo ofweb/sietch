@@ -12,7 +12,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 
 | Layer | Crates | Rules |
 |---|---|---|
-| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules`, `sietch-sched`, `sietch-proto`, `sietch-catalog` (later `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
+| **Pure** | `sietch-types`, `sietch-config`, `sietch-rules`, `sietch-sched`, `sietch-proto`, `sietch-catalog`, `sietch-wasm` (the rule engine for the browser; later `sietch-plugin`) | Zero I/O, no OS/process/clock/filesystem dependencies. Must build for `wasm32-unknown-unknown` (`scripts/gate.sh` enforces this). Unit-tested directly without mocks. |
 | **Shell** | `sietch-walk`, `sietch-repo`, `sietch-secrets`, `sietch-store`, `sietch-os` (later `sietch-plugin-host`) | Thin imperative shell performing I/O around pure crates. Platform-specific code lives only in `sietch-os`. |
 | **Wiring** | `sietch-daemon`, `sietch-cli` (later `sietch-web`) | Composes pure + shell crates into the CLI, daemon, HTTP/WebSocket API, and embedded web UI. |
 
@@ -20,7 +20,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
 
 - **Config (source of truth):** `~/.config/sietch/sietch.toml` and `conf.d/*.toml`
   (`--config <dir>` or `SIETCH_CONFIG_DIR` to point elsewhere),
-  tracked in a local git repo for config history and undo. All programmatic edits
+  with config history for undo in `.history/` beside them. All programmatic edits
   go through `toml_edit` so hand-written comments and formatting survive.
 - **Runtime state:** SQLite under `$XDG_DATA_HOME/sietch/` (overridable via
   `SIETCH_HOME` for tests): `shared.db`, this device's copy of every device's

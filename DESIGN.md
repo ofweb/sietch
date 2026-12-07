@@ -579,8 +579,18 @@ them.
 - **Save = review a diff**: edits are staged; you see what changes (files
   added/removed per plan, size delta) and the config diff before saving.
 
+As built (M11): the page loads the rule engine as WebAssembly
+(`sietch-wasm`), so the list, validation, edits and tests follow every
+keystroke without the daemon. Edits are staged in the page; the preview tree
+and explain ask the daemon, which walks the disk with the staged files in
+place of the ones on disk. Saving opens the review (files per plan before
+and after, the config diff, a description for the history) and is disabled
+while a test that passes now would fail. The history card lists past changes,
+each with "Go back". See [ADR 0015](docs/adr/0015-rules-in-the-browser.md).
+
 CLI equivalents: `sietch rules ls|add|edit|mv|enable|disable|rm`, `sietch
-explain <path>`, `sietch preview [--plan p] [path]`, `sietch rules test`.
+explain <path>`, `sietch preview [--plan p] [path]`, `sietch rules test`,
+`sietch config set|history|revert`.
 Rules move only within the file they're written in (`sietch.toml` or a
 `conf.d/` file); their positions count across all files, in file order.
 
@@ -1039,9 +1049,13 @@ to a **person**.
     are the source of truth on each computer.
   - The UI and CLI edit them through the API with `toml_edit`, so comments
     and formatting survive hand edits.
-  - Every change is validated (rule tests included) before it's written, and
-    recorded in **config history** (the config dir is a local git repo that
-    sietch commits to). `sietch config history|diff|revert` / UI "undo".
+  - Every change is validated before it's written; a change that makes a
+    rule test fail that passed before is refused. Each one is recorded in
+    **config history**: `<config>/.history/<n>.json` keeps each file's text
+    from before it, the newest 200 changes. `sietch config history|revert`
+    and the UI's "Undo" and "Go back" put the files back as they were; going
+    back is itself a change. See
+    [ADR 0015](docs/adr/0015-rules-in-the-browser.md).
   - Every change is also published as a record, so every other computer
     shows this one's settings, read-only.
 - **Nix**: `flake.nix` with the package, a NixOS module and a home-manager
@@ -1084,7 +1098,7 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-04 | B2 today only holds phone-app photo backups. sietch starts fresh in its own bucket(s) and never writes to those. |
 | 2026-12-04 | The UI is the main interface; the rules page (list, editor, preview tree, explain) is its centre. |
 | 2026-12-04 | API first; the CLI covers 100% of the API (enforced by a test); UI actions show their CLI equivalent. |
-| 2026-12-04 | Rules are stored as TOML and edited through the UI/CLI (`toml_edit`, config history in git). No separate DSL. |
+| 2026-12-04 | Rules are stored as TOML and edited through the UI/CLI (`toml_edit`, with config history). No separate DSL. |
 | 2026-12-04 | No "show CLI" in the UI. CLI parity comes from one shared protocol, checked by a test. |
 | 2026-12-04 | Architecture modelled on silt: pure/shell/wiring crates, a single-owner daemon core with off-core jobs, one event WebSocket, generated TS types, socket activation, ADRs once code exists. |
 | 2026-12-04 | UI is React + Vite + TS (not htmx), so the rule engine can run in the browser as WASM. |
@@ -1130,3 +1144,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-07 | M5 is done. M6: Google Drive goes through sietch's own Drive v3 client in `sietch-repo` instead of OpenDAL, so it can resume uploads, retry rate limits, trash instead of delete and be tested against a fake Drive server. The user brings their own OAuth client with only `drive.file`; the refresh token is printed by `sietch dest sign-in`, never stored by sietch. Drive repositories use 128 MiB packs. See [ADR 0012](docs/adr/0012-google-drive.md). |
 | 2026-12-07 | M6 is done. The UI moves ahead: M10 (status), then M7, M11 (rules), M8 and M9 each with their screens. The daemon serves the UI on `127.0.0.1:7457`; `sietch ui` signs a browser in with a one-time link that sets a cookie derived from the device key, and Host and Origin are checked. One `POST /api/request` route takes the socket's envelope; `/api/events` sends every change to every tab, with no topics. A missing `sietch.toml` is an empty config, so a new computer is set up from the UI (`plans add`, `inbox` and `ui` are new commands). The UI is tested with Playwright against the real binary. See [ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md). |
 | 2026-12-07 | M10 is done. M7: runs are the unit of time for browsing (`ls --run`); compare takes two runs of one plan and calls a file changed when its catalog version is different; `dump` and `/api/download` stream a file, or a folder as zip or tar, without staging, and a download is allowed by `Sec-Fetch-Site` instead of `Origin`; `restore --in-place` needs paths and `--yes` or a prompt. See [ADR 0014](docs/adr/0014-getting-things-back.md). |
+| 2026-12-07 | M7 is done. M11: the rule engine runs in the browser as WebAssembly (`sietch-wasm`, three exports, JSON in and out); `preview` and `explain` take staged config files; a save that makes a passing rule test fail is refused; config history is `.history/<n>.json` with each file's text from before, not a git repository, and going back is itself a change. See [ADR 0015](docs/adr/0015-rules-in-the-browser.md). |

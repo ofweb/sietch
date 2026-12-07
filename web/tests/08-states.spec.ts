@@ -1,4 +1,4 @@
-import { expect, shot, test } from "./fixtures";
+import { expect, go, shot, test } from "./fixtures";
 
 test("loading", async ({ page, world, signIn }, info) => {
   await signIn(page, world.laptop);
@@ -11,7 +11,7 @@ test("loading", async ({ page, world, signIn }, info) => {
     ["Devices", "devices"],
     ["Destinations", "destinations"],
   ] as const) {
-    await page.getByRole("link", { name: link }).first().click();
+    await go(page, link);
     await page.reload();
     await expect(page.getByLabel("Loading").first()).toBeVisible();
     await page.screenshot({ path: `screenshots/${info.project.name}/${name}-loading.png` });
@@ -33,7 +33,7 @@ test("the daemon can't be reached", async ({ page, world, signIn }, info) => {
 
 test("a request the daemon refuses says why", async ({ page, world, signIn }, info) => {
   await signIn(page, world.laptop);
-  await page.getByRole("link", { name: "Devices" }).first().click();
+  await go(page, "Devices");
   await page.getByRole("button", { name: "Invite a computer" }).first().click();
   await page.getByRole("dialog").getByLabel("Its name").fill("not a name!");
   await page.getByRole("dialog").getByRole("button", { name: "Make invite" }).click();
