@@ -68,30 +68,76 @@ pub struct DestinationConfig {
 pub enum Storage {
     /// A folder on this computer: a disk, or a mounted network share.
     Local { path: String },
+    /// A folder in Google Drive (ADR 0012).
+    Gdrive(GdriveConfig),
+}
+
+/// A `gdrive` destination's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GdriveConfig {
+    /// The folder sietch makes in My Drive.
+    pub folder: String,
+    /// The OAuth client sietch signs in as.
+    pub client_id: String,
+    pub client_secret: SecretRef,
+    /// The refresh token `sietch dest sign-in` printed.
+    pub token: Option<SecretRef>,
+}
+
+/// The folder a `gdrive` destination uses when its config names none.
+pub const GDRIVE_FOLDER: &str = "sietch";
+
+impl Storage {
+    /// The secrets reaching this storage takes.
+    pub fn secrets(&self) -> Vec<&SecretRef> {
+        match self {
+            Self::Local { .. } => Vec::new(),
+            Self::Gdrive(drive) => std::iter::once(&drive.client_secret)
+                .chain(drive.token.as_ref())
+                .collect(),
+        }
+    }
 }
 
 impl DestinationConfig {
     /// The storage this destination names, with `~` expanded.
     pub fn storage(&self, home: &str) -> Result<Storage, String> {
-        // Only `local` exists until the plugin host lands (ADR 0008); it is a
-        // plugin in name so the config won't change when it moves into WASM.
-        if self.plugin.as_str() != "local" {
-            return Err(format!(
-                "storage plugin `{}` isn't available: only `local` is built in so far",
-                self.plugin
-            ));
+        // Only built-in plugins exist until the plugin host lands (ADR
+        // 0008); they are plugins in name so the config won't change when
+        // they move into WASM.
+        match self.plugin.as_str() {
+            "local" => self.local(home),
+            "gdrive" => self.gdrive().map(Storage::Gdrive),
+            other => Err(format!(
+                "storage plugin `{other}` isn't available: `local` and `gdrive` are built in so \
+                 far"
+            )),
         }
-        let mut path = None;
+    }
+
+    fn string_settings(
+        &self,
+        plugin: &str,
+        known: &[&str],
+    ) -> Result<BTreeMap<&str, &str>, String> {
+        let mut found = BTreeMap::new();
         for (key, value) in &self.settings {
-            match (key.as_str(), value) {
-                ("path", toml::Value::String(p)) => path = Some(p.as_str()),
-                ("path", _) => return Err("`path` must be a string".to_owned()),
-                (other, _) => {
-                    return Err(format!("the `local` plugin has no setting `{other}`"));
-                }
+            if !known.contains(&key.as_str()) {
+                return Err(format!("the `{plugin}` plugin has no setting `{key}`"));
             }
+            let toml::Value::String(text) = value else {
+                return Err(format!("`{key}` must be a string"));
+            };
+            found.insert(key.as_str(), text.as_str());
         }
-        let path = path.ok_or("the `local` plugin needs a `path`")?;
+        Ok(found)
+    }
+
+    fn local(&self, home: &str) -> Result<Storage, String> {
+        let settings = self.string_settings("local", &["path"])?;
+        let path = settings
+            .get("path")
+            .ok_or("the `local` plugin needs a `path`")?;
         let expanded = sietch_rules::expand_home(path, home);
         match sietch_rules::normalize(&expanded) {
             Some(path) if path.starts_with('/') => Ok(Storage::Local { path }),
@@ -99,6 +145,36 @@ impl DestinationConfig {
                 "`path` must be absolute or start with `~/`, not `{path}`"
             )),
         }
+    }
+
+    fn gdrive(&self) -> Result<GdriveConfig, String> {
+        let settings =
+            self.string_settings("gdrive", &["folder", "client_id", "client_secret", "token"])?;
+        let folder = settings.get("folder").copied().unwrap_or(GDRIVE_FOLDER);
+        if folder.is_empty() || folder.contains(['/', '\\', '\'']) || folder.starts_with('.') {
+            return Err(format!(
+                "`folder` must be one folder name, without `/`, `\\` or `'`, not `{folder}`"
+            ));
+        }
+        let client_id = settings.get("client_id").ok_or(
+            "the `gdrive` plugin needs a `client_id`: the OAuth client sietch signs in as",
+        )?;
+        let secret = |key: &str| -> Result<Option<SecretRef>, String> {
+            settings
+                .get(key)
+                .map(|text| {
+                    SecretRef::new(*text)
+                        .map_err(|err| format!("`{key}` must be a secret reference: {err}"))
+                })
+                .transpose()
+        };
+        Ok(GdriveConfig {
+            folder: folder.to_owned(),
+            client_id: (*client_id).to_owned(),
+            client_secret: secret("client_secret")?
+                .ok_or("the `gdrive` plugin needs a `client_secret`, as a secret reference")?,
+            token: secret("token")?,
+        })
     }
 }
 
@@ -614,7 +690,7 @@ action = "exclude"
     }
 
     #[test]
-    fn storage_plugins_other_than_local_are_not_available_yet() {
+    fn storage_plugins_other_than_the_built_in_ones_are_not_available_yet() {
         let err = Config::from_toml(
             "[destination.b2]\nplugin = \"b2\"\nbucket = \"x\"\npassword = \"env://P\"\n",
             HOME,
@@ -623,7 +699,53 @@ action = "exclude"
         assert_eq!(
             messages(&err),
             [
-                "sietch.toml:1: destination `b2`: storage plugin `b2` isn't available: only `local` is built in so far"
+                "sietch.toml:1: destination `b2`: storage plugin `b2` isn't available: `local` and `gdrive` are built in so far"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drive_destination_names_its_client_and_secrets() {
+        let config = Config::from_toml(
+            "[destination.drive]\nplugin = \"gdrive\"\nclient_id = \"id.apps\"\nclient_secret = \"op://v/drive/secret\"\n",
+            HOME,
+        )
+        .unwrap();
+        let storage = config.config.destination[&DestinationId::new("drive").unwrap()]
+            .storage(HOME)
+            .unwrap();
+        let Storage::Gdrive(drive) = &storage else {
+            panic!("{storage:?}");
+        };
+        assert_eq!(drive.folder, GDRIVE_FOLDER);
+        assert_eq!(drive.token, None, "not signed in yet");
+        assert_eq!(storage.secrets().len(), 1);
+
+        let problem = |settings: &str| {
+            messages(
+                &Config::from_toml(
+                    &format!("[destination.d]\nplugin = \"gdrive\"\n{settings}"),
+                    HOME,
+                )
+                .unwrap_err(),
+            )
+        };
+        assert_eq!(
+            problem("client_secret = \"env://S\""),
+            [
+                "sietch.toml:1: destination `d`: the `gdrive` plugin needs a `client_id`: the OAuth client sietch signs in as"
+            ]
+        );
+        assert_eq!(
+            problem("client_id = \"i\"\nclient_secret = \"plain text\""),
+            [
+                "sietch.toml:1: destination `d`: `client_secret` must be a secret reference: invalid secret reference `plain text`: must include a `scheme://` prefix"
+            ]
+        );
+        assert_eq!(
+            problem("client_id = \"i\"\nclient_secret = \"env://S\"\nfolder = \"a/b\""),
+            [
+                "sietch.toml:1: destination `d`: `folder` must be one folder name, without `/`, `\\` or `'`, not `a/b`"
             ]
         );
     }

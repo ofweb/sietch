@@ -232,7 +232,12 @@ impl Pass<'_> {
         ),
         Failure,
     > {
-        let place = access::place(id, config, self.access.home)?;
+        let place = access::place(
+            id,
+            config,
+            self.access.home,
+            &access::resolving(self.access.secrets),
+        )?;
         place
             .storage()
             .info()

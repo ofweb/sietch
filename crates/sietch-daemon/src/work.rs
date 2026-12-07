@@ -1,6 +1,7 @@
 //! Doing a job: a backup, a cleanup or a restore. Runs in a worker process,
 //! so cancelling a job can stop it at once.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -31,6 +32,10 @@ pub struct WorkerInput {
     /// device key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// The secrets reaching the destination takes, by reference, sent the
+    /// same way.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub storage_secrets: BTreeMap<String, String>,
     /// The daemon's time, for the snapshot and for retention.
     pub now: UnixTime,
     pub config_dir: PathBuf,
@@ -76,7 +81,14 @@ pub(crate) fn open(
         .get(id)
         .ok_or_else(|| Failure::new(format!("there is no destination `{id}`")))?;
     let owner = owner.unwrap_or(&input.device);
-    let place = access::place(id, dest, &input.home)?;
+    let secret = |reference: &sietch_types::SecretRef| {
+        input
+            .storage_secrets
+            .get(reference.as_str())
+            .cloned()
+            .ok_or_else(|| format!("the daemon sent no `{reference}`"))
+    };
+    let place = access::place(id, dest, &input.home, &secret)?;
     let password = match (&input.password, owner == &input.device) {
         (Some(password), true) => sietch_secrets::Secret::new(password.clone()),
         (None, true) => access::derived_password(&crate::device_key(&input.config_dir)?, owner),

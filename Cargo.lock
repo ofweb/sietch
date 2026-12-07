@@ -2798,14 +2798,18 @@ dependencies = [
  "sietch-catalog",
  "sietch-config",
  "sietch-daemon",
+ "sietch-os",
  "sietch-proto",
+ "sietch-repo",
  "sietch-rules",
  "sietch-sched",
+ "sietch-secrets",
  "sietch-types",
  "sietch-walk",
  "tempfile",
  "thiserror",
  "toml",
+ "ureq",
 ]
 
 [[package]]
@@ -2877,6 +2881,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
+ "bytesize",
  "getrandom 0.4.3",
  "ignore",
  "rustic_core",

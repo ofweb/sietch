@@ -3,7 +3,13 @@
 use clap::{Args, Subcommand};
 use exn::Exn;
 use sietch_proto::{Request, Response};
-use sietch_types::{DestinationId, DeviceId, SecretRef};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use exn::ResultExt as _;
+use sietch_config::Storage;
+use sietch_repo::{DriveEndpoints, SignIn};
+use sietch_types::{DestinationId, DeviceId, PluginId, SecretRef};
 
 use crate::client::{answer, unexpected};
 use crate::table::Table;
@@ -16,8 +22,12 @@ pub enum DestCommand {
     Ls(LsArgs),
     /// Create the repository in a destination.
     Init(InitArgs),
-    /// Add a folder (a disk or a mounted share) as a destination.
+    /// Add a destination: a folder (a disk or a mounted share) with
+    /// `--path`, or a folder in Google Drive with `--plugin gdrive`.
     Add(AddArgs),
+    /// Sign in to a `gdrive` destination's Google account in the browser,
+    /// and print the token to keep where `token` points.
+    SignIn(SignInArgs),
     /// Remove a destination from the config. Its repository stays.
     Rm(RmArgs),
     /// Print the password that opens a device's repository in a
@@ -60,11 +70,28 @@ pub struct InitArgs {
 
 #[derive(Debug, Args)]
 pub struct AddArgs {
-    /// A name for it, like `usb` or `nas`.
+    /// A name for it, like `usb`, `nas` or `drive`.
     pub destination: DestinationId,
-    /// The folder backups go in: absolute, or starting with `~/`.
+    /// The storage plugin: `local` for a folder, `gdrive` for Google Drive.
+    #[arg(long, default_value = "local")]
+    pub plugin: PluginId,
+    /// `local`: the folder backups go in, absolute or starting with `~/`.
     #[arg(long)]
-    pub path: String,
+    pub path: Option<String>,
+    /// `gdrive`: the folder sietch makes in My Drive [default: sietch]
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// `gdrive`: the OAuth client ID sietch signs in as.
+    #[arg(long)]
+    pub client_id: Option<String>,
+    /// `gdrive`: where that client's secret is kept, like
+    /// `op://vault/sietch-drive/client-secret`.
+    #[arg(long)]
+    pub client_secret: Option<SecretRef>,
+    /// `gdrive`: where this device's sign-in token is kept, once `sietch
+    /// dest sign-in` has printed it.
+    #[arg(long)]
+    pub token: Option<SecretRef>,
     /// Where this device's repository password is kept, like
     /// `op://vault/sietch-usb/password` or `env://USB_PASSWORD`
     /// [default: one derived from the device key; `sietch dest password`
@@ -77,6 +104,15 @@ pub struct AddArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SignInArgs {
+    /// The `gdrive` destination, as named in the config.
+    pub destination: DestinationId,
+    /// Only print the address to open, instead of opening a browser.
+    #[arg(long)]
+    pub no_browser: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct RmArgs {
     /// The destination, as named in the config.
     pub destination: DestinationId,
@@ -85,9 +121,29 @@ pub struct RmArgs {
     pub json: bool,
 }
 
+impl AddArgs {
+    fn settings(&self) -> BTreeMap<String, String> {
+        [
+            ("path", self.path.clone()),
+            ("folder", self.folder.clone()),
+            ("client_id", self.client_id.clone()),
+            (
+                "client_secret",
+                self.client_secret.as_ref().map(ToString::to_string),
+            ),
+            ("token", self.token.as_ref().map(ToString::to_string)),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+        .collect()
+    }
+}
+
 impl DestCommand {
-    pub fn request(&self) -> Request {
-        match self {
+    /// What this command asks the daemon; `sign-in` runs here instead,
+    /// where the browser is.
+    pub fn request(&self) -> Option<Request> {
+        Some(match self {
             Self::Ls(_) => Request::DestList,
             Self::Init(args) => Request::DestInit {
                 destination: args.destination.clone(),
@@ -95,9 +151,11 @@ impl DestCommand {
             },
             Self::Add(args) => Request::DestAdd {
                 destination: args.destination.clone(),
-                path: args.path.clone(),
+                plugin: args.plugin.clone(),
+                settings: args.settings(),
                 password: args.password.clone(),
             },
+            Self::SignIn(_) => return None,
             Self::Rm(args) => Request::DestRemove {
                 destination: args.destination.clone(),
             },
@@ -105,7 +163,7 @@ impl DestCommand {
                 destination: args.destination.clone(),
                 device: args.device.clone(),
             },
-        }
+        })
     }
 
     fn json(&self) -> bool {
@@ -115,12 +173,19 @@ impl DestCommand {
             Self::Add(args) => args.json,
             Self::Rm(args) => args.json,
             Self::Password(args) => args.json,
+            Self::SignIn(_) => false,
         }
     }
 }
 
 pub fn run(env: &Env, command: &DestCommand) -> Result<(), Exn<CliError>> {
-    let response = answer(env, command.request())?;
+    let request = match command {
+        DestCommand::SignIn(args) => return sign_in(env, args),
+        command => command
+            .request()
+            .expect("every other command asks the daemon"),
+    };
+    let response = answer(env, request)?;
     match (&response, command) {
         (Response::Destinations { destinations }, _) => {
             if command.json() {
@@ -195,5 +260,49 @@ pub fn run(env: &Env, command: &DestCommand) -> Result<(), Exn<CliError>> {
         ),
         _ => return Err(unexpected(&response)),
     }
+    Ok(())
+}
+
+/// Signs in to Google Drive here, where the browser is: the token never
+/// passes through the daemon, and sietch never writes it anywhere.
+fn sign_in(env: &Env, args: &SignInArgs) -> Result<(), Exn<CliError>> {
+    let loaded = env.read_config()?.load()?;
+    let id = &args.destination;
+    let dest = loaded
+        .config
+        .destination
+        .get(id)
+        .ok_or_else(|| CliError::new(format!("there is no destination `{id}`")))?;
+    let storage = dest
+        .storage(&env.home)
+        .map_err(|problem| CliError::new(format!("destination `{id}`: {problem}")))?;
+    let Storage::Gdrive(drive) = storage else {
+        return Err(CliError::new(format!(
+            "destination `{id}` isn't in Google Drive: only `gdrive` destinations sign in"
+        ))
+        .into());
+    };
+    let secret = sietch_secrets::Resolver::new(sietch_secrets::Env::process())
+        .resolve(&drive.client_secret)
+        .or_raise(|| CliError::new(format!("can't read `{}`", drive.client_secret)))?;
+    let sign_in =
+        SignIn::start(DriveEndpoints::from_env(), &drive.client_id).map_err(CliError::new)?;
+    eprintln!(
+        "Sign in to the Google account for `{id}`, and allow sietch to see the files it \
+         creates:\n\n    {}\n",
+        sign_in.url()
+    );
+    if !args.no_browser && sietch_os::open_in_browser(sign_in.url()).is_err() {
+        eprintln!("(No browser opened: open the address above.)");
+    }
+    let token = sign_in
+        .finish(secret.expose(), Duration::from_secs(300))
+        .map_err(CliError::new)?;
+    eprintln!(
+        "Signed in. The token below lets this device reach `{id}`: keep it in your password \
+         manager and point `token` at it (`token = \"op://...\"` in [destination.{id}]). sietch \
+         doesn't store it.\n"
+    );
+    println!("{token}");
     Ok(())
 }

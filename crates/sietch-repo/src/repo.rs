@@ -7,8 +7,10 @@ use rustic_core::{
     RepositoryOptions, RusticError, repofile::ConfigFile,
 };
 
+use sietch_types::SecretRef;
+
 use crate::{
-    LocalStorage,
+    DriveEndpoints, DriveSettings, DriveStorage, LocalStorage,
     backend::StorageBackend,
     storage::{Storage, StorageError, StoragePath},
 };
@@ -79,12 +81,29 @@ impl Destination {
         Self { storage }
     }
 
-    /// The storage a destination's config describes. Every plugin but
-    /// `local` comes with the plugin host (ADR 0008).
-    pub fn from_config(storage: &sietch_config::Storage) -> Self {
-        match storage {
+    /// The storage a destination's config describes, with `secret` reading
+    /// the secrets it takes. Plugins other than the built-in ones come with
+    /// the plugin host (ADR 0008).
+    pub fn from_config(
+        storage: &sietch_config::Storage,
+        secret: &dyn Fn(&SecretRef) -> Result<String, String>,
+    ) -> Result<Self, String> {
+        Ok(match storage {
             sietch_config::Storage::Local { path } => Self::new(Arc::new(LocalStorage::new(path))),
-        }
+            sietch_config::Storage::Gdrive(drive) => {
+                let token = drive.token.as_ref().ok_or(
+                    "this device hasn't signed in to Google Drive: `sietch dest sign-in` does, \
+                     and prints the token to set as `token`",
+                )?;
+                Self::new(Arc::new(DriveStorage::new(DriveSettings {
+                    folder: drive.folder.clone(),
+                    client_id: drive.client_id.clone(),
+                    client_secret: secret(&drive.client_secret)?,
+                    refresh_token: secret(token)?,
+                    endpoints: DriveEndpoints::from_env(),
+                })))
+            }
+        })
     }
 
     pub fn location(&self) -> String {
@@ -124,17 +143,26 @@ impl Destination {
         }
         let credentials = Credentials::password(password);
         let repo = self.repository()?;
+        let pack_size = self
+            .storage
+            .pack_size()
+            .and_then(|size| u32::try_from(size).ok());
         let repo = match like {
-            None => repo.init(
-                &credentials,
-                &KeyOptions::default(),
-                &ConfigOptions::default(),
-            ),
+            None => {
+                let mut options = ConfigOptions::default();
+                options.set_datapack_size =
+                    pack_size.map(|size| bytesize::ByteSize::b(size.into()));
+                repo.init(&credentials, &KeyOptions::default(), &options)
+            }
             Some(like) => {
                 let mut config: ConfigFile = like.repo.config().clone();
-                // The same settings, but a repository of its own.
+                // The same settings, but a repository of its own, with the
+                // pack size this storage wants.
                 config.id = Id::random().into();
                 config.append_only = None;
+                if pack_size.is_some() {
+                    config.datapack_size = pack_size;
+                }
                 repo.init_with_config(&credentials, &KeyOptions::default(), config)
             }
         }
@@ -207,6 +235,12 @@ impl Repo {
 
     pub fn location(&self) -> &str {
         &self.location
+    }
+
+    /// The size data packs start at, when it isn't rustic's default.
+    #[cfg(test)]
+    pub(crate) fn datapack_size(&self) -> Option<u32> {
+        self.repo.config().datapack_size
     }
 
     pub fn chunker_params(&self) -> ChunkerParams {

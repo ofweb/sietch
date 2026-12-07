@@ -28,6 +28,9 @@ const CHUNK: usize = 8 * 1024 * 1024;
 /// Parents asked about in one listing query.
 const PARENTS_PER_QUERY: usize = 40;
 const ATTEMPTS: u32 = 7;
+/// Data packs start at this size, against rustic's 32 MiB: Drive takes a
+/// few new files a second, and lists a thousand at a time.
+const PACK_SIZE: u64 = 128 * 1024 * 1024;
 
 /// Where Drive's API is: Google's, or a fake server in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +53,13 @@ impl DriveEndpoints {
             auth: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
             retry_delay: Duration::from_secs(1),
         }
+    }
+
+    /// Google's, or the fake server `SIETCH_TEST_GDRIVE_URL` names: how
+    /// end-to-end tests reach one.
+    pub fn from_env() -> Self {
+        std::env::var("SIETCH_TEST_GDRIVE_URL")
+            .map_or_else(|_| Self::google(), |url| Self::at(&url))
     }
 
     /// A fake server's: everything under `base`, retried at once.
@@ -688,6 +698,10 @@ impl Storage for DriveStorage {
         Ok(())
     }
 
+    fn pack_size(&self) -> Option<u64> {
+        Some(PACK_SIZE)
+    }
+
     /// Moves the file to Drive's trash: a mistake, or a device broken into,
     /// can be undone for 30 days.
     fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
@@ -995,6 +1009,7 @@ mod tests {
             .device(&sietch_types::DeviceId::new("laptop").unwrap())
             .unwrap();
         let repo = dest.init("pw", None).unwrap();
+        assert_eq!(repo.datapack_size(), Some(128 * 1024 * 1024));
         repo.backup(
             &BackupRequest {
                 plan: PlanId::new("docs").unwrap(),

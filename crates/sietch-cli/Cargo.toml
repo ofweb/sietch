@@ -19,6 +19,9 @@ exn.workspace = true
 jiff = { workspace = true, features = ["default"] }
 sietch-config.workspace = true
 sietch-daemon.workspace = true
+sietch-os.workspace = true
+sietch-repo.workspace = true
+sietch-secrets.workspace = true
 sietch-proto.workspace = true
 sietch-rules.workspace = true
 sietch-sched.workspace = true
@@ -30,5 +33,7 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+sietch-repo = { workspace = true, features = ["fake-gdrive"] }
+ureq.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true

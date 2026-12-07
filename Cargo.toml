@@ -60,6 +60,8 @@ zeroize = "1.9"
 # Google Drive (M6): a blocking client, as the storage interface is blocking.
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 base64 = "0.23"
+# The version rustic uses, for its pack sizes.
+bytesize = "2.3"
 # The fake Drive server tests run against.
 tiny_http = "0.12"
 
