@@ -187,6 +187,7 @@ impl<'de> Deserialize<'de> for Schedule {
 
 /// What a device remembers about a plan's runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct History {
     /// When the last run started, whatever its outcome.
     pub last_attempt: Option<UnixTime>,
@@ -196,6 +197,7 @@ pub struct History {
 
 /// When a plan runs next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "at", rename_all = "snake_case")]
 pub enum Next {
     /// The schedule is `manual`.

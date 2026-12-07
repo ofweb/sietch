@@ -121,6 +121,13 @@ impl DeviceKey {
         hex::encode(derive(&self.seed, &info))
     }
 
+    /// The web UI's session cookie on this computer. Derived, so it
+    /// survives the daemon restarting and never needs storing; a browser
+    /// gets it by signing in with a one-time link.
+    pub fn ui_session(&self) -> String {
+        hex::encode(derive(&self.seed, b"web ui session v1"))
+    }
+
     /// Opens what [`seal_to`] sealed to this device with the same
     /// `context`.
     pub fn unseal(&self, sealed: &[u8], context: &[u8]) -> Result<Vec<u8>, KeyError> {

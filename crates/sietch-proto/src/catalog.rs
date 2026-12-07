@@ -9,6 +9,7 @@ use crate::Failure;
 
 /// A path as a plan's latest run holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CatalogEntry {
     pub plan: PlanId,
     pub path: String,
@@ -24,6 +25,7 @@ pub struct CatalogEntry {
 /// One version of a path: what it was, and from which run until which run
 /// it was current.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileVersion {
     pub plan: PlanId,
     pub path: String,
@@ -47,6 +49,7 @@ pub struct FileVersion {
 
 /// What `sync` did with one destination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DestinationSync {
     pub destination: DestinationId,
     /// This device's records written to it.
@@ -62,6 +65,7 @@ pub struct DestinationSync {
 
 /// What `sync` did with one device's records in one destination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceSync {
     pub device: DeviceId,
     /// The last record applied, after the sync.

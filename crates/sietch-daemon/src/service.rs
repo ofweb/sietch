@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use sietch_proto::Failure;
 use sietch_secrets::{Env, Resolver};
 use sietch_store::Store;
-use tokio::net::UnixListener;
+use tokio::net::{TcpListener, UnixListener};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -16,6 +16,7 @@ use tokio::time::MissedTickBehavior;
 use crate::core::Core;
 use crate::host::{Host, SystemHost, TestHost};
 use crate::runner::ProcessRunner;
+use crate::web::{self, UiAuth};
 use crate::{Paths, server};
 
 /// How many jobs run at once, on different destinations.
@@ -122,6 +123,29 @@ async fn serve(paths: Paths) -> Result<(), Failure> {
     result
 }
 
+/// The port the web UI is on when nothing else has it. Another user's
+/// daemon on the same computer gets a free one; `sietch ui` always knows
+/// which.
+const UI_PORT: u16 = 7457;
+
+/// 127.0.0.1 only: other computers reach it through `tailscale serve`
+/// (later). `SIETCH_UI_LISTEN` names another address, `127.0.0.1:0` for any
+/// free port.
+async fn web_listener() -> Result<TcpListener, Failure> {
+    if let Some(addr) = std::env::var_os("SIETCH_UI_LISTEN") {
+        let addr = addr.to_string_lossy().into_owned();
+        return TcpListener::bind(&addr)
+            .await
+            .map_err(io_failure(format!("can't listen on {addr}")));
+    }
+    match TcpListener::bind(("127.0.0.1", UI_PORT)).await {
+        Ok(listener) => Ok(listener),
+        Err(_) => TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(io_failure("can't listen on 127.0.0.1".to_owned())),
+    }
+}
+
 async fn main_loop<H: Host>(
     host: H,
     runner: ProcessRunner,
@@ -141,7 +165,20 @@ async fn main_loop<H: Host>(
         to_core.clone(),
         LIMIT,
     )?;
-    tokio::spawn(server::serve(listener, to_core));
+    tokio::spawn(server::serve(listener, to_core.clone()));
+    match web_listener().await {
+        Ok(web) => {
+            let addr = web
+                .local_addr()
+                .map_err(|err| crate::failure("can't serve the web UI", &err))?;
+            let session = crate::device_key(&paths.config_dir)?.ui_session();
+            let auth = Arc::new(UiAuth::new(addr, session));
+            core.set_ui(Arc::clone(&auth));
+            tokio::spawn(web::serve(web, auth, to_core, core.changes()));
+            eprintln!("sietch web UI on http://{addr} (`sietch ui` signs a browser in)");
+        }
+        Err(failure) => eprintln!("no web UI: {}", failure.one_line()),
+    }
     let stop_failed = |err| crate::failure("can't listen for signals", &err);
     let mut terminate = signal(SignalKind::terminate()).map_err(stop_failed)?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(stop_failed)?;

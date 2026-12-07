@@ -9,6 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 chacha20poly1305.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
@@ -19,3 +20,7 @@ sha2.workspace = true
 sietch-types.workspace = true
 thiserror.workspace = true
 x25519-dalek.workspace = true
+
+[features]
+# The protocol's TypeScript types for the web UI (`sietch-proto::typescript`).
+ts = ["dep:ts-rs", "sietch-types/ts"]

@@ -22,3 +22,4 @@ four-digit number and add a row to the index below.
 | [0010](0010-records-keys-and-sync.md) | Records, device keys and sync as built | accepted; trust and layout superseded by 0011 | 2026-12-06 |
 | [0011](0011-devices-and-read-keys.md) | Devices, pairing and read keys | accepted | 2026-12-07 |
 | [0012](0012-google-drive.md) | Google Drive as a destination | accepted | 2026-12-07 |
+| [0013](0013-web-ui-api-and-sign-in.md) | The web UI's API, sign-in and live updates | accepted | 2026-12-07 |

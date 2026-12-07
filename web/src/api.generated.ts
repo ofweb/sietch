@@ -1,0 +1,405 @@
+// Generated from `sietch-proto` by `cargo test -p sietch-web`; don't edit.
+// `SIETCH_UPDATE_GENERATED=1 cargo test -p sietch-web` writes it again.
+
+/* eslint-disable */
+
+export type Blocked = { "reason": "paused" } | { "reason": "limit" } | { "reason": "destination_busy", destination: DestinationId, } | { "reason": "unmet", unmet: Unmet, } | { "reason": "behind" };
+
+export type ByteSize = number;
+
+export type CatalogEntry = { plan: PlanId, path: string, kind: FileKind, size: ByteSize, mtime?: UnixTime | null, 
+/**
+ * The run this version was first backed up in, and when it started.
+ */
+since_run: number, since: UnixTime, };
+
+export type Change = { "change": "status" } | { "change": "queue" } | { "change": "devices" } | { "change": "destinations" } | { "change": "config" } | { "change": "progress", job: JobId, progress: ProgressView, } | { "change": "lagged" };
+
+export type Conditions = { ac_power: boolean | null, metered: boolean | null, };
+
+export type ConfigFileView = { 
+/**
+ * Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
+ */
+path: string, text: string, 
+/**
+ * When another device's file was published.
+ */
+edited_at?: UnixTime | null, };
+
+export type ConfigView = { device: DeviceId, 
+/**
+ * What `~` stands for in them, here.
+ */
+home: string, 
+/**
+ * `sietch.toml` first, then `conf.d/` by name.
+ */
+files: Array<ConfigFileView>, };
+
+export type DestinationId = string;
+
+export type DestinationSync = { destination: DestinationId, 
+/**
+ * This device's records written to it.
+ */
+published: number, 
+/**
+ * Each device whose records it holds.
+ */
+devices?: Array<DeviceSync>, 
+/**
+ * Why it couldn't be read or written; the other destinations still
+ * were.
+ */
+problem?: Failure | null, };
+
+export type DestinationView = { name: DestinationId, plugin: string, 
+/**
+ * The plugin's settings, as written in the config.
+ */
+settings: { [key in string]?: JsonValue }, location: string, 
+/**
+ * `ready`, `empty` or `unreachable`.
+ */
+state: string, problem?: string | null, };
+
+export type DeviceId = string;
+
+export type DeviceSync = { device: DeviceId, 
+/**
+ * The last record applied, after the sync.
+ */
+position?: number | null, 
+/**
+ * Records applied in this sync.
+ */
+applied: number, 
+/**
+ * Why the next record wasn't applied: the device's records stop
+ * there until it is resolved.
+ */
+problem?: string | null, 
+/**
+ * Why the device's records (or the latest of them) don't count: it
+ * isn't a member of the setup, or it was removed. Not a problem to
+ * fix on this device.
+ */
+ignored?: string | null, };
+
+export type DeviceView = { device: DeviceId, 
+/**
+ * The device whose word it is trusted on: this one for a device it
+ * paired with itself.
+ */
+via?: DeviceId | null, 
+/**
+ * The device answering.
+ */
+this?: boolean, 
+/**
+ * When its latest record was written.
+ */
+seen_at?: UnixTime | null, sietch_version?: string | null, removed_at?: UnixTime | null, 
+/**
+ * The devices that removed it.
+ */
+removed_by?: Array<DeviceId>, 
+/**
+ * It hasn't been heard from for a while: it may be off, or broken.
+ */
+stale?: boolean, plans: number, 
+/**
+ * Plans whose latest run failed.
+ */
+failing: number, 
+/**
+ * Plans that haven't succeeded for a while after they were due.
+ */
+stale_plans: number, };
+
+export type DevicesView = { now: UnixTime, devices: Array<DeviceView>, 
+/**
+ * Invites this device made that weren't used yet.
+ */
+invited?: Array<DeviceId>, };
+
+export type Envelope = { protocol: number, request: Request, };
+
+export type Event = { "event": "queued", job: JobId, already_waiting: boolean, } | { "event": "started", job: JobId, } | { "event": "progress", job: JobId, progress: ProgressView, };
+
+export type Failure = { message: string, causes?: Array<string>, };
+
+export type FileKind = "file" | "dir" | "symlink" | "other";
+
+export type FileVersion = { plan: PlanId, path: string, kind: FileKind, size: ByteSize, mtime?: UnixTime | null, 
+/**
+ * A hash of the content's chunks: equal for equal content.
+ */
+content?: string | null, since_run: number, since: UnixTime, 
+/**
+ * The snapshot of the run it was first backed up in.
+ */
+snapshot: string, 
+/**
+ * The run that no longer had it, unchanged; `None` while it's current.
+ */
+until_run?: number | null, until?: UnixTime | null, };
+
+export type InboxItem = { "kind": "config_problem", device: DeviceId, problem: Failure, } | { "kind": "plan_failed", device: DeviceId, plan: PlanId, failures: number, last_success?: UnixTime | null, error?: Failure | null, } | { "kind": "plan_stale", device: DeviceId, plan: PlanId, last_success?: UnixTime | null, } | { "kind": "device_stale", device: DeviceId, seen_at?: UnixTime | null, };
+
+export type InboxView = { now: UnixTime, 
+/**
+ * The most pressing first: broken config, failing plans, then stale
+ * ones.
+ */
+items: Array<InboxItem>, };
+
+export type JobId = number;
+
+export type JobKind = { "kind": "run", plan: PlanId, } | { "kind": "cleanup", plan: PlanId, dry_run: boolean, } | { "kind": "restore", snapshot: string, 
+/**
+ * Whose snapshot: another device's, read with the key it sealed
+ * for this one. This device's if not given.
+ */
+device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | null, paths?: Array<string>, to: string, };
+
+export type JobPriority = "urgent" | "normal" | "background";
+
+export type JobResult = { "result": "run" } & RunSummary | { "result": "cleanup" } & PlanCleanup | { "result": "restore" } & RestoreSummary;
+
+export type JobState = "waiting" | "running" | "succeeded" | "incomplete" | "failed" | "cancelled";
+
+export type JobView = { id: JobId, priority: JobPriority, queued_as: JobPriority, state: JobState, 
+/**
+ * Waiting: its position within its priority, from 1.
+ */
+position?: number | null, 
+/**
+ * Waiting: why it hasn't started.
+ */
+blocked?: Blocked | null, 
+/**
+ * It was running when the daemon stopped, and starts again.
+ */
+interrupted?: boolean, 
+/**
+ * Running: someone cancelled it, and it's stopping.
+ */
+cancelling?: boolean, created_at: UnixTime, started_at?: UnixTime | null, finished_at?: UnixTime | null, progress?: ProgressView | null, result?: JobResult | null, error?: Failure | null, } & ({ "kind": "run", plan: PlanId, } | { "kind": "cleanup", plan: PlanId, dry_run: boolean, } | { "kind": "restore", snapshot: string, 
+/**
+ * Whose snapshot: another device's, read with the key it sealed
+ * for this one. This device's if not given.
+ */
+device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | null, paths?: Array<string>, to: string, });
+
+export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
+
+export type ListedSnapshot = { destination: DestinationId, id: string, time: UnixTime, host: string, 
+/**
+ * The plan it was made for, from its `sietch:plan=` tag. Snapshots
+ * made by plain restic have none.
+ */
+plan: PlanId | null, paths: Array<string>, files: number, size: ByteSize, 
+/**
+ * What the destination grew by when it was made.
+ */
+added: ByteSize, };
+
+export type Move = "up" | "down" | "next" | "end";
+
+export type Next = { "kind": "manual" } | { "kind": "now" } | { "kind": "at", "at": UnixTime };
+
+export type PlanCleanup = { plan: PlanId, destination: DestinationId, retention: Retention, kept: Array<SnapshotInfo>, removed: Array<SnapshotInfo>, 
+/**
+ * Data no snapshot uses any more, marked now and deleted by a cleanup
+ * a day or more later: a backup running meanwhile may still be about
+ * to use it.
+ */
+marked: ByteSize, 
+/**
+ * Data marked by an earlier cleanup and deleted now.
+ */
+deleted: ByteSize, 
+/**
+ * Nothing was changed: this is what a cleanup would do.
+ */
+dry_run: boolean, };
+
+export type PlanId = string;
+
+export type PlanView = { plan: PlanId, destination: DestinationId, schedule: string, last_attempt?: UnixTime | null, last_success?: UnixTime | null, 
+/**
+ * Failed runs since the last success.
+ */
+failures: number, next: Next, 
+/**
+ * Its waiting or running job.
+ */
+job?: JobView | null, 
+/**
+ * Why its last run failed, if it did.
+ */
+last_error?: Failure | null, 
+/**
+ * It has gone a day past due without a success.
+ */
+stale?: boolean, };
+
+export type PluginId = string;
+
+export type ProgressView = { files_read: number, bytes_read: ByteSize, 
+/**
+ * The path being read.
+ */
+current: string, };
+
+export type QueueView = { paused: boolean, running: Array<JobView>, 
+/**
+ * In the order they'll start.
+ */
+waiting: Array<JobView>, 
+/**
+ * Newest first.
+ */
+finished: Array<JobView>, };
+
+export type Reply = { "event": Event } | { "done": Response } | { "error": Failure };
+
+export type Request = { "request": "status", device?: DeviceId | null, } | { "request": "queue" } | { "request": "enqueue", job: JobKind, 
+/**
+ * Instead of the job's own priority.
+ */
+priority?: JobPriority | null, wait: boolean, } | { "request": "wait", job: JobId, } | { "request": "move", job: JobId, to: Move, } | { "request": "prioritize", job: JobId, priority: JobPriority, } | { "request": "cancel", job: JobId, } | { "request": "retry", job: JobId, } | { "request": "pause" } | { "request": "resume" } | { "request": "dest_list" } | { "request": "dest_init", destination: DestinationId, new_chunker_params: boolean, } | { "request": "dest_add", destination: DestinationId, plugin: PluginId, settings: { [key in string]?: string }, 
+/**
+ * Without one, the device derives its own.
+ */
+password?: SecretRef | null, } | { "request": "dest_remove", destination: DestinationId, } | { "request": "snapshots", plan?: PlanId | null, destination?: DestinationId | null, 
+/**
+ * Another device's snapshots, read with the key it sealed for this
+ * one.
+ */
+device?: DeviceId | null, } | { "request": "dest_password", destination: DestinationId, device?: DeviceId | null, } | { "request": "sync" } | { "request": "ls", 
+/**
+ * Absolute; `/` if not given.
+ */
+path?: string | null, plan?: PlanId | null, 
+/**
+ * This device if not given.
+ */
+device?: DeviceId | null, } | { "request": "history", path: string, plan?: PlanId | null, device?: DeviceId | null, } | { "request": "invite", device: DeviceId, } | { "request": "join", 
+/**
+ * The invite's text, as `sietch invite` wrote it.
+ */
+invite: string, 
+/**
+ * Where a destination is on this computer, when not where the
+ * invite says.
+ */
+paths?: { [key in DestinationId]?: string }, 
+/**
+ * How this computer gets a destination's password, when not as
+ * the invite says.
+ */
+passwords?: { [key in DestinationId]?: SecretRef }, } | { "request": "devices" } | { "request": "device_remove", device: DeviceId, } | { "request": "config_show", device?: DeviceId | null, } | { "request": "config_set", 
+/**
+ * `sietch.toml` or `conf.d/<name>.toml`.
+ */
+path: string, text: string, } | { "request": "plan_add", plan: PlanId, destination: DestinationId, 
+/**
+ * As in the config: `hourly`, `daily 03:00`, `manual`, ...
+ */
+schedule: string, 
+/**
+ * Such as `~/Documents`.
+ */
+folders?: Array<string>, } | { "request": "inbox" } | { "request": "ui_link" };
+
+export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
+/**
+ * The destination whose chunker settings it reuses.
+ */
+chunker_params_from?: DestinationId | null, } | { "response": "config_changed", file: string, } | { "response": "snapshots", snapshots: Array<ListedSnapshot>, 
+/**
+ * Destinations that couldn't be read; the others' snapshots are
+ * still listed.
+ */
+problems?: Array<Failure>, } | { "response": "synced", destinations: Array<DestinationSync>, } | { "response": "listing", device: DeviceId, path: string, entries: Array<CatalogEntry>, } | { "response": "history", device: DeviceId, path: string, versions: Array<FileVersion>, } | { "response": "invited", device: DeviceId, invite: string, } | { "response": "joined", device: DeviceId, inviter: DeviceId, file: string, } | { "response": "password", destination: DestinationId, device: DeviceId, 
+/**
+ * Where the repository is, for `restic -r`.
+ */
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "inbox" } & InboxView | { "response": "ui_link", url: string, } | { "response": "ok" };
+
+export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
+
+export type Retention = { last?: number | null, hourly?: number | null, daily?: number | null, weekly?: number | null, monthly?: number | null, yearly?: number | null, };
+
+export type RunSummary = { plan: PlanId, destination: DestinationId, 
+/**
+ * The run's number in the catalog: this device's runs count up from 1.
+ */
+run?: number | null, 
+/**
+ * Paths the walk couldn't read, so the snapshot is without them.
+ */
+unreadable?: Array<Unreadable>, snapshot: string, parent: string | null, host: string, paths: Array<string>, files_new: number, files_changed: number, files_unmodified: number, dirs: number, 
+/**
+ * Files opened and read: new and changed ones.
+ */
+files_read: number, bytes_read: ByteSize, 
+/**
+ * What the destination grew by, before compression.
+ */
+data_added: ByteSize, 
+/**
+ * Selected paths that disappeared before they were backed up.
+ */
+vanished: number, 
+/**
+ * Paths that couldn't be read for another reason.
+ */
+errors: number, };
+
+export type SecretRef = string;
+
+export type SnapshotInfo = { id: string, time: UnixTime, host: string, 
+/**
+ * The plan it was made for, from its `sietch:plan=` tag. Snapshots
+ * made by plain restic have none.
+ */
+plan: PlanId | null, paths: Array<string>, files: number, size: ByteSize, 
+/**
+ * What the destination grew by when it was made.
+ */
+added: ByteSize, };
+
+export type StatusView = { now: UnixTime, 
+/**
+ * This device, as the catalog knows it.
+ */
+device: DeviceId, 
+/**
+ * Jobs wait until the device has read its own records, so its next
+ * ones follow on.
+ */
+reading_own_records?: boolean, 
+/**
+ * Another device's status, from its records: when the latest was
+ * written.
+ */
+other_device?: boolean, seen_at?: UnixTime | null, 
+/**
+ * The other device hasn't been heard from for a while.
+ */
+stale?: boolean, paused: boolean, conditions: Conditions, plans: Array<PlanView>, 
+/**
+ * The config can't be read: the daemon keeps using the last one that
+ * could, if any.
+ */
+config_problem?: Failure | null, };
+
+export type UnixTime = number;
+
+export type Unmet = { "ac_power": { wanted: boolean, } } | { "metered": { wanted: boolean, } };
+
+export type Unreadable = { path: string, error: string, };

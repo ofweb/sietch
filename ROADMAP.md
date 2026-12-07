@@ -48,49 +48,47 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-- **M7: Getting things back.** Browse any device's files and versions,
-  compare two versions of a file or folder, restore onto this computer in
-  place with confirmation (M5 restores another device's snapshots into a new
-  folder with `--device`), and `sietch dump` for a file or a folder as
-  zip/tar.
-  *Done when:* a test restores every version of a file of device B onto
-  device A, with B's daemon stopped, and each matches what B had at that run;
-  a folder comparison lists exactly the files added, removed and changed; and
-  `dump` produces a zip with the right contents.
+The milestones after the web UI each bring their own screens, mocked up
+first and reviewed as screenshots in the pull request.
+
+- **M7: Getting things back.** Browse any device's files and versions, compare
+  two versions of a file or folder, restore onto this computer in place with
+  confirmation (M5 restores another device's snapshots into a new folder with
+  `--device`), and `sietch dump` for a file or a folder as zip/tar. With its
+  screens: browsing every device's files with history, comparison, download
+  and restore.
+  *Done when:* a test restores every version of a file of device B onto device
+  A, with B's daemon stopped, and each matches what B had at that run; a
+  folder comparison lists exactly the files added, removed and changed; and
+  `dump` produces a zip with the right contents; Playwright tests find a file
+  of another device and restore an older version of it.
+- **M11: The web UI: rules.** The Rules page (list and preview side by side,
+  the editor with a WASM preview, explain, tests, review before save, config
+  history).
+  *Done when:* Playwright tests edit a rule and see the preview change, a
+  failing rule test blocks the save, and undo restores the previous config,
+  with screenshots reviewed as in M10.
 - **M8: Receiving.** Receive rules (`[[receive]]`: from which device, which
   files, into which folder) and one-off copies (`sietch copy <device>:<path>
   <folder>`). Copies are restored from the backups, kept read-only, updated
-  when their home device backs up a new version, never overwrite a local
-  file, and are left out of this device's own backups.
+  when their home device backs up a new version, never overwrite a local file,
+  and are left out of this device's own backups. With its screens: receive
+  rules and "copy to this computer".
   *Done when:* a test receives B's `Photos` on A; after B changes, adds and
   deletes photos and backs up, A's copies follow; a local file in the way is
   left alone and reported; A's own backups don't contain the copies; and all
-  of it works with B stopped.
+  of it works with B stopped; a Playwright test sets up a receive.
 - **M9: Safety and notifications.** Mass-change detection (a run where a large
   share of files changed or became unreadable is held and raises an alert),
   alerts as records, the inbox (deduplicated, with actions), scheduled checks
-  (each device of its own repositories), desktop notifications and healthchecks pings.
-  (Local destinations can't protect against ransomware; add-only storage
-  comes with storage plugins in M12.)
+  (each device of its own repositories), desktop notifications and
+  healthchecks pings. With its screens: the Inbox's alerts and actions. (Local
+  destinations can't protect against ransomware; add-only storage comes with
+  storage plugins in M12.)
   *Done when:* a test overwrites a folder with random bytes on A: the run is
   held, B's inbox shows the alert, and cleanup keeps every snapshot before the
-  held run until it is released; a failing plan raises one inbox item, not
-  one per run; and a fake healthchecks server receives the pings.
-- **M10: The web UI: status.** The React app embedded in the binary, the event
-  socket, generated API types, the Overview (every device and its plans), the
-  Devices and Destinations pages, the Queue, the Inbox, and first-run setup.
-  Mockups first, as screenshots in the pull request.
-  *Done when:* Playwright tests drive each page against a test daemon with
-  two simulated devices, covering empty, loading, error and populated states
-  in light and dark and at phone width, and the screenshots are reviewed.
-- **M11: The web UI: rules, files and receiving.** The Rules page (list and
-  preview side by side, the editor with a WASM preview, explain, tests,
-  review before save, config history), browsing every device's files with
-  history, comparison, download and restore, and receive rules with "copy to
-  this computer".
-  *Done when:* Playwright tests edit a rule and see the preview change, find
-  a file of another device and restore an older version of it, and set up a
-  receive, with screenshots reviewed as in M10.
+  held run until it is released; a failing plan raises one inbox item, not one
+  per run; and a fake healthchecks server receives the pings.
 - **M12: Plugins and remote storage.** The WASM plugin host, the SDK, a
   template and a test host; the `storage` world and the B2 plugin with
   add-only keys per device; 1Password and ntfy become shipped plugins;
@@ -128,6 +126,17 @@ and finds what tests miss, but no milestone depends on it.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M10: The web UI: status.** `sietch ui` opens the web UI, served by the
+  daemon on `127.0.0.1` and signed in with a one-time link
+  ([ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md)). It has the
+  Overview (every device and its plans, Back up now), the Queue (live
+  progress, move, cancel, retry, pause), the Inbox (failed and overdue plans,
+  stale devices, config problems), Devices (invite, join, remove),
+  Destinations (folders and Google Drive) and first-run setup, in light and
+  dark and at phone width. The API types are generated from the protocol.
+  New: `sietch ui`, `sietch inbox`, `sietch plans add`. Playwright drives
+  every page and state against the real binary with three computers.
 
 - **M6: Google Drive.** A `gdrive` destination: a folder in My Drive reached
   through sietch's own Drive v3 client

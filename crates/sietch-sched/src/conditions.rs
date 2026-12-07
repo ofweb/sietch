@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// A plan's `when = { ... }`: the device state it needs to run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct When {
     /// `true`: only on AC power.
@@ -19,6 +20,7 @@ pub struct When {
 /// The device's state as far as it is known. `None` is unknown: a computer
 /// without a battery, or without NetworkManager.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Conditions {
     pub ac_power: Option<bool>,
     pub metered: Option<bool>,
@@ -26,6 +28,7 @@ pub struct Conditions {
 
 /// A condition that isn't met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Unmet {
     AcPower { wanted: bool },

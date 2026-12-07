@@ -302,6 +302,35 @@ pub fn dest_add(
     edit(paths, main, &new)
 }
 
+pub fn plan_add(
+    paths: &Paths,
+    plan: &PlanId,
+    destination: &DestinationId,
+    schedule: &str,
+    folders: &[String],
+) -> Result<Response, Failure> {
+    let files = read_sources(&paths.config_dir, &paths.home)?;
+    if files
+        .iter()
+        .any(|(_, text)| sietch_config::defines_plan(text, plan.as_str()))
+    {
+        return Err(Failure::new(format!(
+            "plan `{plan}` already exists; nothing changed"
+        )));
+    }
+    let (main, text) = &files[0];
+    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+    let new = sietch_config::add_plan(
+        text,
+        plan.as_str(),
+        destination.as_str(),
+        schedule,
+        &folders,
+    )
+    .map_err(edit_failed)?;
+    edit(paths, main, &new)
+}
+
 pub fn dest_remove(paths: &Paths, id: &DestinationId) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     let config = load(&paths.config_dir, &paths.home, &files, None)?.config;

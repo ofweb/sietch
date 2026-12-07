@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use sietch_config::Loaded;
 use sietch_proto::{
-    Event, Failure, JobResult, JobState, JobView, PlanView, ProgressView, QueueView, Reply,
-    Request, Response, StatusView,
+    Change, Event, Failure, InboxItem, InboxView, JobResult, JobState, JobView, PlanView,
+    ProgressView, QueueView, Reply, Request, Response, StatusView,
 };
 use sietch_sched::{
     Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run, plan_is_stale,
@@ -17,12 +17,13 @@ use sietch_sched::{
 use sietch_secrets::Resolver;
 use sietch_store::{JobRecord, Outcome, PlanOutcome, PlanStatus, Shared, SharedError, Store};
 use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, UnixTime};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::host::Host;
 use crate::ops;
 use crate::records::{self, RecordsCache, RecordsPass, RecordsReport};
 use crate::runner::{Runner, WorkOrder};
+use crate::web::UiAuth;
 use crate::{Paths, config};
 
 mod setup;
@@ -128,6 +129,9 @@ pub struct Core<H: Host, R: Runner> {
     progress: HashMap<JobId, ProgressView>,
     followers: HashMap<JobId, Vec<Replier>>,
     records: RecordsState,
+    /// What the web UI's event socket sends.
+    changes: broadcast::Sender<Change>,
+    ui: Option<Arc<UiAuth>>,
 }
 
 impl<H: Host, R: Runner> Core<H, R> {
@@ -168,10 +172,29 @@ impl<H: Host, R: Runner> Core<H, R> {
             progress: HashMap::new(),
             followers: HashMap::new(),
             records: RecordsState::default(),
+            changes: broadcast::channel(256).0,
+            ui: None,
         };
         core.refresh_config();
         core.start_records(Vec::new());
         Ok(core)
+    }
+
+    /// Where changes go, for the web UI's event socket.
+    pub fn changes(&self) -> broadcast::Sender<Change> {
+        self.changes.clone()
+    }
+
+    /// The web UI is up: `ui_link` hands out sign-in links to it.
+    pub fn set_ui(&mut self, ui: Arc<UiAuth>) {
+        self.ui = Some(ui);
+    }
+
+    /// Tells the web UI what changed. Nobody listening is fine.
+    fn changed(&self, changes: &[Change]) {
+        for change in changes {
+            let _ = self.changes.send(change.clone());
+        }
     }
 
     pub fn tick_interval(&self) -> std::time::Duration {
@@ -201,8 +224,12 @@ impl<H: Host, R: Runner> Core<H, R> {
                     }
                 }
                 self.config.files = files;
+                self.changed(&[Change::Config, Change::Status, Change::Destinations]);
             }
             Err(problem) => {
+                if !self.config.files.is_empty() || self.config.problem.is_none() {
+                    self.changed(&[Change::Config, Change::Status]);
+                }
                 self.config.files.clear();
                 self.config.problem = Some(problem);
             }
@@ -225,10 +252,15 @@ impl<H: Host, R: Runner> Core<H, R> {
                         progress: progress.clone(),
                     }));
                 }
+                self.changed(&[Change::Progress {
+                    job,
+                    progress: progress.clone(),
+                }]);
                 self.progress.insert(job, progress);
             }
             CoreMsg::Finished { job, result } => {
                 self.finished(job, result);
+                self.changed(&[Change::Queue, Change::Status]);
                 // The run is in the catalog: publish it.
                 self.start_records(Vec::new());
             }
@@ -320,6 +352,16 @@ impl<H: Host, R: Runner> Core<H, R> {
                 }
             }
         }
+        // Tell the web UI only about passes that changed something: a new
+        // computer with no destination makes one every tick.
+        let changed = problems != self.records.problems
+            || report
+                .destinations
+                .iter()
+                .any(|d| d.published > 0 || d.devices.iter().any(|device| device.applied > 0));
+        if changed {
+            self.changed(&[Change::Devices, Change::Status]);
+        }
         // Said once, not every pass.
         if problems != self.records.problems {
             for problem in &problems {
@@ -365,10 +407,11 @@ impl<H: Host, R: Runner> Core<H, R> {
                     continue;
                 }
             };
-            if next_run(config.schedule, history, &tz).is_due(now)
-                && let Err(failure) = self.enqueue(kind, config.priority)
-            {
-                eprintln!("{}", failure.one_line());
+            if next_run(config.schedule, history, &tz).is_due(now) {
+                match self.enqueue(kind, config.priority) {
+                    Ok(_) => self.changed(&[Change::Queue, Change::Status]),
+                    Err(failure) => eprintln!("{}", failure.one_line()),
+                }
             }
         }
         self.start_jobs();
@@ -468,6 +511,7 @@ impl<H: Host, R: Runner> Core<H, R> {
         }
         if changed {
             self.save_queue();
+            self.changed(&[Change::Queue, Change::Status]);
         }
     }
 
@@ -829,7 +873,12 @@ impl<H: Host, R: Runner> Core<H, R> {
     /// Answers a request. Quick ones are answered here; ones that wait for
     /// a job are answered when it ends; slow ones on a thread of their own.
     fn request(&mut self, request: Request, reply: &Replier) {
-        match self.answer(request, reply) {
+        let changes = request_changes(&request);
+        let result = self.answer(request, reply);
+        if result.is_ok() {
+            self.changed(changes);
+        }
+        match result {
             Ok(Some(response)) => done(reply, response),
             Ok(None) => {}
             Err(failure) => fail(reply, failure),
@@ -940,7 +989,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             } => {
                 let secrets = Arc::clone(&self.secrets);
                 let to_core = self.to_core.clone();
-                self.off_core(reply, move |paths| {
+                self.off_core_changing(reply, &[Change::Destinations], move |paths| {
                     let response =
                         ops::dest_init(paths, &secrets, &destination, new_chunker_params)?;
                     // A new repository can take this device's records.
@@ -957,7 +1006,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 plugin,
                 settings,
                 password,
-            } => self.off_core(reply, move |paths| {
+            } => self.off_core_changing(reply, DEST_CHANGES, move |paths| {
                 ops::dest_add(
                     paths,
                     &destination,
@@ -967,7 +1016,9 @@ impl<H: Host, R: Runner> Core<H, R> {
                 )
             }),
             Request::DestRemove { destination } => {
-                self.off_core(reply, move |paths| ops::dest_remove(paths, &destination))
+                self.off_core_changing(reply, DEST_CHANGES, move |paths| {
+                    ops::dest_remove(paths, &destination)
+                })
             }
             Request::Snapshots {
                 plan,
@@ -1006,10 +1057,10 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
             Request::Invite { device } => self.invite(&device).map(Some),
             Request::Join {
-                file,
+                invite,
                 paths,
                 passwords,
-            } => self.join(&file, &paths, &passwords).map(Some),
+            } => self.join(&invite, &paths, &passwords).map(Some),
             Request::Devices => self.devices().map(|view| Some(Response::Devices(view))),
             Request::DeviceRemove { device } => self
                 .remove_device(&device)
@@ -1018,7 +1069,74 @@ impl<H: Host, R: Runner> Core<H, R> {
                 .config_show(device)
                 .map(|view| Some(Response::Config(view))),
             Request::ConfigSet { path, text } => self.config_set(&path, text).map(Some),
+            Request::PlanAdd {
+                plan,
+                destination,
+                schedule,
+                folders,
+            } => self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                ops::plan_add(paths, &plan, &destination, &schedule, &folders)
+            }),
+            Request::Inbox => self.inbox().map(|view| Some(Response::Inbox(view))),
+            Request::UiLink => {
+                let ui = self.ui.as_ref().ok_or_else(|| {
+                    Failure::new("the web UI isn't running; the daemon's log says why")
+                })?;
+                Ok(Some(Response::UiLink { url: ui.link()? }))
+            }
         }
+    }
+
+    /// What needs looking at: this device's config, and every device's
+    /// failing and overdue plans and silence.
+    fn inbox(&self) -> Result<InboxView, Failure> {
+        let devices = self.devices()?;
+        let mut problems = Vec::new();
+        let mut failing = Vec::new();
+        let mut stale = Vec::new();
+        for device in devices.devices.iter().filter(|d| d.removed_at.is_none()) {
+            if device.stale {
+                stale.push(InboxItem::DeviceStale {
+                    device: device.device.clone(),
+                    seen_at: device.seen_at,
+                });
+            }
+            let status = if device.this {
+                self.status()
+            } else {
+                self.remote_status(device.device.clone())
+            };
+            let Ok(status) = status else { continue };
+            if let Some(problem) = status.config_problem.clone() {
+                problems.push(InboxItem::ConfigProblem {
+                    device: device.device.clone(),
+                    problem,
+                });
+            }
+            for plan in status.plans {
+                if plan.failures > 0 {
+                    failing.push(InboxItem::PlanFailed {
+                        device: device.device.clone(),
+                        plan: plan.plan.clone(),
+                        failures: plan.failures,
+                        last_success: plan.last_success,
+                        error: plan.last_error.clone(),
+                    });
+                } else if plan.stale {
+                    stale.push(InboxItem::PlanStale {
+                        device: device.device.clone(),
+                        plan: plan.plan.clone(),
+                        last_success: plan.last_success,
+                    });
+                }
+            }
+        }
+        problems.extend(failing);
+        problems.extend(stale);
+        Ok(InboxView {
+            now: devices.now,
+            items: problems,
+        })
     }
 
     fn listing(
@@ -1059,6 +1177,24 @@ impl<H: Host, R: Runner> Core<H, R> {
         })
     }
 
+    /// As [`Self::off_core`], telling the web UI about `changes` when the
+    /// work succeeds.
+    fn off_core_changing(
+        &self,
+        reply: &Replier,
+        changes: &'static [Change],
+        work: impl FnOnce(&Paths) -> Result<Response, Failure> + Send + 'static,
+    ) -> Result<Option<Response>, Failure> {
+        let sender = self.changes.clone();
+        self.off_core(reply, move |paths| {
+            let response = work(paths)?;
+            for change in changes {
+                let _ = sender.send(change.clone());
+            }
+            Ok(response)
+        })
+    }
+
     /// Answers on a thread of its own, so the core keeps going.
     fn off_core(
         &self,
@@ -1072,5 +1208,45 @@ impl<H: Host, R: Runner> Core<H, R> {
             Err(failure) => fail(&reply, failure),
         });
         Ok(None)
+    }
+}
+
+const DEST_CHANGES: &[Change] = &[Change::Destinations, Change::Config, Change::Status];
+
+/// What a request changes, once it has succeeded, for the web UI. Requests
+/// answered off the core say so themselves when they finish.
+fn request_changes(request: &Request) -> &'static [Change] {
+    match request {
+        Request::Enqueue { .. }
+        | Request::Move { .. }
+        | Request::Prioritize { .. }
+        | Request::Cancel { .. }
+        | Request::Retry { .. }
+        | Request::Pause
+        | Request::Resume => &[Change::Queue, Change::Status],
+        Request::Join { .. } | Request::ConfigSet { .. } => &[
+            Change::Config,
+            Change::Status,
+            Change::Devices,
+            Change::Destinations,
+        ],
+        Request::Invite { .. } | Request::DeviceRemove { .. } => &[Change::Devices],
+        Request::Status { .. }
+        | Request::Queue
+        | Request::Wait { .. }
+        | Request::DestList
+        | Request::DestInit { .. }
+        | Request::DestAdd { .. }
+        | Request::DestRemove { .. }
+        | Request::Snapshots { .. }
+        | Request::DestPassword { .. }
+        | Request::Sync
+        | Request::Ls { .. }
+        | Request::History { .. }
+        | Request::Devices
+        | Request::ConfigShow { .. }
+        | Request::PlanAdd { .. }
+        | Request::Inbox
+        | Request::UiLink => &[],
     }
 }

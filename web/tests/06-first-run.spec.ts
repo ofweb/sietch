@@ -1,0 +1,43 @@
+import { join } from "node:path";
+
+import { expect, shot, test } from "./fixtures";
+
+test("a new computer: empty pages, then setup", async ({ page, world, signIn }, info) => {
+  await signIn(page, world.fresh);
+  await expect(page.getByText("Nothing is backed up yet")).toBeVisible();
+  await shot(page, info, "overview-empty");
+  const nav = (name: RegExp | string) => page.getByRole("link", { name }).first().click();
+
+  await nav("Queue");
+  await expect(page.getByText("Nothing has run yet")).toBeVisible();
+  await shot(page, info, "queue-empty");
+  await nav(/Inbox/);
+  await expect(page.getByText("All good")).toBeVisible();
+  await shot(page, info, "inbox-empty");
+  await nav("Devices");
+  await expect(page.getByText("Only this computer so far")).toBeVisible();
+  await shot(page, info, "devices-empty");
+  await nav("Destinations");
+  await expect(page.getByText("No destinations yet")).toBeVisible();
+  await shot(page, info, "destinations-empty");
+
+  // Setup: a folder, a plan for Documents, and the first backup.
+  await nav("Overview");
+  await page.getByRole("link", { name: "Set up backups" }).click();
+  await shot(page, info, "setup");
+  await page.getByRole("button", { name: /Start backing up this computer/ }).click();
+  await page.getByLabel("Name").fill("usb");
+  await page.getByLabel("Folder", { exact: true }).fill(join(world.dir, "fresh-usb/sietch"));
+  await shot(page, info, "setup-destination");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel("Folders to back up")).toBeVisible();
+  await page.getByLabel("Folders to back up").fill("~/Documents");
+  await page.getByLabel("How often").selectOption("daily 03:00");
+  await page.getByRole("button", { name: "Add plan" }).click();
+  await expect(page.getByText("Plan documents is ready")).toBeVisible();
+  await page.getByRole("button", { name: "Back up now" }).click();
+  const plan = page.getByTestId("plan-documents");
+  await expect(plan.getByText("Backed up just now")).toBeVisible();
+  await expect(plan.getByText("to usb · daily 03:00")).toBeVisible();
+  await shot(page, info, "overview-first-backup");
+});

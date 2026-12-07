@@ -6,6 +6,7 @@ use sietch_types::{DeviceId, UnixTime};
 
 /// Every device this one knows of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DevicesView {
     pub now: UnixTime,
     pub devices: Vec<DeviceView>,
@@ -15,6 +16,7 @@ pub struct DevicesView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceView {
     pub device: DeviceId,
     /// The device whose word it is trusted on: this one for a device it
@@ -47,6 +49,7 @@ pub struct DeviceView {
 /// A device's config files: this device's as they are on disk, another's
 /// as it last published them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ConfigView {
     pub device: DeviceId,
     /// What `~` stands for in them, here.
@@ -56,6 +59,7 @@ pub struct ConfigView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ConfigFileView {
     /// Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
     pub path: String,

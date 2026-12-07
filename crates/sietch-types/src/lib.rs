@@ -41,7 +41,9 @@ macro_rules! slug_id {
     ($(#[$meta:meta])* $name:ident, $kind:literal) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
         #[serde(try_from = "String", into = "String")]
+        #[cfg_attr(feature = "ts", ts(type = "string"))]
         pub struct $name(String);
 
         impl $name {
@@ -150,6 +152,7 @@ slug_id!(
 
 /// Identifier of a queued or finished job on this device, counting up from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(transparent)]
 pub struct JobId(u64);
 
@@ -185,6 +188,7 @@ impl FromStr for JobId {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum JobPriority {
     Urgent,
@@ -228,7 +232,9 @@ impl FromStr for JobPriority {
 
 /// Human-readable name of a rule.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "ts", ts(type = "string"))]
 pub struct RuleName(String);
 
 impl RuleName {
@@ -275,7 +281,9 @@ impl From<RuleName> for String {
 
 /// Registered item identifier in `namespace/name` form.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "ts", ts(type = "string"))]
 pub struct ItemId {
     namespace: NamespaceId,
     name: String,
@@ -341,7 +349,9 @@ impl From<ItemId> for String {
 
 /// Reference to a secret stored outside config (e.g. `op://sietch/restic/password`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(try_from = "String", into = "String")]
+#[cfg_attr(feature = "ts", ts(type = "string"))]
 pub struct SecretRef(String);
 
 impl SecretRef {
@@ -419,6 +429,7 @@ impl From<SecretRef> for String {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ByteSize(u64);
 
 impl ByteSize {
@@ -514,6 +525,7 @@ impl FromStr for ByteSize {
 
 /// How many snapshots to keep per period. Unset periods keep nothing extra.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Retention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -562,6 +574,7 @@ impl fmt::Display for Retention {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct UnixTime(i64);
 
 impl UnixTime {
@@ -583,6 +596,7 @@ impl UnixTime {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Age(u64);
 
 impl Age {

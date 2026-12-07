@@ -1,0 +1,169 @@
+// What the pages read, and how changes from the event socket refresh it.
+
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+
+import { ApiError, ask } from "./api";
+import type { Change, DeviceId, JobView, Request } from "./api.generated";
+
+export const keys = {
+  status: (device: DeviceId | null) => ["status", device] as const,
+  queue: ["queue"] as const,
+  devices: ["devices"] as const,
+  destinations: ["destinations"] as const,
+  inbox: ["inbox"] as const,
+};
+
+// Other devices go quiet and plans fall due without anything happening
+// here, so what depends on the time is read again now and then.
+const EVERY_MINUTE = 60_000;
+
+export const useStatus = (device: DeviceId | null) =>
+  useQuery({
+    queryKey: keys.status(device),
+    queryFn: () => ask({ request: "status", device }, "status"),
+    refetchInterval: EVERY_MINUTE,
+  });
+
+export const useQueue = () =>
+  useQuery({ queryKey: keys.queue, queryFn: () => ask({ request: "queue" }, "queue") });
+
+export const useDevices = () =>
+  useQuery({
+    queryKey: keys.devices,
+    queryFn: () => ask({ request: "devices" }, "devices"),
+    refetchInterval: EVERY_MINUTE,
+  });
+
+export const useDestinations = () =>
+  useQuery({
+    queryKey: keys.destinations,
+    queryFn: () => ask({ request: "dest_list" }, "destinations"),
+  });
+
+export const useInbox = () =>
+  useQuery({
+    queryKey: keys.inbox,
+    queryFn: () => ask({ request: "inbox" }, "inbox"),
+    refetchInterval: EVERY_MINUTE,
+  });
+
+/** A request that changes something; the event socket brings the result. */
+export function useAct() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (request: Request) => ask(request, answerFor(request)),
+    // The socket says what changed, but a slow socket shouldn't leave the
+    // page behind what the user just did.
+    onSettled: () => client.invalidateQueries(),
+  });
+}
+
+/** The answer each changing request gets. */
+function answerFor(request: Request) {
+  switch (request.request) {
+    case "enqueue":
+    case "retry":
+      return "queued" as const;
+    case "move":
+    case "prioritize":
+    case "cancel":
+    case "pause":
+    case "resume":
+      return "queue" as const;
+    case "dest_init":
+      return "initialised" as const;
+    case "dest_add":
+    case "dest_remove":
+    case "plan_add":
+    case "config_set":
+      return "config_changed" as const;
+    case "invite":
+      return "invited" as const;
+    case "join":
+      return "joined" as const;
+    case "device_remove":
+      return "devices" as const;
+    default:
+      return "ok" as const;
+  }
+}
+
+const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string[][]> = {
+  status: [["status"], ["inbox"]],
+  queue: [["queue"], ["status"]],
+  devices: [["devices"], ["status"], ["inbox"]],
+  destinations: [["destinations"]],
+  config: [["status"], ["destinations"], ["inbox"]],
+};
+
+function withProgress(job: JobView, change: Extract<Change, { change: "progress" }>): JobView {
+  return job.id === change.job ? { ...job, progress: change.progress } : job;
+}
+
+function apply(client: QueryClient, change: Change) {
+  if (change.change === "lagged") {
+    void client.invalidateQueries();
+    return;
+  }
+  if (change.change === "progress") {
+    client.setQueryData(keys.queue, (queue: Awaited<ReturnType<typeof ask<"queue">>> | undefined) =>
+      queue && { ...queue, running: queue.running.map((job) => withProgress(job, change)) },
+    );
+    return;
+  }
+  for (const key of refreshes[change.change]) {
+    void client.invalidateQueries({ queryKey: key });
+  }
+}
+
+export type Live = "connecting" | "live" | "offline";
+
+/** Follows the daemon's changes for as long as the page is open. */
+export function useLiveUpdates(enabled: boolean): Live {
+  const client = useQueryClient();
+  const [live, setLive] = useState<Live>("connecting");
+  useEffect(() => {
+    if (!enabled) return;
+    let socket: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 500;
+    let stopped = false;
+    const open = () => {
+      const url = new URL("/api/events", window.location.href);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(url);
+      socket.onopen = () => {
+        delay = 500;
+        setLive("live");
+        // Whatever happened while disconnected.
+        void client.invalidateQueries();
+      };
+      socket.onmessage = (message) => {
+        try {
+          apply(client, JSON.parse(String(message.data)) as Change);
+        } catch {
+          // A change this page doesn't know: fetch everything.
+          void client.invalidateQueries();
+        }
+      };
+      socket.onclose = () => {
+        if (stopped) return;
+        setLive("offline");
+        retry = setTimeout(open, delay);
+        delay = Math.min(delay * 2, 10_000);
+      };
+    };
+    open();
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      socket?.close();
+    };
+  }, [client, enabled]);
+  return live;
+}
+
+export function isSignedOut(error: unknown): boolean {
+  return error instanceof ApiError && error.signedOut;
+}

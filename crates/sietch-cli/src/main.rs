@@ -17,6 +17,7 @@ mod run_cmd;
 mod snapshots_cmd;
 mod status_cmd;
 mod table;
+mod ui_cmd;
 
 use std::path::PathBuf;
 
@@ -88,6 +89,14 @@ enum Command {
     /// Show or replace a device's config files.
     #[command(subcommand)]
     Config(config_cmd::ConfigCommand),
+    /// Open the web UI in a browser, signed in.
+    Ui(ui_cmd::UiArgs),
+    /// What needs looking at, on every device: failing and overdue plans,
+    /// devices not heard from.
+    Inbox(ui_cmd::InboxArgs),
+    /// Add plans.
+    #[command(subcommand)]
+    Plans(ui_cmd::PlansCommand),
     /// Does one job for the daemon; not for people.
     #[command(hide = true)]
     Worker,
@@ -113,6 +122,9 @@ impl Command {
             Self::Join(args) => args.request()?,
             Self::Devices(args) => args.request(),
             Self::Config(command) => command.request()?,
+            Self::Ui(args) => args.request(),
+            Self::Inbox(args) => args.request(),
+            Self::Plans(command) => command.request(),
             Self::Daemon(_)
             | Self::Explain(_)
             | Self::Preview(_)
@@ -210,6 +222,9 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Join(args) => devices_cmd::join(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Devices(args) => devices_cmd::devices(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Config(command) => config_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
+        Command::Ui(args) => ui_cmd::ui(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Inbox(args) => ui_cmd::inbox(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Plans(command) => ui_cmd::plans(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Worker => unreachable!("handled above"),
     }
 }
@@ -278,11 +293,14 @@ mod tests {
             "ls ~/docs --plan docs --device desk",
             "history /home/u/docs/a.txt",
             "invite desk --out -",
-            "join invite.toml --path nas=/mnt/nas --password nas=env://PW",
+            "join Cargo.toml --path nas=/mnt/nas --password nas=env://PW",
             "devices",
             "devices rm desk",
             "config show --device desk",
             "config set sietch.toml --text x",
+            "plans add docs --dest usb --schedule hourly --folder ~/Documents",
+            "inbox",
+            "ui --no-browser",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

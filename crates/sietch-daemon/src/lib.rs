@@ -14,6 +14,7 @@ mod runner;
 mod server;
 mod service;
 mod settings;
+mod web;
 mod work;
 mod worker;
 
