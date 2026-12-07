@@ -3161,6 +3161,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sietch-catalog",
+ "sietch-rules",
  "sietch-sched",
  "sietch-types",
  "ts-rs",
@@ -3204,6 +3205,7 @@ dependencies = [
  "sietch-types",
  "thiserror",
  "toml",
+ "ts-rs",
 ]
 
 [[package]]
@@ -3265,6 +3267,17 @@ dependencies = [
  "sietch-rules",
  "sietch-types",
  "toml",
+]
+
+[[package]]
+name = "sietch-wasm"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sietch-config",
+ "sietch-proto",
+ "sietch-rules",
+ "sietch-types",
 ]
 
 [[package]]

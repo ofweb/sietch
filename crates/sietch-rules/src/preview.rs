@@ -5,14 +5,15 @@
 //! as soon as the folder is done and memory stays small even for a home
 //! folder.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sietch_types::{ByteSize, PlanId};
 
 use crate::engine::{Engine, Outcome, PlanMask, RuleRef, Verdict};
 use crate::meta::FileKind;
 
 /// Files and bytes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Totals {
     pub files: u64,
     pub bytes: ByteSize,
@@ -33,8 +34,9 @@ impl Totals {
 }
 
 /// What a node shows: in, out, partly in, or not selected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum State {
     In,
     Out,
@@ -295,7 +297,8 @@ impl<'e> PreviewBuilder<'e> {
 }
 
 /// Totals for one plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanTotals {
     pub plan: PlanId,
     #[serde(flatten)]
@@ -313,7 +316,8 @@ pub struct Preview {
 }
 
 /// A node as JSON: rules and plans by name, children only when not collapsed.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct NodeView {
     pub name: String,
     pub path: String,
@@ -327,18 +331,19 @@ pub struct NodeView {
     pub plans: Option<Vec<PlanId>>,
     pub included: Totals,
     pub left_out: Totals,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_walked: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<NodeView>,
 }
 
 /// The whole preview as JSON.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PreviewView {
     pub roots: Vec<NodeView>,
     pub included: Totals,

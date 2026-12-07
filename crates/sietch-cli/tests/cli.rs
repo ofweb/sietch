@@ -807,3 +807,70 @@ to = ["docs"]
         assert!(check.contains("no errors were found"), "{check}");
     }
 }
+
+#[test]
+fn config_saves_are_guarded_by_tests_kept_and_undone() {
+    let sandbox = Sandbox::new("history");
+    let _daemon = sandbox.daemon(&[]);
+
+    // Without the exclude rule, the test that pins x.o out would fail.
+    let without = CONFIG.replace(
+        "[[rule]]\nname = \"build output\"\nmatch = \"name:target\"\naction = \"exclude\"\n\n",
+        "",
+    );
+    assert_ne!(without, CONFIG);
+    let out = sandbox.sietch(&["config", "set", "sietch.toml", "--text", &without]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("rule tests fail") && stderr(&out).contains("x.o"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sandbox.config(), CONFIG);
+
+    let renamed = CONFIG.replace("name = \"documents\"", "name = \"papers\"");
+    let out = sandbox.sietch(&[
+        "config",
+        "set",
+        "sietch.toml",
+        "--text",
+        &renamed,
+        "-m",
+        "Renamed a rule",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "Saved sietch.toml as change #1.\n");
+    assert_eq!(sandbox.config(), renamed);
+
+    let out = sandbox.sietch(&["config", "set", "sietch.toml", "--text", &renamed]);
+    assert!(stderr(&out).contains("nothing to save"), "{}", stderr(&out));
+
+    // Changes the daemon makes itself are kept too.
+    let out = sandbox.sietch(&["dest", "add", "usb", "--path", "/mnt/usb"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let history = json(&sandbox.sietch(&["config", "history", "--json"]));
+    let summaries: Vec<&str> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["summary"].as_str().unwrap())
+        .collect();
+    assert_eq!(summaries, ["Added destination `usb`", "Renamed a rule"]);
+    assert_eq!(history[1]["files"][0], "sietch.toml");
+
+    // Undo goes back to before #1, which also undoes #2.
+    let out = sandbox.sietch(&["config", "revert", "1"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        "Went back to before #1 (Renamed a rule) (change #3).\n"
+    );
+    assert_eq!(sandbox.config(), CONFIG);
+    let table = stdout(&sandbox.sietch(&["config", "history"]));
+    assert!(table.contains("Went back to before #1"), "{table}");
+    // ... and that can be undone in turn.
+    assert!(sandbox.sietch(&["config", "revert", "3"]).status.success());
+    assert!(sandbox.config().contains("[destination.usb]"));
+    assert!(stderr(&sandbox.sietch(&["config", "revert", "9"])).contains("no change #9"));
+}

@@ -4,3 +4,4 @@ test-results/
 playwright-report/
 screenshots/
 *.tsbuildinfo
+src/engine/sietch.wasm

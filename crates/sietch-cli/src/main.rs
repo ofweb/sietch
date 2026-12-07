@@ -114,7 +114,9 @@ enum Command {
 #[cfg(test)]
 impl Command {
     /// The request this command sends the daemon, if it talks to it: the
-    /// same `request()` each command's `run` sends.
+    /// same `request()` each command's `run` sends. `preview` and `explain`
+    /// work it out here, without a daemon, and give the daemon's request
+    /// for the same answer.
     fn request(&self, home: &str) -> Result<Option<sietch_proto::Request>, Exn<CliError>> {
         Ok(Some(match self {
             Self::Run(args) => args.request(),
@@ -137,11 +139,9 @@ impl Command {
             Self::Ui(args) => args.request(),
             Self::Inbox(args) => args.request(),
             Self::Plans(command) => command.request(),
-            Self::Daemon(_)
-            | Self::Explain(_)
-            | Self::Preview(_)
-            | Self::Rules(_)
-            | Self::Worker => return Ok(None),
+            Self::Explain(args) => args.request(home)?,
+            Self::Preview(args) => args.request(home)?,
+            Self::Daemon(_) | Self::Rules(_) | Self::Worker => return Ok(None),
         }))
     }
 }
@@ -317,7 +317,11 @@ mod tests {
             "devices",
             "devices rm desk",
             "config show --device desk",
-            "config set sietch.toml --text x",
+            "config set sietch.toml --text x -m why",
+            "config history",
+            "config revert 3",
+            "preview ~/docs --plan docs",
+            "explain ~/docs/a.txt",
             "plans add docs --dest usb --schedule hourly --folder ~/Documents",
             "inbox",
             "ui --no-browser",

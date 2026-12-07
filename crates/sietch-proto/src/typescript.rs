@@ -32,6 +32,9 @@ pub fn typescript() -> String {
     collect.visit::<Reply>();
     collect.visit::<Response>();
     collect.visit::<Change>();
+    // The browser's own rule engine (`sietch-wasm`) speaks these.
+    collect.visit::<crate::EngineCall>();
+    collect.visit::<crate::EngineAnswer>();
     let mut out = String::from(
         "// Generated from `sietch-proto` by `cargo test -p sietch-web`; don't edit.\n\
          // `SIETCH_UPDATE_GENERATED=1 cargo test -p sietch-web` writes it again.\n\n\

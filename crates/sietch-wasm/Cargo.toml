@@ -1,0 +1,21 @@
+[package]
+name = "sietch-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "The rule engine for the web UI, as WebAssembly: checks, tests and edits config text in the browser."
+
+[lib]
+# `cdylib` is the `.wasm` the web UI loads; `rlib` lets the tests run natively.
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sietch-config.workspace = true
+sietch-proto.workspace = true
+sietch-rules.workspace = true
+sietch-types.workspace = true

@@ -1049,18 +1049,23 @@ impl<H: Host, R: Runner> Core<H, R> {
                 plugin,
                 settings,
                 password,
-            } => self.off_core_changing(reply, DEST_CHANGES, move |paths| {
-                ops::dest_add(
-                    paths,
-                    &destination,
-                    plugin.as_str(),
-                    &settings,
-                    password.as_ref(),
-                )
-            }),
-            Request::DestRemove { destination } => {
+            } => {
+                let now = self.host.now();
                 self.off_core_changing(reply, DEST_CHANGES, move |paths| {
-                    ops::dest_remove(paths, &destination)
+                    ops::dest_add(
+                        paths,
+                        &destination,
+                        plugin.as_str(),
+                        &settings,
+                        password.as_ref(),
+                        now,
+                    )
+                })
+            }
+            Request::DestRemove { destination } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, DEST_CHANGES, move |paths| {
+                    ops::dest_remove(paths, &destination, now)
                 })
             }
             Request::Snapshots {
@@ -1146,15 +1151,35 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::ConfigShow { device } => self
                 .config_show(device)
                 .map(|view| Some(Response::Config(view))),
-            Request::ConfigSet { path, text } => self.config_set(&path, text).map(Some),
+            Request::ConfigSet { files, summary } => self.config_set(files, summary).map(Some),
+            Request::ConfigHistory => crate::history::list(&self.paths.config_dir)
+                .map(|changes| Some(Response::ConfigHistory { changes })),
+            Request::ConfigRevert { change } => self.config_revert(change).map(Some),
+            Request::Preview { paths, plan, files } => {
+                let ctx = sietch_rules::EvalContext {
+                    now: self.host.now(),
+                };
+                self.off_core(reply, move |dirs| {
+                    ops::preview(dirs, &files, &paths, plan.as_ref(), &ctx)
+                })
+            }
+            Request::Explain { path, files } => {
+                let ctx = sietch_rules::EvalContext {
+                    now: self.host.now(),
+                };
+                self.off_core(reply, move |paths| ops::explain(paths, &files, &path, &ctx))
+            }
             Request::PlanAdd {
                 plan,
                 destination,
                 schedule,
                 folders,
-            } => self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
-                ops::plan_add(paths, &plan, &destination, &schedule, &folders)
-            }),
+            } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    ops::plan_add(paths, &plan, &destination, &schedule, &folders, now)
+                })
+            }
             Request::Inbox => self.inbox().map(|view| Some(Response::Inbox(view))),
             Request::UiLink => {
                 let ui = self.ui.as_ref().ok_or_else(|| {
@@ -1378,7 +1403,7 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::Retry { .. }
         | Request::Pause
         | Request::Resume => &[Change::Queue, Change::Status],
-        Request::Join { .. } | Request::ConfigSet { .. } => &[
+        Request::Join { .. } | Request::ConfigSet { .. } | Request::ConfigRevert { .. } => &[
             Change::Config,
             Change::Status,
             Change::Devices,
@@ -1402,6 +1427,9 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::History { .. }
         | Request::Devices
         | Request::ConfigShow { .. }
+        | Request::ConfigHistory
+        | Request::Preview { .. }
+        | Request::Explain { .. }
         | Request::PlanAdd { .. }
         | Request::Inbox
         | Request::UiLink => &[],

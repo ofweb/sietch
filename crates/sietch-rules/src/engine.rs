@@ -16,6 +16,7 @@ pub const MAX_PLANS: usize = 64;
 /// Final verdict for a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Verdict {
     /// The last matching rule with an action includes it.
     Included,
@@ -54,6 +55,7 @@ impl RuleIdx {
 
 /// How people refer to a rule: its 1-based position and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RuleRef {
     pub position: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -475,7 +477,8 @@ impl Engine {
 }
 
 /// One rule that matched, in [`Explanation::matches`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RuleMatch {
     pub rule: RuleRef,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,14 +490,16 @@ pub struct RuleMatch {
 }
 
 /// A plan a path goes to, and the rule that put it there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanRoute {
     pub plan: PlanId,
     pub by: RuleRef,
 }
 
 /// Every rule that matched a path, in order, and what they decided.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Explanation {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]

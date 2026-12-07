@@ -31,6 +31,23 @@ pub struct PreviewArgs {
     json: bool,
 }
 
+impl PreviewArgs {
+    /// The daemon's `preview`, which the web UI uses; this command works it
+    /// out here instead, so it needs no daemon.
+    #[cfg(test)]
+    pub fn request(&self, home: &str) -> Result<sietch_proto::Request, Exn<CliError>> {
+        Ok(sietch_proto::Request::Preview {
+            paths: self
+                .paths
+                .iter()
+                .map(|p| absolute(p, home))
+                .collect::<Result<_, _>>()?,
+            plan: self.plan.clone(),
+            files: Vec::new(),
+        })
+    }
+}
+
 pub fn run(env: &Env, args: &PreviewArgs) -> Result<(), Exn<CliError>> {
     let loaded = env.read_config()?.load()?;
     let engine = &loaded.engine;

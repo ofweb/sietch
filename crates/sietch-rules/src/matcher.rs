@@ -15,6 +15,7 @@ use crate::meta::{EvalContext, FileKind, FileMeta, expand_home, is_within};
 /// `{ not = ... }`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum MatcherSpec {
     Expr(String),
     All { all: Vec<MatcherSpec> },

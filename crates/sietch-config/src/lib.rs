@@ -18,8 +18,8 @@ pub use sietch_types::JobPriority;
 use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretRef};
 
 pub use edit::{
-    EditError, add_destination, add_plan, defines_destination, defines_plan, move_rule,
-    remove_destination, set_rule_enabled,
+    EditError, add_destination, add_plan, defines_destination, defines_plan, insert_rule,
+    move_rule, remove_destination, remove_rule, replace_rule, set_rule_enabled,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
 
@@ -292,6 +292,54 @@ pub fn test_label(idx: usize, spec: &TestSpec) -> String {
     match &spec.name {
         Some(name) => format!("test #{} `{name}`", idx + 1),
         None => format!("test #{}", idx + 1),
+    }
+}
+
+impl Loaded {
+    /// Runs every `[[test]]`.
+    pub fn run_tests(&self, ctx: &sietch_rules::EvalContext) -> Vec<sietch_rules::TestOutcome> {
+        self.tests
+            .iter()
+            .map(|t| t.run(&self.engine, ctx))
+            .collect()
+    }
+
+    /// The tests that fail here but didn't fail in `before`, as messages:
+    /// what keeps an edit from being saved. A test is the same test when
+    /// it's written the same, wherever it moved; a new test that fails
+    /// counts too, and so does every failing test when there was no config
+    /// that loaded before.
+    pub fn newly_failing(
+        &self,
+        before: Option<&Self>,
+        ctx: &sietch_rules::EvalContext,
+    ) -> Vec<String> {
+        let failed_before: Vec<&TestSpec> = before.map_or_else(Vec::new, |before| {
+            before
+                .run_tests(ctx)
+                .iter()
+                .zip(&before.config.test)
+                .filter(|(outcome, _)| !outcome.passed)
+                .map(|(_, spec)| spec)
+                .collect()
+        });
+        self.run_tests(ctx)
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, outcome)| {
+                !outcome.passed && !failed_before.contains(&&self.config.test[*idx])
+            })
+            .map(|(idx, outcome)| {
+                let spec = &self.config.test[idx];
+                format!(
+                    "{}: {} {}: {}",
+                    self.test_origins[idx],
+                    test_label(idx, spec),
+                    spec.path,
+                    outcome.problems.join("; ")
+                )
+            })
+            .collect()
     }
 }
 

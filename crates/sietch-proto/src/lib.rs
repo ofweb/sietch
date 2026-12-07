@@ -12,6 +12,7 @@ mod changes;
 mod devices;
 mod inbox;
 mod results;
+mod rules;
 #[cfg(feature = "ts")]
 mod typescript;
 mod views;
@@ -31,6 +32,10 @@ pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
 pub use inbox::{InboxItem, InboxView};
 pub use results::{
     BackupSummary, CleanupSummary, DumpFormat, DumpSummary, RestoreSummary, SnapshotInfo,
+};
+pub use rules::{
+    Checked, ConfigChange, ConfigText, EngineAnswer, EngineCall, ExplainView, Problem, RuleEdit,
+    RuleRow, TestRow, WrittenAt,
 };
 #[cfg(feature = "ts")]
 pub use typescript::typescript;
@@ -231,13 +236,40 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
     },
-    /// Replaces, or adds, one of this device's config files, if the
-    /// config still loads with it. Another device's settings are its own:
-    /// they can be seen, not changed.
+    /// Replaces, or adds, this device's config files, if the config still
+    /// loads with them and no rule test fails that didn't before. Another
+    /// device's settings are its own: they can be seen, not changed.
     ConfigSet {
-        /// `sietch.toml` or `conf.d/<name>.toml`.
+        /// Each file's whole new text; files not named stay as they are.
+        files: Vec<ConfigText>,
+        /// What the change does, for the history: `Edited rules`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+    },
+    /// The changes sietch made to this device's config, newest first.
+    ConfigHistory,
+    /// Puts this device's config files back as they were before `change`,
+    /// which is itself a change that can be reverted.
+    ConfigRevert {
+        change: u64,
+    },
+    /// What the rules pick on this computer: the tree below each of
+    /// `paths` (every rule's starting folder if none), for one plan or all,
+    /// with `files` standing in for the config files they name.
+    Preview {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<PlanId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ConfigText>,
+    },
+    /// Every rule that matches a path on this computer, and what won, with
+    /// `files` standing in for the config files they name.
+    Explain {
         path: String,
-        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ConfigText>,
     },
     /// Adds a plan to this device's config, going to `destination` on
     /// `schedule`, with a rule including each of `folders` in it.
@@ -290,6 +322,10 @@ impl Request {
         "device_remove",
         "config_show",
         "config_set",
+        "config_history",
+        "config_revert",
+        "preview",
+        "explain",
         "plan_add",
         "inbox",
         "ui_link",
@@ -325,6 +361,10 @@ impl Request {
             Self::DeviceRemove { .. } => "device_remove",
             Self::ConfigShow { .. } => "config_show",
             Self::ConfigSet { .. } => "config_set",
+            Self::ConfigHistory => "config_history",
+            Self::ConfigRevert { .. } => "config_revert",
+            Self::Preview { .. } => "preview",
+            Self::Explain { .. } => "explain",
             Self::PlanAdd { .. } => "plan_add",
             Self::Inbox => "inbox",
             Self::UiLink => "ui_link",
@@ -412,6 +452,13 @@ pub enum Response {
     },
     Devices(DevicesView),
     Config(ConfigView),
+    /// The change `config_set` or `config_revert` made.
+    ConfigSaved(ConfigChange),
+    ConfigHistory {
+        changes: Vec<ConfigChange>,
+    },
+    Preview(sietch_rules::PreviewView),
+    Explained(ExplainView),
     Inbox(InboxView),
     UiLink {
         url: String,

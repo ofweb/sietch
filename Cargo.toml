@@ -92,3 +92,13 @@ sietch-web = { path = "crates/sietch-web" }
 # them costs a one-off build.
 [profile.dev.package."*"]
 opt-level = 2
+
+# `cargo build -p sietch-wasm --profile wasm`: the web UI downloads the rule
+# engine, so small matters more than fast.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

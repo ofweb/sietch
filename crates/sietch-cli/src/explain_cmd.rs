@@ -41,6 +41,18 @@ pub fn absolute(path: &str, home: &str) -> Result<String, Exn<CliError>> {
         .ok_or_else(|| Exn::new(CliError::new(format!("`{path}` isn't a path"))))
 }
 
+impl ExplainArgs {
+    /// The daemon's `explain`, which the web UI uses; this command works it
+    /// out here instead, so it needs no daemon.
+    #[cfg(test)]
+    pub fn request(&self, home: &str) -> Result<sietch_proto::Request, Exn<CliError>> {
+        Ok(sietch_proto::Request::Explain {
+            path: absolute(&self.path, home)?,
+            files: Vec::new(),
+        })
+    }
+}
+
 pub fn run(env: &Env, args: &ExplainArgs) -> Result<(), Exn<CliError>> {
     let loaded = env.read_config()?.load()?;
     let engine = &loaded.engine;
