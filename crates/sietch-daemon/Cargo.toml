@@ -9,6 +9,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+axum.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 jiff = { workspace = true, features = ["default"] }
@@ -25,6 +26,7 @@ sietch-secrets.workspace = true
 sietch-store.workspace = true
 sietch-types.workspace = true
 sietch-walk.workspace = true
+sietch-web.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true

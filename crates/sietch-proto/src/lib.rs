@@ -1,13 +1,19 @@
 //! The one protocol between the daemon and everything that talks to it: the
-//! CLI over a unix socket now, the web UI over HTTP later.
+//! CLI over a unix socket, and the web UI over HTTP.
 //!
 //! On the socket, a client sends one [`Envelope`] as a JSON line; the daemon
 //! answers with any number of [`Reply::Event`] lines, then one final
-//! [`Reply::Done`] or [`Reply::Error`] line.
+//! [`Reply::Done`] or [`Reply::Error`] line. Over HTTP, `POST /api/request`
+//! takes the same envelope and answers with the final reply, and the
+//! `/api/events` WebSocket sends [`Change`]s.
 
 mod catalog;
+mod changes;
 mod devices;
+mod inbox;
 mod results;
+#[cfg(feature = "ts")]
+mod typescript;
 mod views;
 
 use serde::{Deserialize, Serialize};
@@ -17,8 +23,12 @@ use std::collections::BTreeMap;
 use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, PluginId, SecretRef};
 
 pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
+pub use changes::Change;
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
+pub use inbox::{InboxItem, InboxView};
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
+#[cfg(feature = "ts")]
+pub use typescript::typescript;
 pub use views::{
     DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
     QueueView, RunSummary, StatusView, Unreadable,
@@ -30,6 +40,7 @@ pub const PROTOCOL: u32 = 1;
 
 /// A request as sent: the protocol version and the request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Envelope {
     pub protocol: u32,
     pub request: Request,
@@ -38,6 +49,7 @@ pub struct Envelope {
 /// Everything a client can ask of the daemon. Every variant has a CLI
 /// command; a test in `sietch-cli` checks it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
     /// Each plan: its last run, its next run and what it waits for. For
@@ -151,8 +163,8 @@ pub enum Request {
     /// invite says and adds its destinations, each with a repository of
     /// this device's own.
     Join {
-        /// The invite file, absolute.
-        file: String,
+        /// The invite's text, as `sietch invite` wrote it.
+        invite: String,
         /// Where a destination is on this computer, when not where the
         /// invite says.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -183,6 +195,22 @@ pub enum Request {
         path: String,
         text: String,
     },
+    /// Adds a plan to this device's config, going to `destination` on
+    /// `schedule`, with a rule including each of `folders` in it.
+    PlanAdd {
+        plan: PlanId,
+        destination: DestinationId,
+        /// As in the config: `hourly`, `daily 03:00`, `manual`, ...
+        schedule: String,
+        /// Such as `~/Documents`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
+    },
+    /// What needs looking at, on every device.
+    Inbox,
+    /// A link that signs a browser in to the web UI, once, for a few
+    /// minutes.
+    UiLink,
 }
 
 impl Request {
@@ -215,6 +243,9 @@ impl Request {
         "device_remove",
         "config_show",
         "config_set",
+        "plan_add",
+        "inbox",
+        "ui_link",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -244,12 +275,16 @@ impl Request {
             Self::DeviceRemove { .. } => "device_remove",
             Self::ConfigShow { .. } => "config_show",
             Self::ConfigSet { .. } => "config_set",
+            Self::PlanAdd { .. } => "plan_add",
+            Self::Inbox => "inbox",
+            Self::UiLink => "ui_link",
         }
     }
 }
 
 /// What a request gets back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "response", rename_all = "snake_case")]
 pub enum Response {
     Status(StatusView),
@@ -321,11 +356,16 @@ pub enum Response {
     },
     Devices(DevicesView),
     Config(ConfigView),
+    Inbox(InboxView),
+    UiLink {
+        url: String,
+    },
     Ok,
 }
 
 /// Something that happened while a request runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The job that does the work: a new one, or the same work already
@@ -346,6 +386,7 @@ pub enum Event {
 
 /// One line from the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Event(Event),

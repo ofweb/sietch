@@ -14,15 +14,18 @@ fn display(path: &Path, home: &str) -> String {
 /// `sietch.toml`, then `conf.d/*.toml` by name: each file's path and text.
 pub fn read_sources(dir: &Path, home: &str) -> Result<Vec<(PathBuf, String)>, Failure> {
     let main = dir.join("sietch.toml");
-    let text = fs::read_to_string(&main).map_err(|err| {
-        crate::failure(
-            format!(
-                "can't read {}; create it with your plans and rules",
-                display(&main, home)
-            ),
-            &err,
-        )
-    })?;
+    // A new computer has no config yet: that is an empty one, which the
+    // first destination and plan are added to.
+    let text = match fs::read_to_string(&main) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => {
+            return Err(crate::failure(
+                format!("can't read {}", display(&main, home)),
+                &err,
+            ));
+        }
+    };
     let mut files = vec![(main, text)];
 
     let conf_d = dir.join("conf.d");
@@ -88,6 +91,9 @@ pub fn write_atomic(path: &Path, text: &str, home: &str) -> Result<(), Failure> 
     let tmp = path.with_extension("toml.tmp");
     let fail =
         |err: std::io::Error| crate::failure(format!("can't write {}", display(path, home)), &err);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(fail)?;
+    }
     fs::write(&tmp, text).map_err(fail)?;
     fs::rename(&tmp, path).map_err(fail)
 }

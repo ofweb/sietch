@@ -16,6 +16,8 @@ pub enum EditError {
     DestinationExists(String),
     #[error("the file doesn't define destination `{0}`")]
     NoDestination(String),
+    #[error("plan `{0}` is already defined")]
+    PlanExists(String),
 }
 
 fn rules_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, EditError> {
@@ -115,6 +117,67 @@ pub fn add_destination(
         table.decor_mut().set_prefix("\n");
     }
     destinations.insert(id, toml_edit::Item::Table(table));
+    Ok(doc.to_string())
+}
+
+/// Whether `text` has a `[plan.<id>]` table.
+pub fn defines_plan(text: &str, id: &str) -> bool {
+    parse(text).is_ok_and(|doc| {
+        doc.get("plan")
+            .and_then(toml_edit::Item::as_table)
+            .is_some_and(|t| t.contains_key(id))
+    })
+}
+
+/// Adds `[plan.<id>]` going to `destination` on `schedule`, and for each
+/// of `folders` a `[[rule]]` that includes it in the plan, at the end of
+/// the file. Folders are written as given (`~/Documents`).
+pub fn add_plan(
+    text: &str,
+    id: &str,
+    destination: &str,
+    schedule: &str,
+    folders: &[&str],
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    if defines_plan(text, id) {
+        return Err(EditError::PlanExists(id.to_owned()));
+    }
+    let plans = doc
+        .entry("plan")
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        })
+        .as_table_mut()
+        .ok_or_else(|| EditError::Parse("`plan` must be a table".to_owned()))?;
+    let mut table = Table::new();
+    table.insert("destination", value(destination));
+    table.insert("schedule", value(schedule));
+    if !text.is_empty() && !text.ends_with("\n\n") {
+        table.decor_mut().set_prefix("\n");
+    }
+    plans.insert(id, toml_edit::Item::Table(table));
+    if !folders.is_empty() {
+        let rules = doc
+            .entry("rule")
+            .or_insert_with(|| toml_edit::Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| EditError::Parse("`rule` must be an array of tables".to_owned()))?;
+        for folder in folders {
+            let folder = folder.trim_end_matches('/');
+            let mut rule = Table::new();
+            rule.insert("name", value(format!("{id}: {folder}")));
+            rule.insert("match", value(format!("glob:{folder}/**")));
+            rule.insert("action", value("include"));
+            let mut to = toml_edit::Array::new();
+            to.push(id);
+            rule.insert("to", value(to));
+            rule.decor_mut().set_prefix("\n");
+            rules.push(rule);
+        }
+    }
     Ok(doc.to_string())
 }
 
@@ -240,6 +303,30 @@ action = "exclude"
         assert_eq!(
             first,
             "[destination.usb]\nplugin = \"local\"\npath = \"/x\"\npassword = \"env://PW\"\n"
+        );
+    }
+
+    #[test]
+    fn plans_are_added_with_a_rule_per_folder() {
+        let text = "[destination.usb]\nplugin = \"local\"\npath = \"/x\"\n";
+        let added = add_plan(
+            text,
+            "docs",
+            "usb",
+            "daily 03:00",
+            &["~/Documents/", "~/Pictures"],
+        )
+        .unwrap();
+        let loaded = crate::Config::from_toml(&added, "/home/u").unwrap();
+        let plan = &loaded.config.plan[&sietch_types::PlanId::new("docs").unwrap()];
+        assert_eq!(plan.destination.as_str(), "usb");
+        assert_eq!(loaded.config.rule.len(), 2);
+        assert!(added.contains("match = \"glob:~/Documents/**\""));
+        assert!(added.contains("to = [\"docs\"]"));
+        assert!(added.starts_with(text));
+        assert_eq!(
+            add_plan(&added, "docs", "usb", "hourly", &[]),
+            Err(EditError::PlanExists("docs".into()))
         );
     }
 }

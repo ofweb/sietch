@@ -63,10 +63,10 @@ where
 
 impl JoinArgs {
     pub fn request(&self) -> Result<Request, Exn<CliError>> {
-        let file = std::path::absolute(&self.invite)
-            .or_raise(|| CliError::new(format!("can't find {}", self.invite.display())))?;
+        let invite = std::fs::read_to_string(&self.invite)
+            .or_raise(|| CliError::new(format!("can't read {}", self.invite.display())))?;
         Ok(Request::Join {
-            file: file.to_string_lossy().into_owned(),
+            invite,
             paths: self.paths.iter().cloned().collect::<BTreeMap<_, _>>(),
             passwords: self.passwords.iter().cloned().collect::<BTreeMap<_, _>>(),
         })

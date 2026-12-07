@@ -64,6 +64,10 @@ base64 = "0.23"
 bytesize = "2.3"
 # The fake Drive server tests run against.
 tiny_http = "0.12"
+# The web UI: HTTP and its event socket.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+# The web UI's TypeScript types, generated from `sietch-proto`.
+ts-rs = { version = "11.1", features = ["serde-json-impl", "no-serde-warnings"] }
 
 sietch-types = { path = "crates/sietch-types" }
 sietch-config = { path = "crates/sietch-config" }
@@ -77,6 +81,7 @@ sietch-proto = { path = "crates/sietch-proto" }
 sietch-store = { path = "crates/sietch-store" }
 sietch-os = { path = "crates/sietch-os" }
 sietch-daemon = { path = "crates/sietch-daemon" }
+sietch-web = { path = "crates/sietch-web" }
 
 # rustic hashes, encrypts and compresses: unoptimised, a test backup of a few
 # megabytes takes many seconds. Dependencies change rarely, so optimising

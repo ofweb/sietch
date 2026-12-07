@@ -90,15 +90,13 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     pub(super) fn join(
         &mut self,
-        file: &str,
+        text: &str,
         paths: &BTreeMap<DestinationId, String>,
         passwords: &BTreeMap<DestinationId, SecretRef>,
     ) -> Result<Response, Failure> {
-        let text = std::fs::read_to_string(file)
-            .map_err(|err| crate::failure(format!("can't read {file}"), &err))?;
-        let invite = Invite::parse(&text)
-            .map_err(|problem| Failure::new(format!("{file} isn't a sietch invite: {problem}")))?;
-        let damaged = || Failure::new(format!("{file} is damaged: its keys don't read"));
+        let invite = Invite::parse(text)
+            .map_err(|problem| Failure::new(format!("that isn't a sietch invite: {problem}")))?;
+        let damaged = || Failure::new("the invite is damaged: its keys don't read");
         let inviter = PublicKeys {
             signing: PublicKey::from_hex(&invite.from_signing_key).map_err(|_| damaged())?,
             encryption: EncryptionKey::from_hex(&invite.from_encryption_key)

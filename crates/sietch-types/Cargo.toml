@@ -9,5 +9,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+ts-rs = { workspace = true, optional = true }
 serde.workspace = true
 thiserror.workspace = true
+
+[features]
+# The protocol's TypeScript types for the web UI (`sietch-proto::typescript`).
+ts = ["dep:ts-rs"]

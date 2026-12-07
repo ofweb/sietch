@@ -6,6 +6,7 @@ use sietch_types::{ByteSize, PlanId, UnixTime};
 
 /// How a backup went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct BackupSummary {
     pub snapshot: String,
     pub parent: Option<String>,
@@ -28,6 +29,7 @@ pub struct BackupSummary {
 
 /// One snapshot, as sietch shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SnapshotInfo {
     pub id: String,
     pub time: UnixTime,
@@ -44,6 +46,7 @@ pub struct SnapshotInfo {
 
 /// How a restore went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RestoreSummary {
     pub snapshot: String,
     pub files: u64,
@@ -53,6 +56,7 @@ pub struct RestoreSummary {
 
 /// How a cleanup went, or would go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CleanupSummary {
     pub kept: Vec<SnapshotInfo>,
     pub removed: Vec<SnapshotInfo>,

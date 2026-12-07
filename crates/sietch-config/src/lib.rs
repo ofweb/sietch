@@ -18,8 +18,8 @@ pub use sietch_types::JobPriority;
 use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretRef};
 
 pub use edit::{
-    EditError, add_destination, defines_destination, move_rule, remove_destination,
-    set_rule_enabled,
+    EditError, add_destination, add_plan, defines_destination, defines_plan, move_rule,
+    remove_destination, set_rule_enabled,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
 
