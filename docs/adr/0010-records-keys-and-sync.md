@@ -1,6 +1,6 @@
 # 0010: Records, device keys and sync as built
 
-- Status: accepted
+- Status: accepted; trust before and after an administrator in 0011
 - Date: 2026-12-06
 
 ## Context

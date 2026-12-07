@@ -19,4 +19,5 @@ four-digit number and add a row to the index below.
 | [0007](0007-linux-first-then-macos-and-windows.md) | Linux first, then macOS and Windows | accepted | 2026-12-05 |
 | [0008](0008-storage-providers-as-plugins.md) | Every destination is a storage plugin | accepted | 2026-12-05 |
 | [0009](0009-the-daemon-and-its-workers.md) | The daemon owns the queue; jobs run in worker processes | accepted | 2026-12-06 |
-| [0010](0010-records-keys-and-sync.md) | Records, device keys and sync as built | accepted | 2026-12-06 |
+| [0010](0010-records-keys-and-sync.md) | Records, device keys and sync as built | accepted; trust extended by 0011 | 2026-12-06 |
+| [0011](0011-joining-members-and-settings.md) | Joining, the member list and settings as records | accepted | 2026-12-07 |

@@ -133,46 +133,64 @@ CREATE TABLE outbox (
 );
 ```
 
-### Later: settings, written by the administrator (M5)
+### Built: the setup and its settings (M5)
 
-
-Changesets, several writers, the newer `(edited_at, edited_by)` wins.
+Each table starts with its writer, as above, so checkpoints and the "a
+device changes only its own rows" check work unchanged. Only the
+administrator's `member` rows count
+([ADR 0011](adr/0011-joining-members-and-settings.md)).
 
 ```sql
-CREATE TABLE person (
-    person      TEXT PRIMARY KEY,         -- "anna"
-    name        TEXT NOT NULL,            -- "Anna"
-    edited_at   INTEGER NOT NULL,
-    edited_by   TEXT NOT NULL             -- device id
-) WITHOUT ROWID;
-
+-- The setup's members, as the administrator lists them.
 CREATE TABLE member (
-    device      TEXT PRIMARY KEY,         -- "anna-laptop"
-    person      TEXT NOT NULL,
-    name        TEXT NOT NULL,            -- "Anna's laptop"
-    kind        TEXT NOT NULL,            -- computer (later: phone)
-    role        TEXT NOT NULL,            -- admin | member
-    public_key  BLOB NOT NULL,            -- Ed25519, checks the device's records
-    added_at    INTEGER NOT NULL,
-    removed_at  INTEGER,                  -- records after this are ignored
-    edited_at   INTEGER NOT NULL,
-    edited_by   TEXT NOT NULL
+    device          TEXT    NOT NULL,     -- the administrator who wrote it
+    member          TEXT    NOT NULL,
+    public          BLOB    NOT NULL,     -- Ed25519, checks the member's records
+    role            TEXT    NOT NULL,     -- administrator | member
+    added_at        INTEGER NOT NULL,
+    removed_at      INTEGER,
+    removed_after   INTEGER,              -- its last record that counts
+    PRIMARY KEY (device, member)
 ) WITHOUT ROWID;
-
--- Settings stay TOML (comments, git history, toml_edit). A record carries
--- whole files; the device writes them into its config folder and commits.
-CREATE TABLE config_file (
-    scope       TEXT NOT NULL,            -- "shared" or a device id
-    path        TEXT NOT NULL,            -- relative to the config folder: "sietch.toml", "conf.d/rules.toml"
-    text        TEXT NOT NULL,
-    edited_at   INTEGER NOT NULL,
-    edited_by   TEXT NOT NULL,
-    PRIMARY KEY (scope, path)
+-- Each device's latest edit of each config file. Settings stay TOML
+-- (comments, toml_edit); a row carries a whole file.
+CREATE TABLE config_edit (
+    device          TEXT    NOT NULL,     -- who edited
+    scope           TEXT    NOT NULL,     -- whose config file
+    path            TEXT    NOT NULL,     -- "sietch.toml", "conf.d/rules.toml"
+    edited_at       INTEGER NOT NULL,
+    text            TEXT,                 -- NULL: the file was removed
+    PRIMARY KEY (device, scope, path)
+) WITHOUT ROWID;
+-- When the administrator last cleaned up a member's plan.
+CREATE TABLE cleanup (
+    device          TEXT    NOT NULL,     -- the administrator
+    member          TEXT    NOT NULL,
+    plan            TEXT    NOT NULL,
+    cleaned_at      INTEGER NOT NULL,
+    PRIMARY KEY (device, member, plan)
 ) WITHOUT ROWID;
 ```
 
-A device may also write `config_file` rows for its own scope (someone edits
-rules on the laptop itself). The administrator's devices may write any row.
+The edit of a device's file that holds is the newest of the device's own and
+the administrator's (equal times go to the greater editor id), so two edits
+end the same everywhere. A device publishes its files when they change and
+writes the edits that hold, if its config still loads with them.
+
+Bookkeeping that is never in a record:
+
+```sql
+-- The administrator's id and key (pinned from the invite), and the join
+-- proof this device publishes until it is a member.
+CREATE TABLE setup (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+-- On the administrator: invites not yet used, with their one-time secret.
+CREATE TABLE invite (member TEXT PRIMARY KEY, secret BLOB NOT NULL,
+                     created_at INTEGER NOT NULL);
+-- This device's config files as it last published or wrote them.
+CREATE TABLE config_seen (path TEXT PRIMARY KEY, text TEXT NOT NULL);
+```
+
+People (who owns which device) are left for the web UI.
 
 ### Later: written by each device
 
@@ -253,14 +271,20 @@ could be read and none holds any of its records does it start new ones.
 
 ## Trust
 
-- Now (M4): a device publishes its public key as `sietch/<device>/device.pub`.
-  Others trust it the first time they see it and refuse a different one
-  after. A device checks its own records against its own key.
-- Later (M5): the administrator's public key is pinned when a device joins
-  (in the invite). The `member` table, signed by the administrator, lists
-  every device's public key; a device's records are checked against it.
-- A removed device's records after `removed_at` are ignored, and its storage
-  keys are revoked.
+- A device publishes its public key as `sietch/<device>/device.pub`, and
+  checks its own records against its own key.
+- Before a setup has an administrator (M4), others trust a key the first
+  time they see it and refuse a different one after.
+- Once it has one (M5), a device reads the administrator's records first.
+  The administrator's key is pinned from the invite. Every other device's
+  records are checked against the key in the administrator's `member` rows.
+  A device not on the list is ignored, and a removed device's records after
+  `removed_after` don't count. `sietch sync` reports both as ignored, not as
+  problems.
+- A joining device publishes `sietch/<device>/join`, an HMAC of its id and
+  key keyed by the invite's secret. The administrator checks it before adding
+  the device.
+- Revoking a removed device's storage keys comes with storage plugins (M11).
 
 ## Open questions
 

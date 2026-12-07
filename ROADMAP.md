@@ -47,18 +47,6 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Next
 
-- **M5: Several computers.** Joining by invite (destinations, the repository
-  password, the administrator's key), device keys and the member list,
-  settings as records (`config_file`, newest edit wins), applying other
-  devices' records, `sietch devices`, and status for every device. Cleanup
-  and check run only on the administrator's device. Stale devices are noticed
-  by the others.
-  *Done when:* a test joins two simulated devices to one shared destination
-  folder; each shows the other's status and files while the other's daemon is
-  stopped; a rule changed for one device on the other applies after a sync;
-  two edits of the same setting end the same on both; a record from a removed
-  or unknown device is ignored; and a device that stops running shows as
-  stale.
 - **M6: Getting things back.** Browse any device's files and versions,
   compare two versions of a file or folder, `sietch restore --from <device>`
   onto this computer (to a new folder, or in place with confirmation), and
@@ -78,8 +66,8 @@ and finds what tests miss, but no milestone depends on it.
   of it works with B stopped.
 - **M8: Safety and notifications.** Mass-change detection (a run where a large
   share of files changed or became unreadable is held and raises an alert),
-  alerts as records, the inbox (deduplicated, with actions), stale plans and
-  devices, scheduled checks, desktop notifications and healthchecks pings.
+  alerts as records, the inbox (deduplicated, with actions), scheduled checks
+  (on the administrator), desktop notifications and healthchecks pings.
   (Local destinations can't protect against ransomware; add-only storage
   comes with storage plugins in M11.)
   *Done when:* a test overwrites a folder with random bytes on A: the run is
@@ -141,6 +129,25 @@ and finds what tests miss, but no milestone depends on it.
 
 ## Done
 
+- **M5: Several computers.** The first device to `sietch invite` another
+  becomes the administrator. An invite file carries the destinations (secret
+  references, never passwords), the administrator's key and a one-time secret.
+  `sietch join` names the device, adds the destinations and publishes a join
+  proof, which the administrator checks before adding the device to the member
+  list. Only that list says whose records count, with which key
+  ([ADR 0011](docs/adr/0011-joining-members-and-settings.md)). Settings are
+  records: each device publishes its config files, and each file's newest
+  edit, by the device or the administrator, holds on both. Devices and plans
+  that stop show as stale. Cleanup works per device, and only on the
+  administrator once there is one. New: `sietch devices [rm]`,
+  `sietch config show|set`, `--device` on `status`, `rules` and `cleanup`.
+  An end-to-end test joins a laptop and a desk through one shared folder:
+  - each shows the other's status and files with the other's daemon stopped;
+  - a rule the laptop disables for the desk applies there;
+  - two edits of one file end the same on both;
+  - an uninvited device and a removed one's later records are ignored;
+  - the stopped desk shows as stale three days on;
+  - the repository passes `restic check`.
 - **M4: The catalog.** After each run the worker lists the new snapshot and
   records the run and every file version it opened or closed in `shared.db`;
   plan status lives there too. Each change is a signed, encrypted record that

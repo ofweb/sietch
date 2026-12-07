@@ -243,10 +243,10 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   device lists each device's records it hasn't applied yet, checks them, and
   applies them in order. A new device starts from each device's latest
   checkpoint.
-- **Status without a heartbeat**: every scheduled run writes a record, even
-  when nothing changed, so "last run" is also "last seen". A plan or device
-  with no run for longer than it should is **stale**, and every other device
-  notices.
+- **Last seen**: every record carries the device's status, and a device with
+  nothing to record writes one every six hours, so "last record" is also
+  "last seen". A device not seen for two days, or a plan a day past due
+  without a success, is **stale**, and every other device notices.
 - **Acting on another device**: what must survive it being off goes into its
   settings (a new receive, a changed rule), which it applies when it next
   syncs. Live commands (run now, cancel, show progress) need the live link
@@ -257,18 +257,29 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
 
 ### Joining and keys
 
-- The administrator creates an **invite** for a new computer (`sietch invite`),
-  carrying: the destinations, storage keys for that device (add-only where
-  the provider supports it), the
-  repository password references or values, and the administrator's public
-  key. The new computer runs `sietch join` with it, makes its own signing key,
-  and the administrator's device adds it to the member list.
-- **Cutting a device off**: the administrator removes it from the member list
-  (its later records are ignored) and revokes its storage keys at the
-  provider. It has seen the repository key, so files it could already read
-  stay readable to it; a new destination is the only full answer.
-- Exactly what an invite carries, and how it travels (file, QR code, the live
-  link), is an open question.
+How it's built is in [ADR 0011](docs/adr/0011-joining-members-and-settings.md).
+
+- The first device to invite another becomes the **administrator**.
+- `sietch invite <device>` writes an invite file (mode 0600) holding:
+  - the device id to join as;
+  - the destinations, with their secret references, never password values;
+  - the administrator's public key;
+  - a one-time secret.
+
+  The file travels however the family likes (later: a QR code, the live
+  link).
+- The new computer runs `sietch join <file>` (`--path` and `--password`
+  where this computer differs). It makes its own signing key and publishes a
+  join proof keyed by the secret. The administrator checks the proof and adds
+  the device to the **member list**, the only list of whose records count.
+- **Cutting a device off**: `sietch devices rm` takes it off the member list
+  (its later records don't count). Revoking its storage keys at the provider
+  comes with storage plugins. It has seen the repository key, so files it
+  could already read stay readable to it; a new destination is the only full
+  answer.
+- **Settings of another device**: `sietch config show|set --device` and
+  `sietch rules … --device` on the administrator. Each file's newest edit, by
+  the device itself or the administrator, holds on both.
 
 ### Access and auth
 
@@ -297,8 +308,11 @@ tables and sync in [docs/shared-state.md](docs/shared-state.md)).
   lost computers and mistakes.
 - **Cleanup and check are the administrator's.** Only the administrator's
   device (later also the home lab) holds keys that can delete. It runs
-  cleanup (rustic's two-phase prune: mark, then delete on a later run, so
-  backups running meanwhile are safe) and scheduled checks.
+  cleanup for every device's plans, each by that device's retention and only
+  among that device's snapshots (rustic's two-phase prune: mark, then delete
+  on a later run, so backups running meanwhile are safe), and scheduled
+  checks. Before a setup has an administrator, each device cleans up its own
+  plans.
 - **Retention means what it means in restic**: `daily = 7` keeps the newest
   snapshot of each of the last 7 days that have one, judged per device
   (host), and only among the plan's own snapshots. A retention that keeps
@@ -1009,7 +1023,6 @@ See [ROADMAP.md](ROADMAP.md).
 
 ## Open questions
 
-- **Joining**: what an invite carries and how it reaches the new computer.
 - **Mass-change detection**: which signals, which thresholds, and how a held
   run is released.
 - **Receive clashes**: what happens when a copy's path holds a local file, or
@@ -1080,3 +1093,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-06 | `run`, `cleanup` and `restore` queue a job and return; `--wait` follows it with the same output and exit codes as before. |
 | 2026-12-06 | Tests inject the daemon's clock, conditions and read speed through `SIETCH_TEST_*` variables; the M3 end-to-end test drives the real binaries with them. |
 | 2026-12-06 | M3 is done. M4: plan history moves to `shared.db`, so status survives a rebuild. A device is named by `[device] id` or its hostname and signs records with an Ed25519 key in its config folder (the one secret on disk); other devices trust its published key the first time they see it, until M5's member list. Records are XChaCha20-Poly1305 with a key derived from the repository master key, checkpointed every 20. Jobs wait until a device has read its own records; one with none in any reachable destination is new. See [ADR 0010](docs/adr/0010-records-keys-and-sync.md). |
+| 2026-12-07 | M4 is done. M5: the first device to invite another becomes the administrator; only its member list says whose records count, with which key; a device not on it is ignored, and a removed device's later records don't count. An invite carries secret references, never passwords, plus the administrator's key and a one-time secret for the join proof. Settings are records: each device publishes its config files, and each file's newest edit by the device or the administrator holds. Stale devices (two days unseen) and plans (a day past due) show everywhere. Cleanup works per device and, once there is an administrator, only there. See [ADR 0011](docs/adr/0011-joining-members-and-settings.md). |
