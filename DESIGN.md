@@ -135,7 +135,8 @@ do too**.
   - `sietch run <plan>`, `sietch push`
   - `sietch rules [ls|add|edit|mv|rm|explain|preview|test]`
   - `sietch plans ...`, `sietch dest ...`, `sietch receive ...`
-  - `sietch snapshots ...`, `sietch ls`, `sietch history <path>`,
+  - `sietch snapshots ...`, `sietch runs`, `sietch ls [--run N]`,
+    `sietch history <path>`, `sietch compare <path> --from --to`,
     `sietch restore ...`, `sietch copy ...`, `sietch dump ...`
   - `sietch sync`, `sietch invite`, `sietch join`
   - `sietch secrets check`, `sietch notify test`
@@ -779,20 +780,28 @@ Everything here works on any computer, for any device's files, with the other
 device off: the catalog says what exists, and rustic reads it from the
 destination.
 
-- **Browse**: device → plan → folder tree as of any run, from the catalog.
+- **Browse**: a device's folders as of any run (`sietch ls --run N`), or the
+  newest run of each plan, from the catalog. `sietch runs` lists the runs;
+  they're numbered per device, across plans.
 - **File history**: the versions of one path through time, from the catalog,
-  with what changed (size, date, content), and a text diff where it makes
-  sense.
-- **Compare**: two versions of a folder: added, removed and changed files.
-- **Download**: one file streamed to the browser; a folder as zip or tar.
-  Nothing is staged on disk.
+  with each version's run, size and modification time. A text diff between
+  versions comes later.
+- **Compare**: two runs of one plan, below a path: the files added, removed
+  and changed. A file changed when its version did, so no contents are
+  read.
+- **Download**: a file as it is, or a folder as zip or tar, streamed from
+  the destination (`sietch dump`, `GET /api/download`). Nothing is staged
+  on disk.
 - **Restore to a path** on this computer. By default it restores to a new
-  folder; overwriting in place needs explicit confirmation. Restores are
-  `urgent` jobs.
+  folder; `--in-place` puts paths back where they were, and needs explicit
+  confirmation (`--yes`, or the UI's warning). Restores are `urgent` jobs.
   `sietch restore <snapshot> [path...] --to <folder>` refuses a folder that
   isn't empty, and puts each path at its full original path below it.
   Contents, modification times, modes and symlinks come back; ownership
   doesn't, so the files belong to whoever restores them.
+- In the UI, the **Files** page has all of this: pick a device and a run,
+  walk the folders, and from a file's menu see its versions, download it
+  or restore it. See [ADR 0014](docs/adr/0014-getting-things-back.md).
 
 ---
 
@@ -1120,3 +1129,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-07 | Google Drive moves up to M6, built in through rustic's OpenDAL backend and becoming a plugin with the plugin host. |
 | 2026-12-07 | M5 is done. M6: Google Drive goes through sietch's own Drive v3 client in `sietch-repo` instead of OpenDAL, so it can resume uploads, retry rate limits, trash instead of delete and be tested against a fake Drive server. The user brings their own OAuth client with only `drive.file`; the refresh token is printed by `sietch dest sign-in`, never stored by sietch. Drive repositories use 128 MiB packs. See [ADR 0012](docs/adr/0012-google-drive.md). |
 | 2026-12-07 | M6 is done. The UI moves ahead: M10 (status), then M7, M11 (rules), M8 and M9 each with their screens. The daemon serves the UI on `127.0.0.1:7457`; `sietch ui` signs a browser in with a one-time link that sets a cookie derived from the device key, and Host and Origin are checked. One `POST /api/request` route takes the socket's envelope; `/api/events` sends every change to every tab, with no topics. A missing `sietch.toml` is an empty config, so a new computer is set up from the UI (`plans add`, `inbox` and `ui` are new commands). The UI is tested with Playwright against the real binary. See [ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md). |
+| 2026-12-07 | M10 is done. M7: runs are the unit of time for browsing (`ls --run`); compare takes two runs of one plan and calls a file changed when its catalog version is different; `dump` and `/api/download` stream a file, or a folder as zip or tar, without staging, and a download is allowed by `Sec-Fetch-Site` instead of `Origin`; `restore --in-place` needs paths and `--yes` or a prompt. See [ADR 0014](docs/adr/0014-getting-things-back.md). |

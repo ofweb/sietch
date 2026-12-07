@@ -12,6 +12,12 @@ export const keys = {
   devices: ["devices"] as const,
   destinations: ["destinations"] as const,
   inbox: ["inbox"] as const,
+  runs: (device: DeviceId) => ["runs", device] as const,
+  listing: (device: DeviceId, path: string, run: number | null) =>
+    ["listing", device, path, run] as const,
+  history: (device: DeviceId, path: string) => ["history", device, path] as const,
+  compare: (device: DeviceId, path: string, from: number, to: number) =>
+    ["compare", device, path, from, to] as const,
 };
 
 // Other devices go quiet and plans fall due without anything happening
@@ -46,6 +52,42 @@ export const useInbox = () =>
     queryKey: keys.inbox,
     queryFn: () => ask({ request: "inbox" }, "inbox"),
     refetchInterval: EVERY_MINUTE,
+  });
+
+export const useRuns = (device: DeviceId | null) =>
+  useQuery({
+    queryKey: keys.runs(device ?? ""),
+    queryFn: () => ask({ request: "runs", device }, "runs"),
+    enabled: device !== null,
+  });
+
+export const useListing = (device: DeviceId | null, path: string, run: number | null) =>
+  useQuery({
+    queryKey: keys.listing(device ?? "", path, run),
+    queryFn: () => ask({ request: "ls", device, path, run }, "listing"),
+    enabled: device !== null,
+  });
+
+export const useHistory = (device: DeviceId, path: string | null) =>
+  useQuery({
+    queryKey: keys.history(device, path ?? ""),
+    queryFn: () => ask({ request: "history", device, path: path ?? "/" }, "history"),
+    enabled: path !== null,
+  });
+
+export const useComparison = (
+  device: DeviceId,
+  path: string,
+  runs: { from: number; to: number } | null,
+) =>
+  useQuery({
+    queryKey: keys.compare(device, path, runs?.from ?? 0, runs?.to ?? 0),
+    queryFn: () =>
+      ask(
+        { request: "compare", device, path, from: runs?.from ?? 0, to: runs?.to ?? 0 },
+        "compared",
+      ),
+    enabled: runs !== null,
   });
 
 /** A request that changes something; the event socket brings the result. */
@@ -89,10 +131,13 @@ function answerFor(request: Request) {
   }
 }
 
+// A finished run, or records from another device, add to the catalog.
+const catalog = [["runs"], ["listing"], ["history"], ["compare"]];
+
 const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string[][]> = {
-  status: [["status"], ["inbox"]],
+  status: [["status"], ["inbox"], ...catalog],
   queue: [["queue"], ["status"]],
-  devices: [["devices"], ["status"], ["inbox"]],
+  devices: [["devices"], ["status"], ["inbox"], ...catalog],
   destinations: [["destinations"]],
   config: [["status"], ["destinations"], ["inbox"]],
 };

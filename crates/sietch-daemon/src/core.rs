@@ -6,10 +6,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use sietch_catalog::FileKind;
 use sietch_config::Loaded;
 use sietch_proto::{
-    Change, Event, Failure, InboxItem, InboxView, JobResult, JobState, JobView, PlanView,
-    ProgressView, QueueView, Reply, Request, Response, StatusView,
+    Change, Comparison, Difference, DumpFormat, Event, Failure, FileDifference, FileVersion,
+    InboxItem, InboxView, JobResult, JobState, JobView, PlanView, ProgressView, QueueView, Reply,
+    Request, Response, StatusView,
 };
 use sietch_sched::{
     Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run, plan_is_stale,
@@ -50,6 +52,13 @@ pub enum CoreMsg {
     },
     /// A pass over the destinations' records has ended.
     Records(Box<RecordsReport>),
+    /// The web UI downloads a file or folder: `start` hears what it is (or
+    /// why it can't be), then `out` gets the bytes.
+    Download {
+        of: ops::DumpOf,
+        start: tokio::sync::oneshot::Sender<Result<(DumpFormat, String), Failure>>,
+        out: mpsc::Sender<Result<bytes::Bytes, Failure>>,
+    },
 }
 
 /// How often the destinations are read for other devices' records, and
@@ -105,6 +114,12 @@ fn catalog_path(path: &str) -> Result<String, Failure> {
     } else {
         trimmed.to_owned()
     })
+}
+
+fn no_run(device: &DeviceId, run: u64) -> Failure {
+    Failure::new(format!(
+        "`{device}` has no run {run} in the catalog; `sietch runs` lists them"
+    ))
 }
 
 /// The config as last read: the files' text, and the last version that
@@ -265,6 +280,28 @@ impl<H: Host, R: Runner> Core<H, R> {
                 self.start_records(Vec::new());
             }
             CoreMsg::Records(report) => self.records_done(*report),
+            CoreMsg::Download { of, start, out } => {
+                let paths = self.paths.clone();
+                let secrets = Arc::clone(&self.secrets);
+                std::thread::spawn(move || match ops::dumping(&paths, &secrets, &of) {
+                    Err(failure) => {
+                        let _ = start.send(Err(failure));
+                    }
+                    Ok(dumping) => {
+                        if start
+                            .send(Ok((dumping.format(), dumping.file_name())))
+                            .is_ok()
+                            && let Err(err) =
+                                dumping.write_to(crate::web::ChannelWriter::new(out.clone()))
+                        {
+                            // The browser sees the download fail, not end
+                            // early as if it were whole.
+                            let failure = crate::failure(format!("can't dump `{}`", of.path), &err);
+                            let _ = out.blocking_send(Err(failure));
+                        }
+                    }
+                });
+            }
         }
         self.start_jobs();
     }
@@ -804,6 +841,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 destination,
                 paths,
                 to,
+                overwrite,
             } => {
                 // Another device's plans are in the settings it published.
                 let plan_destination = |plan: &PlanId| match &device {
@@ -835,6 +873,10 @@ impl<H: Host, R: Runner> Core<H, R> {
                         "there is no destination `{destination}`"
                     )));
                 }
+                let to = match to.strip_prefix("~/") {
+                    Some(below) => format!("{}/{below}", self.paths.home),
+                    None => to,
+                };
                 if !std::path::Path::new(&to).is_absolute() {
                     return Err(Failure::new(format!(
                         "the folder to restore into must be absolute, not `{to}`"
@@ -848,6 +890,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                         destination: Some(destination),
                         paths,
                         to,
+                        overwrite,
                     },
                     JobPriority::Urgent,
                 ))
@@ -1049,8 +1092,43 @@ impl<H: Host, R: Runner> Core<H, R> {
                 self.start_records(vec![reply.clone()]);
                 Ok(None)
             }
-            Request::Ls { path, plan, device } => {
-                self.listing(path, plan.as_ref(), device).map(Some)
+            Request::Ls {
+                path,
+                plan,
+                device,
+                run,
+            } => self.listing(path, plan.as_ref(), device, run).map(Some),
+            Request::Runs { plan, device } => {
+                let device = device.unwrap_or_else(|| self.shared.device().clone());
+                let runs = self
+                    .shared
+                    .runs(&device, plan.as_ref())
+                    .map_err(|e| shared_failed(&e))?;
+                Ok(Some(Response::Runs { device, runs }))
+            }
+            Request::Compare {
+                path,
+                from,
+                to,
+                device,
+            } => self.compare(&path, from, to, device).map(Some),
+            Request::Dump {
+                snapshot,
+                path,
+                to,
+                format,
+                device,
+                destination,
+            } => {
+                let secrets = Arc::clone(&self.secrets);
+                let of = ops::DumpOf {
+                    snapshot,
+                    path: catalog_path(&path)?,
+                    format,
+                    owner: device,
+                    destination,
+                };
+                self.off_core(reply, move |paths| ops::dump(paths, &secrets, &of, &to))
             }
             Request::History { path, plan, device } => {
                 self.history(&path, plan.as_ref(), device).map(Some)
@@ -1144,18 +1222,94 @@ impl<H: Host, R: Runner> Core<H, R> {
         path: Option<String>,
         plan: Option<&PlanId>,
         device: Option<DeviceId>,
+        run: Option<u64>,
     ) -> Result<Response, Failure> {
         let device = device.unwrap_or_else(|| self.shared.device().clone());
         let path = catalog_path(path.as_deref().unwrap_or("/"))?;
-        let entries = self
-            .shared
-            .ls(&device, &path, plan)
-            .map_err(|e| shared_failed(&e))?;
+        let entries = match run {
+            None => self
+                .shared
+                .ls(&device, &path, plan)
+                .map_err(|e| shared_failed(&e))?,
+            // A run is of one plan, so `plan` adds nothing.
+            Some(run) => self
+                .shared
+                .ls_at(&device, &path, run)
+                .map_err(|e| shared_failed(&e))?
+                .ok_or_else(|| no_run(&device, run))?,
+        };
         Ok(Response::Listing {
             device,
             path,
             entries,
         })
+    }
+
+    /// What changed below `path` between two runs of one plan. A folder
+    /// whose own version changed is left out: what changed inside it is
+    /// listed.
+    fn compare(
+        &self,
+        path: &str,
+        from: u64,
+        to: u64,
+        device: Option<DeviceId>,
+    ) -> Result<Response, Failure> {
+        let device = device.unwrap_or_else(|| self.shared.device().clone());
+        let path = catalog_path(path)?;
+        let run = |run: u64| {
+            self.shared
+                .run(&device, run)
+                .map_err(|e| shared_failed(&e))?
+                .ok_or_else(|| no_run(&device, run))
+        };
+        let (from_run, to_run) = (run(from)?, run(to)?);
+        if from_run.plan != to_run.plan {
+            return Err(Failure::new(format!(
+                "run {from} is of plan `{}` and run {to} of plan `{}`; compare two runs of one plan",
+                from_run.plan, to_run.plan
+            )));
+        }
+        let versions = |run: u64| -> Result<Vec<(String, FileVersion)>, Failure> {
+            Ok(self
+                .shared
+                .versions_at(&device, run, &path)
+                .map_err(|e| shared_failed(&e))?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| (v.path.clone(), v))
+                .collect())
+        };
+        let differences = sietch_catalog::compare(versions(from)?, versions(to)?, |a, b| {
+            a.since_run == b.since_run
+        })
+        .into_iter()
+        .filter_map(|d| {
+            let difference = match (&d.before, &d.after) {
+                (None, _) => Difference::Added,
+                (_, None) => Difference::Removed,
+                (Some(before), Some(after))
+                    if before.kind == FileKind::Dir && after.kind == FileKind::Dir =>
+                {
+                    return None;
+                }
+                (Some(_), Some(_)) => Difference::Changed,
+            };
+            Some(FileDifference {
+                path: d.path,
+                difference,
+                before: d.before,
+                after: d.after,
+            })
+        })
+        .collect();
+        Ok(Response::Compared(Comparison {
+            device,
+            path,
+            from: from_run,
+            to: to_run,
+            differences,
+        }))
     }
 
     fn history(
@@ -1242,6 +1396,9 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::DestPassword { .. }
         | Request::Sync
         | Request::Ls { .. }
+        | Request::Runs { .. }
+        | Request::Compare { .. }
+        | Request::Dump { .. }
         | Request::History { .. }
         | Request::Devices
         | Request::ConfigShow { .. }

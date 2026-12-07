@@ -1,5 +1,6 @@
 //! The `sietch` CLI and daemon entry point.
 
+mod back_cmd;
 mod catalog_cmd;
 mod cleanup_cmd;
 mod client;
@@ -66,15 +67,23 @@ enum Command {
     Run(run_cmd::RunArgs),
     /// List snapshots: when each backup was made, of what, and where.
     Snapshots(snapshots_cmd::SnapshotsArgs),
-    /// Get files back from a snapshot, into a new folder.
+    /// Get files back from a snapshot, into a new folder or in place.
     Restore(snapshots_cmd::RestoreArgs),
     /// Each plan: its last run, its next run, and what it waits for.
     Status(status_cmd::StatusArgs),
     /// Read every device's catalog from the destinations, and write this
     /// device's.
     Sync(catalog_cmd::SyncArgs),
-    /// List a folder as the latest backups have it, from the catalog.
+    /// List a folder as the latest backups have it, or as one run did,
+    /// from the catalog.
     Ls(catalog_cmd::LsArgs),
+    /// A device's runs, newest first, from the catalog.
+    Runs(back_cmd::RunsArgs),
+    /// What changed in a folder between two runs, from the catalog.
+    Compare(back_cmd::CompareArgs),
+    /// Write a file as it was, or a folder as a zip or tar, from a
+    /// snapshot.
+    Dump(back_cmd::DumpArgs),
     /// Every backed-up version of a file or folder, from the catalog.
     History(catalog_cmd::HistoryArgs),
     /// What runs, what waits, and in which order; change it.
@@ -117,6 +126,9 @@ impl Command {
             Self::Snapshots(args) => args.request(),
             Self::Sync(args) => args.request(),
             Self::Ls(args) => args.request(home)?,
+            Self::Runs(args) => args.request(),
+            Self::Compare(args) => args.request(home)?,
+            Self::Dump(args) => args.request(home)?,
             Self::History(args) => args.request(home)?,
             Self::Invite(args) => args.request(),
             Self::Join(args) => args.request()?,
@@ -216,6 +228,9 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Status(args) => status_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Sync(args) => catalog_cmd::sync(&env, &args),
         Command::Ls(args) => catalog_cmd::ls(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Runs(args) => back_cmd::runs(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Compare(args) => back_cmd::compare(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Dump(args) => back_cmd::dump(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::History(args) => catalog_cmd::history(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Queue(args) => queue_cmd::run(&env, &args),
         Command::Invite(args) => devices_cmd::invite(&env, &args).map(|()| ExitCode::SUCCESS),
@@ -275,6 +290,7 @@ mod tests {
             "run docs --wait --priority urgent",
             "cleanup docs --dry-run",
             "restore latest /home/u/a --to /tmp/x --plan docs",
+            "restore latest /home/u/a --in-place --yes --device desk",
             "queue wait 3",
             "queue move 3 next",
             "queue prio 3 background",
@@ -291,6 +307,10 @@ mod tests {
             "snapshots --plan docs --device desk",
             "sync",
             "ls ~/docs --plan docs --device desk",
+            "ls ~/docs --run 3",
+            "runs --plan docs --device desk",
+            "compare ~/docs --from 1 --to 3 --device desk",
+            "dump latest ~/docs -o docs.zip --format zip --device desk --dest nas",
             "history /home/u/docs/a.txt",
             "invite desk --out -",
             "join Cargo.toml --path nas=/mnt/nas --password nas=env://PW",
@@ -349,12 +369,28 @@ mod tests {
         };
         assert_eq!(paths, ["/home/u/a"]);
         assert_eq!(to, "/tmp/x");
+        let Request::Enqueue {
+            job: sietch_sched::JobKind::Restore { to, overwrite, .. },
+            ..
+        } = request("restore abc ~/a --in-place --yes")
+        else {
+            panic!();
+        };
+        assert_eq!((to.as_str(), overwrite), ("/", true));
+        let parse =
+            |line: &str| Cli::try_parse_from(std::iter::once("sietch").chain(line.split(' ')));
+        assert!(
+            parse("restore abc --in-place --yes").is_err(),
+            "in place, the paths are named"
+        );
+        assert!(parse("restore abc ~/a --in-place --to /tmp/x").is_err());
         assert_eq!(
             request("ls ~/docs --device desk"),
             Request::Ls {
                 path: Some("/home/u/docs".to_owned()),
                 plan: None,
                 device: Some(sietch_types::DeviceId::new("desk").unwrap()),
+                run: None,
             }
         );
         assert_eq!(
@@ -363,6 +399,7 @@ mod tests {
                 path: None,
                 plan: None,
                 device: None,
+                run: None,
             }
         );
     }

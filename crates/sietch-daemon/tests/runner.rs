@@ -71,7 +71,7 @@ async fn run(
                 assert_eq!(job, JobId::new(id));
                 return (progress, result);
             }
-            CoreMsg::Request { .. } | CoreMsg::Records(_) => {
+            CoreMsg::Request { .. } | CoreMsg::Records(_) | CoreMsg::Download { .. } => {
                 panic!("the runner only reports on its jobs")
             }
         }

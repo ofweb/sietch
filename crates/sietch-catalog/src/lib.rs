@@ -5,11 +5,13 @@
 //! No I/O: the shell supplies randomness (nonces, new keys), the repository's
 //! master key, and the files.
 
+mod compare;
 mod diff;
 mod keys;
 mod peers;
 mod record;
 
+pub use compare::{Differs, compare};
 pub use diff::{ContentHash, Counts, Current, FileChanges, FileKind, Listed, diff};
 pub use keys::{
     DeviceKey, EncryptionKey, KeyError, PublicKey, PublicKeys, RecordKey, join_file, join_proof,

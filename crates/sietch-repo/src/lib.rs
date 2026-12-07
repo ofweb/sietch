@@ -6,6 +6,7 @@
 mod backend;
 mod backup;
 mod cleanup;
+mod dump;
 #[cfg(feature = "fake-gdrive")]
 pub mod fake_gdrive;
 mod gdrive;
@@ -21,6 +22,7 @@ mod storage;
 mod testing;
 
 pub use backup::{BackupRequest, PLAN_TAG, Progress};
+pub use dump::{Dumped, Dumping};
 pub use gdrive::{DriveEndpoints, DriveSettings, DriveStorage};
 pub use local::LocalStorage;
 pub use oauth::{DRIVE_SCOPE, SignIn};

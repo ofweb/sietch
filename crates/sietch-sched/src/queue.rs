@@ -20,7 +20,8 @@ pub enum JobKind {
         #[serde(default)]
         dry_run: bool,
     },
-    /// Restore paths of a snapshot into an empty folder.
+    /// Restore paths of a snapshot into an empty folder, or over what's
+    /// there with `overwrite`.
     Restore {
         snapshot: String,
         /// Whose snapshot: another device's, read with the key it sealed
@@ -34,6 +35,10 @@ pub enum JobKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
         to: String,
+        /// Write into a folder that isn't empty, over the files there: `/`
+        /// with this restores in place.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        overwrite: bool,
     },
 }
 

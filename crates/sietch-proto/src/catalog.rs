@@ -12,6 +12,8 @@ use crate::Failure;
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CatalogEntry {
     pub plan: PlanId,
+    /// Where the run that backed this version up went.
+    pub destination: DestinationId,
     pub path: String,
     pub kind: FileKind,
     pub size: ByteSize,
@@ -38,13 +40,70 @@ pub struct FileVersion {
     pub content: Option<String>,
     pub since_run: u64,
     pub since: UnixTime,
-    /// The snapshot of the run it was first backed up in.
+    /// The snapshot of the run it was first backed up in, and where it is.
     pub snapshot: String,
+    pub destination: DestinationId,
     /// The run that no longer had it, unchanged; `None` while it's current.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_run: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<UnixTime>,
+}
+
+/// One run of a plan, as the catalog has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RunView {
+    /// The run's number: each device's runs count up from 1, across its
+    /// plans.
+    pub run: u64,
+    pub plan: PlanId,
+    pub destination: DestinationId,
+    pub snapshot: String,
+    pub started_at: UnixTime,
+    pub finished_at: UnixTime,
+    /// Some files couldn't be read, so the snapshot is without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    pub files: u64,
+    pub size: ByteSize,
+    pub files_new: u64,
+    pub files_changed: u64,
+    pub files_removed: u64,
+}
+
+/// How a path differs between two runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Difference {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// A path that differs between two runs: the version each had.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FileDifference {
+    pub path: String,
+    pub difference: Difference,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<FileVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<FileVersion>,
+}
+
+/// Two runs of a plan compared below a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Comparison {
+    pub device: DeviceId,
+    pub path: String,
+    pub from: RunView,
+    pub to: RunView,
+    /// Sorted by path.
+    pub differences: Vec<FileDifference>,
 }
 
 /// What `sync` did with one destination.

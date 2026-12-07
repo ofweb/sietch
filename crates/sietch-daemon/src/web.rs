@@ -1,6 +1,7 @@
 //! The web UI over HTTP on 127.0.0.1: the embedded app, `POST /api/request`
 //! (the same envelope as the unix socket, answered with the final reply),
-//! and the `/api/events` WebSocket of [`Change`]s.
+//! the `/api/events` WebSocket of [`Change`]s, and `/api/download` for
+//! files and folders out of a snapshot.
 //!
 //! A browser signs in with a one-time link from `sietch ui`, which sets a
 //! cookie derived from the device key. Requests must name this server in
@@ -19,7 +20,8 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
-use sietch_proto::{Change, Envelope, Failure, PROTOCOL, Reply};
+use sietch_proto::{Change, DumpFormat, Envelope, Failure, PROTOCOL, Reply};
+use sietch_types::{DestinationId, DeviceId};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 
@@ -120,6 +122,7 @@ pub async fn serve(
         .route("/login", get(login))
         .route("/api/request", post(request))
         .route("/api/events", get(events))
+        .route("/api/download", get(download))
         .route("/api/{*rest}", any(not_found))
         .fallback(get(asset))
         .with_state(shared);
@@ -271,6 +274,175 @@ async fn forward(mut socket: WebSocket, mut changes: broadcast::Receiver<Change>
         if socket.send(Message::Text(text.into())).await.is_err() {
             return;
         }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct DownloadQuery {
+    snapshot: String,
+    path: String,
+    #[serde(default)]
+    format: DumpFormat,
+    device: Option<DeviceId>,
+    destination: Option<DestinationId>,
+}
+
+/// A file as it was, or a folder as a zip or tar, streamed as it's read.
+/// It's opened by following a link, which sends no `Origin`; the cookie
+/// (SameSite=Strict) and `Sec-Fetch-Site` keep other websites out.
+async fn download(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<DownloadQuery>,
+) -> Response {
+    if let Err(response) = check_host(&shared, &headers) {
+        return response;
+    }
+    let fetched_from = headers
+        .get("sec-fetch-site")
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("none");
+    if !matches!(fetched_from, "same-origin" | "none") {
+        return plain(StatusCode::FORBIDDEN, "cross-site downloads aren't allowed");
+    }
+    if !shared.auth.signed_in(&headers) {
+        return plain(
+            StatusCode::UNAUTHORIZED,
+            "This browser isn't signed in to sietch: run `sietch ui` on this computer.",
+        );
+    }
+    let (start, started) = tokio::sync::oneshot::channel();
+    let (out, chunks) = mpsc::channel(4);
+    let of = crate::ops::DumpOf {
+        snapshot: query.snapshot,
+        path: query.path,
+        format: query.format,
+        owner: query.device,
+        destination: query.destination,
+    };
+    if shared
+        .to_core
+        .send(CoreMsg::Download { of, start, out })
+        .is_err()
+    {
+        return plain(StatusCode::SERVICE_UNAVAILABLE, "the daemon is stopping");
+    }
+    let (format, name) = match started.await {
+        Ok(Ok(found)) => found,
+        Ok(Err(failure)) => {
+            let text = std::iter::once(failure.message)
+                .chain(failure.causes)
+                .collect::<Vec<_>>()
+                .join(": ");
+            return plain(StatusCode::UNPROCESSABLE_ENTITY, &text);
+        }
+        Err(_) => return plain(StatusCode::INTERNAL_SERVER_ERROR, "the download stopped"),
+    };
+    let content_type = match format {
+        DumpFormat::Zip => "application/zip",
+        DumpFormat::Tar => "application/x-tar",
+        DumpFormat::Auto | DumpFormat::Raw => "application/octet-stream",
+    };
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (header::CONTENT_DISPOSITION, attachment(&name)),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        axum::body::Body::new(Chunks(chunks)),
+    )
+        .into_response()
+}
+
+/// `attachment` with the name kept to safe ASCII, and in full as UTF-8.
+fn attachment(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._- ".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"._-".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}")
+}
+
+/// A response body from the bytes a dump sends; an error ends it as a
+/// failed download.
+struct Chunks(mpsc::Receiver<Result<Bytes, Failure>>);
+
+impl axum::body::HttpBody for Chunks {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        self.0.poll_recv(cx).map(|chunk| {
+            chunk.map(|chunk| {
+                chunk
+                    .map(http_body::Frame::data)
+                    .map_err(|failure| std::io::Error::other(failure.message))
+            })
+        })
+    }
+}
+
+/// Sends what's written to a download, a quarter of a MiB at a time.
+pub struct ChannelWriter {
+    out: mpsc::Sender<Result<Bytes, Failure>>,
+    buf: Vec<u8>,
+}
+
+const CHUNK: usize = 256 * 1024;
+
+impl ChannelWriter {
+    pub fn new(out: mpsc::Sender<Result<Bytes, Failure>>) -> Self {
+        Self {
+            out,
+            buf: Vec::with_capacity(CHUNK),
+        }
+    }
+
+    fn send(&mut self) -> std::io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = Bytes::from(std::mem::replace(&mut self.buf, Vec::with_capacity(CHUNK)));
+        self.out.blocking_send(Ok(chunk)).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "the browser stopped the download",
+            )
+        })
+    }
+}
+
+impl std::io::Write for ChannelWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        if self.buf.len() >= CHUNK {
+            self.send()?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.send()
     }
 }
 

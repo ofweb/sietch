@@ -51,17 +51,6 @@ and finds what tests miss, but no milestone depends on it.
 The milestones after the web UI each bring their own screens, mocked up
 first and reviewed as screenshots in the pull request.
 
-- **M7: Getting things back.** Browse any device's files and versions, compare
-  two versions of a file or folder, restore onto this computer in place with
-  confirmation (M5 restores another device's snapshots into a new folder with
-  `--device`), and `sietch dump` for a file or a folder as zip/tar. With its
-  screens: browsing every device's files with history, comparison, download
-  and restore.
-  *Done when:* a test restores every version of a file of device B onto device
-  A, with B's daemon stopped, and each matches what B had at that run; a
-  folder comparison lists exactly the files added, removed and changed; and
-  `dump` produces a zip with the right contents; Playwright tests find a file
-  of another device and restore an older version of it.
 - **M11: The web UI: rules.** The Rules page (list and preview side by side,
   the editor with a WASM preview, explain, tests, review before save, config
   history).
@@ -126,6 +115,17 @@ first and reviewed as screenshots in the pull request.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M7: Getting things back.** Every device's files can be browsed as any
+  run had them, with or without that device on
+  ([ADR 0014](docs/adr/0014-getting-things-back.md)). Two runs compare to
+  the files added, removed and changed; `sietch dump` and the UI's download
+  stream a file, or a folder as zip or tar; `restore --in-place` puts files
+  back where they were, after confirmation. The web UI's Files page has
+  browsing, versions, comparison, download and restore. New: `sietch runs`,
+  `sietch compare`, `sietch dump`, `ls --run`, `restore --in-place`. An end
+  to end test restores every version of another device's file with that
+  device stopped; Playwright finds and restores an older version.
 
 - **M10: The web UI: status.** `sietch ui` opens the web UI, served by the
   daemon on `127.0.0.1` and signed in with a one-time link

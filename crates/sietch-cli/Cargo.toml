@@ -37,3 +37,4 @@ sietch-repo = { workspace = true, features = ["fake-gdrive"] }
 ureq.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true
+zip.workspace = true

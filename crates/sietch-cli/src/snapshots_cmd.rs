@@ -42,8 +42,15 @@ pub struct RestoreArgs {
     paths: Vec<String>,
     /// The folder to restore into, which must be empty or not exist yet.
     /// Each path is restored at its full original path below it.
-    #[arg(long, value_name = "FOLDER")]
-    to: PathBuf,
+    #[arg(long, value_name = "FOLDER", required_unless_present = "in_place")]
+    to: Option<PathBuf>,
+    /// Restore each path where it was, over what's there now. Asks first,
+    /// unless --yes.
+    #[arg(long, conflicts_with = "to", requires = "paths")]
+    in_place: bool,
+    /// Don't ask before restoring in place.
+    #[arg(long, short, requires = "in_place")]
+    yes: bool,
     /// The plan the snapshot belongs to.
     #[arg(long)]
     plan: Option<PlanId>,
@@ -128,8 +135,12 @@ impl RestoreArgs {
         for path in &self.paths {
             paths.push(crate::explain_cmd::absolute(path, home)?);
         }
-        let to = std::path::absolute(&self.to)
-            .or_raise(|| CliError::new(format!("can't find the folder {}", self.to.display())))?;
+        // In place is the root: each path goes back where it was.
+        let to = match &self.to {
+            Some(to) => std::path::absolute(to)
+                .or_raise(|| CliError::new(format!("can't find the folder {}", to.display())))?,
+            None => PathBuf::from("/"),
+        };
         let job = JobKind::Restore {
             snapshot: self.snapshot.clone(),
             device: self.device.clone(),
@@ -137,13 +148,46 @@ impl RestoreArgs {
             destination: self.dest.clone(),
             paths,
             to: to.to_string_lossy().into_owned(),
+            overwrite: self.in_place,
         };
         Ok(crate::jobs::enqueue(job, None, self.wait))
     }
 }
 
 pub fn restore(env: &Env, args: &RestoreArgs) -> Result<ExitCode, Exn<CliError>> {
-    crate::jobs::queue(env, args.request(&env.home)?, args.json)
+    let request = args.request(&env.home)?;
+    if args.in_place && !args.yes && !confirm_in_place(&request)? {
+        println!("Nothing was restored.");
+        return Ok(ExitCode::FAILURE);
+    }
+    crate::jobs::queue(env, request, args.json)
+}
+
+/// Asks before files are written over; without a terminal to ask on,
+/// `--yes` must say so.
+fn confirm_in_place(request: &Request) -> Result<bool, Exn<CliError>> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    let Request::Enqueue {
+        job: JobKind::Restore { paths, .. },
+        ..
+    } = request
+    else {
+        return Ok(false);
+    };
+    if !std::io::stdin().is_terminal() {
+        return Err(Exn::new(CliError::new(
+            "--in-place writes over the files there now; add --yes to do it without asking",
+        )));
+    }
+    println!("This restores, over what's there now:");
+    for path in paths {
+        println!("  {path}");
+    }
+    print!("Restore in place? [y/N] ");
+    std::io::stdout().flush().ok();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).ok();
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
 /// A time as the person reading it lives it.
