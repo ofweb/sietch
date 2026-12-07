@@ -35,9 +35,9 @@ impl Invite {
     pub fn to_text(&self) -> String {
         let body = toml::to_string(self).unwrap_or_default();
         format!(
-            "# A sietch invite for `{}`, from `{}`. Whoever has this file can join\n\
-             # the setup and read its backups: keep it private, and delete it once\n\
-             # `sietch join` has used it.\n\n{body}",
+            "# A sietch invite for `{}`, from `{}`. With this file and the\n\
+             # destinations' passwords, a computer can join the setup as that device:\n\
+             # keep it private, and delete it once `sietch join` has used it.\n\n{body}",
             self.device, self.administrator
         )
     }

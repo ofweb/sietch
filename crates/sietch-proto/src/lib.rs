@@ -6,14 +6,18 @@
 //! [`Reply::Done`] or [`Reply::Error`] line.
 
 mod catalog;
+mod devices;
 mod results;
 mod views;
 
 use serde::{Deserialize, Serialize};
 use sietch_sched::{JobKind, Move};
+use std::collections::BTreeMap;
+
 use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, SecretRef};
 
 pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
+pub use devices::{DeviceView, DevicesView};
 pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use views::{
     DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
@@ -117,6 +121,33 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
     },
+    /// Makes an invite for `device` to join the setup. The first device to
+    /// invite another becomes the setup's administrator; after that, only
+    /// it can invite.
+    Invite {
+        device: DeviceId,
+    },
+    /// Joins the setup an invite is for: names this device as the invite
+    /// says and adds its destinations.
+    Join {
+        /// The invite file, absolute.
+        file: String,
+        /// Where a destination is on this computer, when not where the
+        /// invite says.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        paths: BTreeMap<DestinationId, String>,
+        /// How this computer gets a destination's password, when not as
+        /// the invite says.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        passwords: BTreeMap<DestinationId, SecretRef>,
+    },
+    /// Every device in the setup, and when each was last heard from.
+    Devices,
+    /// Takes a device out of the setup: its records from now on don't
+    /// count. Only the administrator can.
+    DeviceRemove {
+        device: DeviceId,
+    },
 }
 
 impl Request {
@@ -142,6 +173,10 @@ impl Request {
         "sync",
         "ls",
         "history",
+        "invite",
+        "join",
+        "devices",
+        "device_remove",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -164,6 +199,10 @@ impl Request {
             Self::Sync => "sync",
             Self::Ls { .. } => "ls",
             Self::History { .. } => "history",
+            Self::Invite { .. } => "invite",
+            Self::Join { .. } => "join",
+            Self::Devices => "devices",
+            Self::DeviceRemove { .. } => "device_remove",
         }
     }
 }
@@ -220,6 +259,19 @@ pub enum Response {
         path: String,
         versions: Vec<FileVersion>,
     },
+    /// An invite's text, to be written to a file and taken to the device.
+    Invited {
+        device: DeviceId,
+        administrator: DeviceId,
+        invite: String,
+    },
+    /// This device joined: the config file changed and the administrator.
+    Joined {
+        device: DeviceId,
+        administrator: DeviceId,
+        file: String,
+    },
+    Devices(DevicesView),
     Ok,
 }
 

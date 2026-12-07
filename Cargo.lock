@@ -2368,6 +2368,7 @@ name = "sietch-daemon"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "hex",
  "jiff 0.2.46",
  "serde",
  "serde_json",

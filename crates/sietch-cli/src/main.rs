@@ -5,6 +5,7 @@ mod cleanup_cmd;
 mod client;
 mod daemon_cmd;
 mod dest_cmd;
+mod devices_cmd;
 mod explain_cmd;
 mod files;
 mod jobs;
@@ -77,6 +78,13 @@ enum Command {
     History(catalog_cmd::HistoryArgs),
     /// What runs, what waits, and in which order; change it.
     Queue(queue_cmd::QueueArgs),
+    /// Invite another computer to the setup: writes an invite file to take
+    /// to it.
+    Invite(devices_cmd::InviteArgs),
+    /// Join the setup an invite is for.
+    Join(devices_cmd::JoinArgs),
+    /// The devices in the setup; take one out.
+    Devices(devices_cmd::DevicesArgs),
     /// Does one job for the daemon; not for people.
     #[command(hide = true)]
     Worker,
@@ -98,6 +106,9 @@ impl Command {
             Self::Sync(args) => args.request(),
             Self::Ls(args) => args.request(home)?,
             Self::History(args) => args.request(home)?,
+            Self::Invite(args) => args.request(),
+            Self::Join(args) => args.request()?,
+            Self::Devices(args) => args.request(),
             Self::Daemon(_)
             | Self::Explain(_)
             | Self::Preview(_)
@@ -191,6 +202,9 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Ls(args) => catalog_cmd::ls(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::History(args) => catalog_cmd::history(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Queue(args) => queue_cmd::run(&env, &args),
+        Command::Invite(args) => devices_cmd::invite(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Join(args) => devices_cmd::join(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Devices(args) => devices_cmd::devices(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Worker => unreachable!("handled above"),
     }
 }
@@ -256,6 +270,10 @@ mod tests {
             "sync",
             "ls ~/docs --plan docs --device desk",
             "history /home/u/docs/a.txt",
+            "invite desk --out -",
+            "join invite.toml --path nas=/mnt/nas --password nas=env://PW",
+            "devices",
+            "devices rm desk",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

@@ -25,6 +25,8 @@ use crate::records::{self, RecordsCache, RecordsPass, RecordsReport};
 use crate::runner::{Runner, WorkOrder};
 use crate::{Paths, config};
 
+mod setup;
+
 /// How many finished jobs the queue view shows.
 const FINISHED_SHOWN: usize = 20;
 
@@ -941,6 +943,16 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::History { path, plan, device } => {
                 self.history(&path, plan.as_ref(), device).map(Some)
             }
+            Request::Invite { device } => self.invite(&device).map(Some),
+            Request::Join {
+                file,
+                paths,
+                passwords,
+            } => self.join(&file, &paths, &passwords).map(Some),
+            Request::Devices => self.devices().map(|view| Some(Response::Devices(view))),
+            Request::DeviceRemove { device } => self
+                .remove_device(&device)
+                .map(|view| Some(Response::Devices(view))),
         }
     }
 
