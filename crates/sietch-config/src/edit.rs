@@ -19,6 +19,10 @@ pub enum EditError {
     NoDestination(String),
     #[error("plan `{0}` is already defined")]
     PlanExists(String),
+    #[error("a receive called `{0}` already exists")]
+    ReceiveExists(String),
+    #[error("the file has no receive called `{0}`")]
+    NoReceive(String),
 }
 
 fn rules_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, EditError> {
@@ -336,9 +340,104 @@ pub fn remove_destination(text: &str, id: &str) -> Result<String, EditError> {
     Ok(doc.to_string())
 }
 
+fn receive_name(table: &Table) -> Option<&str> {
+    table.get("name").and_then(toml_edit::Item::as_str)
+}
+
+/// Adds a `[[receive]]` at the end of the file.
+pub fn add_receive(text: &str, receive: &crate::ReceiveSpec) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let receives = doc
+        .entry("receive")
+        .or_insert_with(|| toml_edit::Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| EditError::Parse("`receive` must be an array of tables".to_owned()))?;
+    if receives
+        .iter()
+        .any(|t| receive_name(t) == Some(receive.name.as_str()))
+    {
+        return Err(EditError::ReceiveExists(receive.name.clone()));
+    }
+    let mut table = Table::new();
+    table.insert("name", value(receive.name.as_str()));
+    table.insert("from", value(receive.from.as_str()));
+    table.insert(
+        "match",
+        toml_edit::Item::Value(matcher_value(&receive.matcher)),
+    );
+    table.insert("into", value(receive.into.as_str()));
+    if !receive.enabled {
+        table.insert("enabled", value(false));
+    }
+    if !text.is_empty() && !text.ends_with("\n\n") {
+        table.decor_mut().set_prefix("\n");
+    }
+    receives.push(table);
+    Ok(doc.to_string())
+}
+
+/// Takes out the `[[receive]]` called `name`.
+pub fn remove_receive(text: &str, name: &str) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let receives = doc
+        .get_mut("receive")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+        .ok_or_else(|| EditError::NoReceive(name.to_owned()))?;
+    let index = receives
+        .iter()
+        .position(|t| receive_name(t) == Some(name))
+        .ok_or_else(|| EditError::NoReceive(name.to_owned()))?;
+    receives.remove(index);
+    if receives.is_empty() {
+        doc.remove("receive");
+    }
+    Ok(doc.to_string())
+}
+
+/// Whether the file has a `[[receive]]` called `name`.
+pub fn defines_receive(text: &str, name: &str) -> bool {
+    parse(text).is_ok_and(|doc| {
+        doc.get("receive")
+            .and_then(toml_edit::Item::as_array_of_tables)
+            .is_some_and(|t| t.iter().any(|t| receive_name(t) == Some(name)))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receives_are_added_and_removed_by_name() {
+        let spec = crate::ReceiveSpec {
+            name: "photos".to_owned(),
+            from: sietch_types::DeviceId::new("desk").unwrap(),
+            matcher: MatcherSpec::Expr("glob:/home/desk/Pictures/**".to_owned()),
+            into: "~/From desk/Pictures".to_owned(),
+            enabled: true,
+        };
+        let out = add_receive("# Mine.\n[device]\nid = \"laptop\"\n", &spec).unwrap();
+        assert_eq!(
+            out,
+            "# Mine.\n[device]\nid = \"laptop\"\n\n[[receive]]\nname = \"photos\"\nfrom = \"desk\"\nmatch = \"glob:/home/desk/Pictures/**\"\ninto = \"~/From desk/Pictures\"\n"
+        );
+        let loaded = crate::Config::from_toml(&out, "/home/u").unwrap();
+        assert_eq!(loaded.config.receive, std::slice::from_ref(&spec));
+        assert_eq!(loaded.receives[0].into, "/home/u/From desk/Pictures");
+        assert!(defines_receive(&out, "photos"));
+        assert!(matches!(
+            add_receive(&out, &spec),
+            Err(EditError::ReceiveExists(_))
+        ));
+        assert_eq!(
+            remove_receive(&out, "photos").unwrap(),
+            "# Mine.\n[device]\nid = \"laptop\"\n"
+        );
+        assert!(matches!(
+            remove_receive(&out, "nope"),
+            Err(EditError::NoReceive(_))
+        ));
+    }
 
     const TEXT: &str = r#"# My rules.
 

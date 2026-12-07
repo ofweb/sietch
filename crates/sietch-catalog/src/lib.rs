@@ -9,6 +9,7 @@ mod compare;
 mod diff;
 mod keys;
 mod peers;
+mod receive;
 mod record;
 
 pub use compare::{Differs, compare};
@@ -18,6 +19,7 @@ pub use keys::{
     join_proof_holds, parse_join_file, read_key_context, seal_to,
 };
 pub use peers::{Peer, Removed, Trusted, trust};
+pub use receive::{Held, InTheWay, OnDisk, Step, Wanted, steps};
 pub use record::{
     CHECKPOINT_EVERY, ChainHash, Header, Kind, NONCE_LEN, RecordError, file_name, is_checkpoint,
     open, parse_file_name, seal,
