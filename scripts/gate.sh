@@ -51,7 +51,8 @@ cargo build --target wasm32-unknown-unknown \
   -p sietch-rules \
   -p sietch-sched \
   -p sietch-proto \
-  -p sietch-catalog
+  -p sietch-catalog \
+  -p sietch-wasm
 
 step "Generated files up to date"
 # web/src/api.generated.ts is compared with the protocol by

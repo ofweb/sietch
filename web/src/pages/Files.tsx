@@ -1,7 +1,7 @@
 // Every device's files as any run had them: browse, see a file's versions,
 // compare two runs of a folder, download, and restore onto this computer.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import type {
   CatalogEntry,
@@ -14,6 +14,7 @@ import type {
 import {
   Button,
   Chip,
+  Dialog,
   Empty,
   ErrorNotice,
   Field,
@@ -101,44 +102,6 @@ function newFolder(device: DeviceId): string {
 }
 
 /** The modal frame the history, restore and compare views share. */
-function Dialog({
-  open,
-  title,
-  onClose,
-  children,
-  actions,
-  wide,
-}: {
-  open: boolean;
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-  actions?: ReactNode;
-  wide?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open) el.showModal();
-    if (!open && el.open) el.close();
-  }, [open]);
-  const id = `${title.replace(/\W+/g, "-")}-title`;
-  return (
-    <dialog ref={ref} onCancel={onClose} aria-labelledby={id} data-wide={wide || undefined}>
-      <div className="dialog-body stack" style={{ gap: 14 }}>
-        <h2 id={id} style={{ margin: 0 }}>
-          {title}
-        </h2>
-        {children}
-      </div>
-      <div className="dialog-actions">
-        {actions ?? <Button onClick={onClose}>Close</Button>}
-      </div>
-    </dialog>
-  );
-}
-
 function RestoreDialog({
   target,
   onClose,

@@ -1,7 +1,8 @@
 //! Edits to config text through `toml_edit`, so comments and formatting that
 //! people wrote by hand survive.
 
-use toml_edit::{ArrayOfTables, DocumentMut, Table, value};
+use sietch_rules::{MatcherSpec, RuleSpec};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Table, Value, value};
 
 /// Why an edit could not be made.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -70,6 +71,144 @@ pub fn set_rule_enabled(text: &str, index: usize, enabled: bool) -> Result<Strin
         rule.remove("enabled");
     } else {
         rule.insert("enabled", value(false));
+    }
+    Ok(doc.to_string())
+}
+
+fn matcher_value(spec: &MatcherSpec) -> Value {
+    let list = |items: &[MatcherSpec]| Value::Array(items.iter().map(matcher_value).collect());
+    let mut table = InlineTable::new();
+    match spec {
+        MatcherSpec::Expr(expr) => return Value::from(expr.as_str()),
+        MatcherSpec::All { all } => table.insert("all", list(all)),
+        MatcherSpec::Any { any } => table.insert("any", list(any)),
+        MatcherSpec::Not { not } => table.insert("not", matcher_value(not)),
+    };
+    Value::InlineTable(table)
+}
+
+fn plans_value(plans: &[sietch_types::PlanId]) -> Value {
+    Value::Array(plans.iter().map(|p| p.as_str()).collect::<Array>())
+}
+
+/// A rule's keys in the order people write them, each with its value, or
+/// `None` where the rule leaves it out.
+fn rule_keys(rule: &RuleSpec) -> [(&'static str, Option<Value>); 7] {
+    [
+        ("name", rule.name.as_ref().map(|n| Value::from(n.as_str()))),
+        ("match", Some(matcher_value(&rule.matcher))),
+        ("action", rule.action.map(|a| Value::from(a.as_str()))),
+        ("to", rule.to.as_deref().map(plans_value)),
+        (
+            "to_add",
+            (!rule.to_add.is_empty()).then(|| plans_value(&rule.to_add)),
+        ),
+        (
+            "to_remove",
+            (!rule.to_remove.is_empty()).then(|| plans_value(&rule.to_remove)),
+        ),
+        ("enabled", (!rule.enabled).then(|| Value::from(false))),
+    ]
+}
+
+/// Writes `rule` into `table`. A key whose value doesn't change keeps its
+/// formatting and comment; other keys are rewritten in the usual order.
+fn fill_rule(table: &mut Table, rule: &RuleSpec) {
+    let bare = |value: &Value| {
+        let mut value = value.clone();
+        value.decor_mut().clear();
+        value.to_string()
+    };
+    let keys = rule_keys(rule);
+    // A key that stays keeps its formatting (the padding that lines the `=`
+    // up, its comment); one whose value is unchanged keeps the value as
+    // written too.
+    let old: Vec<(toml_edit::Key, toml_edit::Item)> = keys
+        .iter()
+        .filter_map(|(key, _)| {
+            let (old_key, item) = table.get_key_value(key)?;
+            Some((old_key.clone(), item.clone()))
+        })
+        .collect();
+    table.clear();
+    for (key, new) in keys {
+        let Some(new) = new else { continue };
+        match old.iter().find(|(k, _)| k.get() == key) {
+            Some((old_key, item)) => {
+                let item = match item.as_value() {
+                    Some(value) if bare(value) == bare(&new) => item.clone(),
+                    Some(value) => {
+                        let mut new = new;
+                        *new.decor_mut() = value.decor().clone();
+                        toml_edit::Item::Value(new)
+                    }
+                    None => toml_edit::Item::Value(new.decorated(" ", "")),
+                };
+                table.insert_formatted(old_key, item);
+            }
+            None => {
+                table.insert(key, toml_edit::Item::Value(new.decorated(" ", "")));
+            }
+        }
+    }
+}
+
+fn rule_tables(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, EditError> {
+    doc.entry("rule")
+        .or_insert_with(|| toml_edit::Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| EditError::Parse("`rule` must be an array of tables".to_owned()))
+}
+
+/// Puts `rule` in place of the rule at `index`, keeping the comments above
+/// it and on the lines that don't change.
+pub fn replace_rule(text: &str, index: usize, rule: &RuleSpec) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let rules = rules_mut(&mut doc)?;
+    let len = rules.len();
+    let table = rules
+        .get_mut(index)
+        .ok_or(EditError::OutOfRange { index, len })?;
+    fill_rule(table, rule);
+    Ok(doc.to_string())
+}
+
+/// Adds `rule` at `index` among this file's rules (`index` = their count
+/// adds it last), right after the rule before it.
+pub fn insert_rule(text: &str, index: usize, rule: &RuleSpec) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let rules = rule_tables(&mut doc)?;
+    let len = rules.len();
+    if index > len {
+        return Err(EditError::OutOfRange { index, len });
+    }
+    let mut table = Table::new();
+    fill_rule(&mut table, rule);
+    table.decor_mut().set_prefix("\n");
+    let mut tables: Vec<Table> = rules.iter().cloned().collect();
+    // Tables print sorted by position, ties in order: the new rule shares
+    // its neighbour's position, so it prints next to it.
+    let neighbour = if index > 0 { index - 1 } else { 0 };
+    table.set_position(tables.get(neighbour).and_then(Table::position));
+    tables.insert(index, table);
+    rules.clear();
+    for table in tables {
+        rules.push(table);
+    }
+    Ok(doc.to_string())
+}
+
+/// Removes the rule at `index`, with the comments above it.
+pub fn remove_rule(text: &str, index: usize) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let rules = rules_mut(&mut doc)?;
+    let len = rules.len();
+    if index >= len {
+        return Err(EditError::OutOfRange { index, len });
+    }
+    rules.remove(index);
+    if rules.is_empty() {
+        doc.remove("rule");
     }
     Ok(doc.to_string())
 }
@@ -233,6 +372,86 @@ action = "exclude"
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    fn rule(matcher: &str, name: &str) -> RuleSpec {
+        let mut rule = RuleSpec::new(matcher, sietch_rules::Action::Exclude);
+        rule.name = Some(sietch_types::RuleName::new(name).unwrap());
+        rule
+    }
+
+    #[test]
+    fn replace_keeps_comments_on_lines_that_stay() {
+        let mut one = rule("glob:~/a/**", "one");
+        one.action = Some(sietch_rules::Action::Include);
+        one.to = Some(vec![sietch_types::PlanId::new("p").unwrap()]);
+        let out = replace_rule(TEXT, 0, &one).unwrap();
+        assert!(out.contains(
+            "# Broad picks.\n[[rule]]\nname = \"one\"\nmatch = \"glob:~/a/**\"   # keep this comment\naction = \"include\"\nto = [\"p\"]\n"
+        ), "{out}");
+        let mut not = rule("x", "two");
+        not.matcher = MatcherSpec::All {
+            all: vec![
+                MatcherSpec::Expr("glob:~/Downloads/**".into()),
+                MatcherSpec::Not {
+                    not: Box::new(MatcherSpec::Expr("name:*.pdf".into())),
+                },
+            ],
+        };
+        not.enabled = false;
+        let out = replace_rule(TEXT, 1, &not).unwrap();
+        assert!(out.contains(
+            "name = \"two\"\nmatch = { all = [\"glob:~/Downloads/**\", { not = \"name:*.pdf\" }] }\naction = \"exclude\"\nenabled = false\n"
+        ), "{out}");
+        let parsed: crate::Config = toml::from_str(&out).unwrap();
+        assert_eq!(parsed.rule[1], not);
+    }
+
+    #[test]
+    fn replace_keeps_a_changed_keys_alignment_and_comment() {
+        let text = "[[rule]]\nname   = \"docs\"\nmatch  = \"glob:~/Documents/**\"\naction = \"include\"\nto     = [\"a\", \"b\"]   # both disks\n";
+        let mut docs = rule("glob:~/Documents/**", "docs");
+        docs.action = Some(sietch_rules::Action::Include);
+        docs.to = Some(vec![sietch_types::PlanId::new("a").unwrap()]);
+        let out = replace_rule(text, 0, &docs).unwrap();
+        assert_eq!(
+            out,
+            "[[rule]]\nname   = \"docs\"\nmatch  = \"glob:~/Documents/**\"\naction = \"include\"\nto     = [\"a\"]   # both disks\n"
+        );
+    }
+
+    #[test]
+    fn insert_puts_a_rule_next_to_its_neighbour() {
+        let out = insert_rule(TEXT, 1, &rule("name:*.bak", "new")).unwrap();
+        assert_eq!(names(&out), ["one", "new", "two", "three"]);
+        assert!(out.contains("action = \"include\"\n\n[[rule]]\nname = \"new\"\nmatch = \"name:*.bak\"\naction = \"exclude\"\n\n# Then deselect."), "{out}");
+        let first = insert_rule(TEXT, 0, &rule("name:a", "first")).unwrap();
+        assert_eq!(names(&first), ["first", "one", "two", "three"]);
+        let last = insert_rule(TEXT, 3, &rule("name:z", "last")).unwrap();
+        assert!(
+            last.ends_with("[[rule]]\nname = \"last\"\nmatch = \"name:z\"\naction = \"exclude\"\n"),
+            "{last}"
+        );
+        let empty =
+            insert_rule("[plan.p]\ndestination = \"d\"\n", 0, &rule("name:a", "a")).unwrap();
+        assert_eq!(names(&empty), ["a"]);
+        assert_eq!(
+            insert_rule(TEXT, 4, &rule("name:a", "a")),
+            Err(EditError::OutOfRange { index: 4, len: 3 })
+        );
+    }
+
+    #[test]
+    fn remove_takes_the_comments_above() {
+        let out = remove_rule(TEXT, 1).unwrap();
+        assert_eq!(names(&out), ["one", "three"]);
+        assert!(!out.contains("Then deselect"));
+        let gone = remove_rule(&remove_rule(&out, 0).unwrap(), 0).unwrap();
+        assert!(!gone.contains("[[rule]]"));
+        assert_eq!(
+            remove_rule(TEXT, 3),
+            Err(EditError::OutOfRange { index: 3, len: 3 })
+        );
     }
 
     #[test]

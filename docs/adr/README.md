@@ -24,3 +24,4 @@ four-digit number and add a row to the index below.
 | [0012](0012-google-drive.md) | Google Drive as a destination | accepted | 2026-12-07 |
 | [0013](0013-web-ui-api-and-sign-in.md) | The web UI's API, sign-in and live updates | accepted | 2026-12-07 |
 | [0014](0014-getting-things-back.md) | Browsing runs, comparing, downloading and restoring in place | accepted | 2026-12-07 |
+| [0015](0015-rules-in-the-browser.md) | Rules in the browser, saving through tests, and config history | accepted | 2026-12-07 |

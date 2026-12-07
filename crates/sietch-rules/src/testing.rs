@@ -197,6 +197,7 @@ fn describe(x: &Explanation) -> String {
 
 /// The result of one test.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TestOutcome {
     pub passed: bool,
     /// What didn't match, for a failed test.

@@ -7,6 +7,8 @@ use sietch_types::{ByteSize, UnixTime};
 /// Kind of filesystem entry inspected by the rule engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "EntryKind"))]
 pub enum FileKind {
     File,
     Dir,

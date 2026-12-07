@@ -14,6 +14,11 @@ regex.workspace = true
 serde.workspace = true
 sietch-types.workspace = true
 thiserror.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+# TypeScript types for the web UI, through `sietch-proto`.
+ts = ["dep:ts-rs", "sietch-types/ts"]
 
 [dev-dependencies]
 serde.workspace = true

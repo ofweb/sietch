@@ -1,7 +1,7 @@
 // First-run setup: start backing up this computer, or join the computers
 // that already do.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button, ErrorNotice, Field, Icon, Notice, PageHead } from "../components/ui";
 import { useAct, useDestinations, useStatus } from "../queries";
@@ -72,7 +72,12 @@ function PickDestination({ onPicked }: { onPicked: (name: string) => void }) {
   const destinations = useDestinations();
   const usable = destinations.data?.destinations.filter((d) => d.state === "ready") ?? [];
   const [adding, setAdding] = useState(false);
-  if (usable.length > 0 && !adding) {
+  // Decided once: the destination this step adds shows up in the list
+  // before the request that added it answers, and swapping the form out
+  // then would lose that answer.
+  const choose = useRef<boolean | null>(null);
+  if (choose.current === null && destinations.data) choose.current = usable.length > 0;
+  if (choose.current && !adding) {
     return (
       <div className="form">
         <p style={{ margin: 0 }}>Back up to a destination this computer already has:</p>

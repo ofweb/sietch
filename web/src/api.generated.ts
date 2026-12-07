@@ -3,6 +3,8 @@
 
 /* eslint-disable */
 
+export type Action = "include" | "exclude";
+
 export type Blocked = { "reason": "paused" } | { "reason": "limit" } | { "reason": "destination_busy", destination: DestinationId, } | { "reason": "unmet", unmet: Unmet, } | { "reason": "behind" };
 
 export type ByteSize = number;
@@ -19,6 +21,16 @@ since_run: number, since: UnixTime, };
 
 export type Change = { "change": "status" } | { "change": "queue" } | { "change": "devices" } | { "change": "destinations" } | { "change": "config" } | { "change": "progress", job: JobId, progress: ProgressView, } | { "change": "lagged" };
 
+export type Checked = { 
+/**
+ * Empty when the config doesn't load.
+ */
+rules: Array<RuleRow>, plans: Array<PlanId>, tests: Array<TestRow>, 
+/**
+ * Why the config doesn't load; empty when it does.
+ */
+problems: Array<Problem>, };
+
 export type Comparison = { device: DeviceId, path: string, from: RunView, to: RunView, 
 /**
  * Sorted by path.
@@ -26,6 +38,16 @@ export type Comparison = { device: DeviceId, path: string, from: RunView, to: Ru
 differences: Array<FileDifference>, };
 
 export type Conditions = { ac_power: boolean | null, metered: boolean | null, };
+
+export type ConfigChange = { 
+/**
+ * Counts up; `sietch config revert <id>` goes back to before it.
+ */
+id: number, at: UnixTime, summary: string, 
+/**
+ * The files it changed.
+ */
+files: Array<string>, };
 
 export type ConfigFileView = { 
 /**
@@ -36,6 +58,12 @@ path: string, text: string,
  * When another device's file was published.
  */
 edited_at?: UnixTime | null, };
+
+export type ConfigText = { 
+/**
+ * Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
+ */
+path: string, text: string, };
 
 export type ConfigView = { device: DeviceId, 
 /**
@@ -144,9 +172,21 @@ export type DumpSummary = { snapshot: string, to: string, format: DumpFormat, fi
  */
 size: ByteSize, };
 
+export type EngineAnswer = { "answer": "checked" } & Checked | { "answer": "edited", text: string, } | { "answer": "validated", problems: Array<string>, } | { "answer": "failed", message: string, };
+
+export type EngineCall = { "call": "check", files: Array<ConfigText>, home: string, } | { "call": "edit", text: string, edit: RuleEdit, } | { "call": "validate", rule: RuleSpec, plans: Array<PlanId>, home: string, };
+
+export type EntryKind = "file" | "dir" | "symlink";
+
 export type Envelope = { protocol: number, request: Request, };
 
 export type Event = { "event": "queued", job: JobId, already_waiting: boolean, } | { "event": "started", job: JobId, } | { "event": "progress", job: JobId, progress: ProgressView, };
+
+export type ExplainView = { 
+/**
+ * Whether the path is there; one that isn't is explained as a file.
+ */
+exists: boolean, path: string, kind: EntryKind | null, matches: Array<RuleMatch>, verdict: Verdict, decided_by: RuleRef | null, plans: Array<PlanRoute>, };
 
 export type Failure = { message: string, causes?: Array<string>, };
 
@@ -238,9 +278,21 @@ plan: PlanId | null, paths: Array<string>, files: number, size: ByteSize,
  */
 added: ByteSize, };
 
+export type MatcherSpec = string | { all: Array<MatcherSpec>, } | { any: Array<MatcherSpec>, } | { not: MatcherSpec, };
+
 export type Move = "up" | "down" | "next" | "end";
 
 export type Next = { "kind": "manual" } | { "kind": "now" } | { "kind": "at", "at": UnixTime };
+
+export type NodeView = { name: string, path: string, kind: EntryKind, state: State, 
+/**
+ * The rule that decided everything here, when one rule did.
+ */
+rule: RuleRef | null, 
+/**
+ * The plans everything here goes to, when that is the same throughout.
+ */
+plans: Array<PlanId> | null, included: Totals, left_out: Totals, not_walked?: boolean, collapsed?: boolean, error: string | null, children?: Array<NodeView>, };
 
 export type PlanCleanup = { plan: PlanId, destination: DestinationId, retention: Retention, kept: Array<SnapshotInfo>, removed: Array<SnapshotInfo>, 
 /**
@@ -259,6 +311,10 @@ deleted: ByteSize,
 dry_run: boolean, };
 
 export type PlanId = string;
+
+export type PlanRoute = { plan: PlanId, by: RuleRef, };
+
+export type PlanTotals = { plan: PlanId, files: number, bytes: ByteSize, };
 
 export type PlanView = { plan: PlanId, destination: DestinationId, schedule: string, last_attempt?: UnixTime | null, last_success?: UnixTime | null, 
 /**
@@ -279,6 +335,10 @@ last_error?: Failure | null,
 stale?: boolean, };
 
 export type PluginId = string;
+
+export type PreviewView = { roots: Array<NodeView>, included: Totals, left_out: Totals, plans: Array<PlanTotals>, errors: number, };
+
+export type Problem = { at?: WrittenAt | null, message: string, };
 
 export type ProgressView = { files_read: number, bytes_read: ByteSize, 
 /**
@@ -363,9 +423,13 @@ paths?: { [key in DestinationId]?: string },
  */
 passwords?: { [key in DestinationId]?: SecretRef }, } | { "request": "devices" } | { "request": "device_remove", device: DeviceId, } | { "request": "config_show", device?: DeviceId | null, } | { "request": "config_set", 
 /**
- * `sietch.toml` or `conf.d/<name>.toml`.
+ * Each file's whole new text; files not named stay as they are.
  */
-path: string, text: string, } | { "request": "plan_add", plan: PlanId, destination: DestinationId, 
+files: Array<ConfigText>, 
+/**
+ * What the change does, for the history: `Edited rules`.
+ */
+summary?: string | null, } | { "request": "config_history" } | { "request": "config_revert", change: number, } | { "request": "preview", paths?: Array<string>, plan?: PlanId | null, files?: Array<ConfigText>, } | { "request": "explain", path: string, files?: Array<ConfigText>, } | { "request": "plan_add", plan: PlanId, destination: DestinationId, 
 /**
  * As in the config: `hourly`, `daily 03:00`, `manual`, ...
  */
@@ -388,11 +452,40 @@ problems?: Array<Failure>, } | { "response": "synced", destinations: Array<Desti
 /**
  * Where the repository is, for `restic -r`.
  */
-location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "inbox" } & InboxView | { "response": "ui_link", url: string, } | { "response": "ok" };
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "ui_link", url: string, } | { "response": "ok" };
 
 export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
 
 export type Retention = { last?: number | null, hourly?: number | null, daily?: number | null, weekly?: number | null, monthly?: number | null, yearly?: number | null, };
+
+export type RuleEdit = { "edit": "move", from: number, to: number, } | { "edit": "enable", index: number, enabled: boolean, } | { "edit": "replace", index: number, rule: RuleSpec, } | { "edit": "insert", index: number, rule: RuleSpec, } | { "edit": "remove", index: number, };
+
+export type RuleMatch = { rule: RuleRef, action: Action | null, 
+/**
+ * The folder the rule matched, when it matched an ancestor rather than
+ * the path itself.
+ */
+via: string | null, };
+
+export type RuleName = string;
+
+export type RuleRef = { position: number, name?: RuleName | null, };
+
+export type RuleRow = { 
+/**
+ * 1-based, across every file; later rules win.
+ */
+position: number, at: WrittenAt, 
+/**
+ * Its index among its file's `[[rule]]` entries, which edits name.
+ */
+index: number, spec: RuleSpec, };
+
+export type RuleSpec = { name?: RuleName | null, match: MatcherSpec, 
+/**
+ * A rule without an action only changes routing.
+ */
+action?: Action | null, to?: Array<PlanId> | null, to_add?: Array<PlanId>, to_remove?: Array<PlanId>, enabled: boolean, };
 
 export type RunSummary = { plan: PlanId, destination: DestinationId, 
 /**
@@ -444,6 +537,8 @@ plan: PlanId | null, paths: Array<string>, files: number, size: ByteSize,
  */
 added: ByteSize, };
 
+export type State = "in" | "out" | "partly" | "not_selected";
+
 export type StatusView = { now: UnixTime, 
 /**
  * This device, as the catalog knows it.
@@ -469,8 +564,24 @@ stale?: boolean, paused: boolean, conditions: Conditions, plans: Array<PlanView>
  */
 config_problem?: Failure | null, };
 
+export type TestRow = { 
+/**
+ * `test #2 `name``.
+ */
+label: string, at: WrittenAt, path: string, passed: boolean, 
+/**
+ * What didn't match, for a failed test.
+ */
+problems?: Array<string>, };
+
+export type Totals = { files: number, bytes: ByteSize, };
+
 export type UnixTime = number;
 
 export type Unmet = { "ac_power": { wanted: boolean, } } | { "metered": { wanted: boolean, } };
 
 export type Unreadable = { path: string, error: string, };
+
+export type Verdict = "included" | "excluded" | "not_selected";
+
+export type WrittenAt = { file: string, line: number, };

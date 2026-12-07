@@ -1,4 +1,4 @@
-// Six pages and a setup flow don't need a router library: the path is the
+// Seven pages and a setup flow don't need a router library: the path is the
 // state, and links push to history.
 
 import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from "react";
@@ -6,6 +6,7 @@ import { useEffect, useState, type AnchorHTMLAttributes, type MouseEvent } from 
 export const pages = [
   "/",
   "/files",
+  "/rules",
   "/queue",
   "/inbox",
   "/devices",

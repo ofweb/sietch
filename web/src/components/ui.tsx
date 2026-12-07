@@ -32,6 +32,9 @@ type IconName =
   | "folder"
   | "file"
   | "download"
+  | "rules"
+  | "more"
+  | "right"
   | "cloud";
 
 const paths: Record<IconName, ReactNode> = {
@@ -114,6 +117,9 @@ const paths: Record<IconName, ReactNode> = {
       <path d="M5 20h14" />
     </>
   ),
+  right: <path d="m9 6 6 6-6 6" />,
+  rules: <path d="M4 5h16l-6 7.5V18l-4 2v-7.5z" />,
+  more: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,
 };
 
 export function Icon({ name, label }: { name: IconName; label?: string }) {
@@ -357,6 +363,45 @@ export function Menu({
   );
 }
 
+/** A modal dialog; Escape closes it. */
+export function Dialog({
+  open,
+  title,
+  onClose,
+  children,
+  actions,
+  wide,
+}: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  actions?: ReactNode;
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (open && !el.open) el.showModal();
+    if (!open && el.open) el.close();
+  }, [open]);
+  const id = `${title.replace(/\W+/g, "-")}-title`;
+  return (
+    <dialog ref={ref} onCancel={onClose} aria-labelledby={id} data-wide={wide || undefined}>
+      <div className="dialog-body stack" style={{ gap: 14 }}>
+        <h2 id={id} style={{ margin: 0 }}>
+          {title}
+        </h2>
+        {children}
+      </div>
+      <div className="dialog-actions">
+        {actions ?? <Button onClick={onClose}>Close</Button>}
+      </div>
+    </dialog>
+  );
+}
+
 /** Asks before something that can't be undone. */
 export function Confirm({
   open,
@@ -378,6 +423,7 @@ export function Confirm({
   onCancel: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   useEffect(() => {
     const el = dialog.current;
     if (!el) return;
@@ -385,9 +431,9 @@ export function Confirm({
     if (!open && el.open) el.close();
   }, [open]);
   return (
-    <dialog ref={dialog} onCancel={onCancel} aria-labelledby={`${title}-title`}>
+    <dialog ref={dialog} onCancel={onCancel} aria-labelledby={titleId}>
       <div className="dialog-body">
-        <h2 id={`${title}-title`}>{title}</h2>
+        <h2 id={titleId}>{title}</h2>
         {children}
       </div>
       <div className="dialog-actions">

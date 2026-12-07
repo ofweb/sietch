@@ -1,8 +1,8 @@
-import { expect, shot, test } from "./fixtures";
+import { expect, go, shot, test } from "./fixtures";
 
 test("destinations show whether they can be reached", async ({ page, world, signIn }, info) => {
   await signIn(page, world.laptop);
-  await page.getByRole("link", { name: "Destinations" }).first().click();
+  await go(page, "Destinations");
   const nas = page.getByTestId("dest-nas");
   await expect(nas.getByText("Ready")).toBeVisible();
   await expect(nas.getByText("documents, videos")).toBeVisible();

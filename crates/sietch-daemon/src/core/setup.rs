@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use sietch_catalog::{EncryptionKey, PublicKey, PublicKeys, Trusted};
 use sietch_config::{Config, DestinationConfig, INVITE_VERSION, Invite};
 use sietch_proto::{
-    ConfigFileView, ConfigView, DeviceView, DevicesView, Failure, PlanView, Response, StatusView,
+    ConfigFileView, ConfigText, ConfigView, DeviceView, DevicesView, Failure, PlanView, Response,
+    StatusView,
 };
 use sietch_types::{DestinationId, DeviceId, SecretRef};
 
 use super::{Core, shared_failed};
 use crate::host::Host;
 use crate::runner::Runner;
-use crate::{config, settings};
+use crate::{config, history, settings};
 
 impl<H: Host, R: Runner> Core<H, R> {
     /// This device's key, or a failure that says why it can't be read.
@@ -156,8 +157,15 @@ impl<H: Host, R: Runner> Core<H, R> {
             std::fs::create_dir_all(dir)
                 .map_err(|err| crate::failure("can't make the config folder", &err))?;
         }
-        config::write_atomic(&main, &new, home)?;
-        Ok(config::name(dir, &main, home))
+        let file = config::name(dir, &main, home);
+        crate::history::save(
+            dir,
+            home,
+            vec![(file.clone(), Some(new))],
+            format!("Joined as `{device}`"),
+            self.host.now(),
+        )?;
+        Ok(file)
     }
 
     pub(super) fn devices(&self) -> Result<DevicesView, Failure> {
@@ -298,32 +306,88 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     /// Changes one of this device's config files. Another device's
     /// settings are its own: they are seen, never changed, from here.
-    pub(super) fn config_set(&mut self, path: &str, text: String) -> Result<Response, Failure> {
-        if !settings::is_config_path(path) {
+    pub(super) fn config_set(
+        &mut self,
+        files: Vec<ConfigText>,
+        summary: Option<String>,
+    ) -> Result<Response, Failure> {
+        if files.is_empty() {
+            return Err(Failure::new("no config files to save"));
+        }
+        if let Some(bad) = files.iter().find(|f| !settings::is_config_path(&f.path)) {
             return Err(Failure::new(format!(
-                "`{path}` isn't a config file: use sietch.toml or conf.d/<name>.toml"
+                "`{}` isn't a config file: use sietch.toml or conf.d/<name>.toml",
+                bad.path
             )));
         }
         let (dir, home) = (self.paths.config_dir.clone(), self.paths.home.clone());
-        let this = self.shared.device().clone();
-        let mut files = settings::local_files(&dir, &home)?;
-        files.insert(path.to_owned(), text.clone());
-        settings::check_files(&files, &home, &this).map_err(|failure| Failure {
-            message: "the change would break the config, so it wasn't made".to_owned(),
-            causes: std::iter::once(failure.message)
-                .chain(failure.causes)
-                .collect(),
-        })?;
-        let file = dir.join(path);
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| crate::failure("can't make conf.d", &err))?;
-        }
-        config::write_atomic(&file, &text, &home)?;
+        let current = settings::local_files(&dir, &home)?;
+        let writes: Vec<history::Write> = files
+            .into_iter()
+            .map(|file| (file.path, Some(file.text)))
+            .collect();
+        self.check_after(&current, &writes, true)?;
+        let summary = summary.unwrap_or_else(|| {
+            let names: Vec<&str> = writes
+                .iter()
+                .filter(|(name, text)| current.get(name) != text.as_ref())
+                .map(|(name, _)| name.as_str())
+                .collect();
+            format!("Changed {}", names.join(", "))
+        });
+        let change = history::save(&dir, &home, writes, summary, self.host.now())?
+            .ok_or_else(history::unchanged)?;
         self.refresh_config();
-        Ok(Response::ConfigChanged {
-            file: path.to_owned(),
-        })
+        Ok(Response::ConfigSaved(change))
+    }
+
+    /// Checks the config `writes` would leave: it loads, it's still this
+    /// device, and, with `tests`, no rule test fails that didn't before.
+    fn check_after(
+        &self,
+        current: &BTreeMap<String, String>,
+        writes: &[history::Write],
+        tests: bool,
+    ) -> Result<sietch_config::Loaded, Failure> {
+        let home = &self.paths.home;
+        let after = history::after(current, writes);
+        let loaded =
+            settings::check_files(&after, home, self.shared.device()).map_err(|failure| {
+                Failure {
+                    message: "the change would break the config, so it wasn't made".to_owned(),
+                    causes: std::iter::once(failure.message)
+                        .chain(failure.causes)
+                        .collect(),
+                }
+            })?;
+        if tests {
+            let before = settings::load_files(current, home).ok();
+            let ctx = sietch_rules::EvalContext {
+                now: self.host.now(),
+            };
+            let broken = loaded.newly_failing(before.as_ref(), &ctx);
+            if !broken.is_empty() {
+                return Err(Failure {
+                    message: "not saved: the change would make rule tests fail".to_owned(),
+                    causes: broken,
+                });
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Puts the config back as it was before change `id`. Tests aren't
+    /// checked: going back has to work even when they'd fail.
+    pub(super) fn config_revert(&mut self, id: u64) -> Result<Response, Failure> {
+        let (dir, home) = (self.paths.config_dir.clone(), self.paths.home.clone());
+        let current = settings::local_files(&dir, &home)?;
+        let (change, writes) = history::reverting(&dir, &home, id)?;
+        self.check_after(&current, &writes, false)?;
+        let summary = format!("Went back to before #{id} ({})", change.summary);
+        let change = history::save(&dir, &home, writes, summary, self.host.now())?
+            .ok_or_else(history::unchanged)?;
+        self.refresh_config();
+        Ok(Response::ConfigSaved(change))
     }
 
     /// Another device's plans, as its records and settings say.

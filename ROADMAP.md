@@ -51,12 +51,6 @@ and finds what tests miss, but no milestone depends on it.
 The milestones after the web UI each bring their own screens, mocked up
 first and reviewed as screenshots in the pull request.
 
-- **M11: The web UI: rules.** The Rules page (list and preview side by side,
-  the editor with a WASM preview, explain, tests, review before save, config
-  history).
-  *Done when:* Playwright tests edit a rule and see the preview change, a
-  failing rule test blocks the save, and undo restores the previous config,
-  with screenshots reviewed as in M10.
 - **M8: Receiving.** Receive rules (`[[receive]]`: from which device, which
   files, into which folder) and one-off copies (`sietch copy <device>:<path>
   <folder>`). Copies are restored from the backups, kept read-only, updated
@@ -115,6 +109,17 @@ first and reviewed as screenshots in the pull request.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M11: The web UI: rules.** The Rules page: the rules in order with
+  move, turn off, duplicate and delete; an editor with a matcher builder,
+  validation and a "matches here" sample; the preview tree with the rule that
+  decided each folder; explain; the rule tests; review before save with the
+  change per plan and the config diff; and config history with undo
+  ([ADR 0015](docs/adr/0015-rules-in-the-browser.md)). The rule engine runs
+  in the page as WebAssembly. A save that would make a rule test fail is
+  refused. New: `sietch config history`, `sietch config revert`,
+  `config set -m`. Playwright edits a rule and sees the preview change, is
+  stopped by a failing test, and undoes a save.
 
 - **M7: Getting things back.** Every device's files can be browsed as any
   run had them, with or without that device on

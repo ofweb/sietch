@@ -7,10 +7,11 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use exn::{Exn, ResultExt};
-use sietch_proto::{Request, Response};
+use sietch_proto::{ConfigText, Request, Response};
 use sietch_types::DeviceId;
 
 use crate::client::{answer, unexpected};
+use crate::table::Table;
 use crate::{CliError, Env};
 
 #[derive(Debug, Subcommand)]
@@ -18,8 +19,26 @@ pub enum ConfigCommand {
     /// Print a device's config files.
     Show(ShowArgs),
     /// Replace one of this device's config files, or add one, if the
-    /// config still loads with it.
+    /// config still loads with it and no rule test starts failing.
     Set(SetArgs),
+    /// The changes sietch made to this device's config, newest first.
+    History(HistoryArgs),
+    /// Put this device's config back as it was before a change (undo).
+    Revert(RevertArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// Print JSON instead of a table.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct RevertArgs {
+    /// The change to undo, as `sietch config history` numbers it; changes
+    /// after it are undone too.
+    pub change: u64,
 }
 
 #[derive(Debug, Args)]
@@ -45,6 +64,9 @@ pub struct SetArgs {
     /// The new text itself.
     #[arg(long, group = "from")]
     pub text: Option<String>,
+    /// What the change does, for the history [default: "Changed <file>"].
+    #[arg(long, short = 'm')]
+    pub message: Option<String>,
 }
 
 impl ConfigCommand {
@@ -67,10 +89,17 @@ impl ConfigCommand {
                     }
                 };
                 Request::ConfigSet {
-                    path: args.path.clone(),
-                    text,
+                    files: vec![ConfigText {
+                        path: args.path.clone(),
+                        text,
+                    }],
+                    summary: args.message.clone(),
                 }
             }
+            Self::History(_) => Request::ConfigHistory,
+            Self::Revert(args) => Request::ConfigRevert {
+                change: args.change,
+            },
         })
     }
 }
@@ -107,8 +136,39 @@ pub fn run(env: &Env, command: &ConfigCommand) -> Result<(), Exn<CliError>> {
             }
             Ok(())
         }
-        (ConfigCommand::Set(_), Response::ConfigChanged { file }) => {
-            println!("Saved {file}.");
+        (ConfigCommand::Set(_), Response::ConfigSaved(change)) => {
+            println!(
+                "Saved {} as change #{}.",
+                change.files.join(", "),
+                change.id
+            );
+            Ok(())
+        }
+        (ConfigCommand::Revert(_), Response::ConfigSaved(change)) => {
+            println!("{} (change #{}).", change.summary, change.id);
+            Ok(())
+        }
+        (ConfigCommand::History(args), Response::ConfigHistory { changes }) => {
+            if args.json {
+                return crate::print_json(&changes);
+            }
+            if changes.is_empty() {
+                println!("No changes yet: sietch keeps the changes it makes to the config.");
+                return Ok(());
+            }
+            let mut table = Table::new(["#", "WHEN", "CHANGE", "FILES"]);
+            for change in &changes {
+                table.row([
+                    change.id.to_string(),
+                    crate::snapshots_cmd::local_time(change.at),
+                    change.summary.clone(),
+                    change.files.join(", "),
+                ]);
+            }
+            print!("{}", table.render());
+            println!(
+                "\n`sietch config revert <#>` puts the config back as it was before a change."
+            );
             Ok(())
         }
         (_, other) => Err(unexpected(&other)),

@@ -6,14 +6,20 @@ use std::path::Path;
 
 use sietch_catalog::DeviceKey;
 use sietch_config::{Config, Loaded};
-use sietch_proto::{DestinationView, DumpFormat, DumpSummary, Failure, ListedSnapshot, Response};
+use sietch_proto::{
+    ConfigText, DestinationView, DumpFormat, DumpSummary, ExplainView, Failure, ListedSnapshot,
+    Response,
+};
 use sietch_repo::{Dumping, Repo, State};
+use sietch_rules::EvalContext;
 use sietch_secrets::Resolver;
 use sietch_types::{DestinationId, DeviceId, PlanId, SecretRef};
+use sietch_walk::Walker;
 
 use crate::Paths;
 use crate::access::{Access, place, repository, resolving};
-use crate::config::{load, name, read_sources, write_atomic};
+use crate::config::{load, name, read_sources};
+use sietch_types::UnixTime;
 
 fn loaded(paths: &Paths) -> Result<Loaded, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
@@ -254,17 +260,29 @@ pub fn snapshots(
     })
 }
 
-/// Writes `new` to `path` if the config, with it, is still valid.
-fn edit(paths: &Paths, path: &Path, new: &str) -> Result<Response, Failure> {
+/// Writes `new` to `path` if the config, with it, is still valid, and
+/// keeps the change in the config history.
+fn edit(
+    paths: &Paths,
+    path: &Path,
+    new: &str,
+    summary: String,
+    now: UnixTime,
+) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     load(&paths.config_dir, &paths.home, &files, Some((path, new))).map_err(|f| Failure {
         message: "the change would break the config, so it wasn't made".to_owned(),
         causes: f.causes,
     })?;
-    write_atomic(path, new, &paths.home)?;
-    Ok(Response::ConfigChanged {
-        file: name(&paths.config_dir, path, &paths.home),
-    })
+    let file = name(&paths.config_dir, path, &paths.home);
+    crate::history::save(
+        &paths.config_dir,
+        &paths.home,
+        vec![(file.clone(), Some(new.to_owned()))],
+        summary,
+        now,
+    )?;
+    Ok(Response::ConfigChanged { file })
 }
 
 fn edit_failed(err: sietch_config::EditError) -> Failure {
@@ -277,6 +295,7 @@ pub fn dest_add(
     plugin: &str,
     settings: &BTreeMap<String, String>,
     password: Option<&SecretRef>,
+    now: UnixTime,
 ) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     if files
@@ -299,7 +318,7 @@ pub fn dest_add(
         password.map(SecretRef::as_str),
     )
     .map_err(edit_failed)?;
-    edit(paths, main, &new)
+    edit(paths, main, &new, format!("Added destination `{id}`"), now)
 }
 
 pub fn plan_add(
@@ -308,6 +327,7 @@ pub fn plan_add(
     destination: &DestinationId,
     schedule: &str,
     folders: &[String],
+    now: UnixTime,
 ) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     if files
@@ -328,10 +348,10 @@ pub fn plan_add(
         &folders,
     )
     .map_err(edit_failed)?;
-    edit(paths, main, &new)
+    edit(paths, main, &new, format!("Added plan `{plan}`"), now)
 }
 
-pub fn dest_remove(paths: &Paths, id: &DestinationId) -> Result<Response, Failure> {
+pub fn dest_remove(paths: &Paths, id: &DestinationId, now: UnixTime) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     let config = load(&paths.config_dir, &paths.home, &files, None)?.config;
     let users: Vec<String> = config
@@ -353,7 +373,13 @@ pub fn dest_remove(paths: &Paths, id: &DestinationId) -> Result<Response, Failur
         .find(|(_, text)| sietch_config::defines_destination(text, id.as_str()))
         .ok_or_else(|| unknown_destination(&config, id))?;
     let new = sietch_config::remove_destination(text, id.as_str()).map_err(edit_failed)?;
-    edit(paths, path, &new)
+    edit(
+        paths,
+        path,
+        &new,
+        format!("Removed destination `{id}`"),
+        now,
+    )
 }
 
 /// The password to a device's repository in a destination, and where the
@@ -472,5 +498,82 @@ pub fn dump(paths: &Paths, secrets: &Resolver, of: &DumpOf, to: &str) -> Result<
         format: dumped.format,
         files: dumped.files,
         size: dumped.size,
+    }))
+}
+
+/// This device's config, with `staged` standing in for the files they
+/// name: what the Rules page previews before an edit is saved.
+fn staged(paths: &Paths, staged: &[ConfigText]) -> Result<Loaded, Failure> {
+    let mut files = crate::settings::local_files(&paths.config_dir, &paths.home)?;
+    for file in staged {
+        if !crate::settings::is_config_path(&file.path) {
+            return Err(Failure::new(format!(
+                "`{}` isn't a config file: use sietch.toml or conf.d/<name>.toml",
+                file.path
+            )));
+        }
+        files.insert(file.path.clone(), file.text.clone());
+    }
+    crate::settings::load_files(&files, &paths.home)
+}
+
+/// A path the daemon can look at: absolute, or below `~/`.
+fn absolute(path: &str, home: &str) -> Result<String, Failure> {
+    sietch_rules::normalize(&sietch_rules::expand_home(path, home))
+        .filter(|path| path.starts_with('/'))
+        .ok_or_else(|| Failure::new(format!("`{path}` isn't a path; start it with `/` or `~/`")))
+}
+
+pub fn preview(
+    paths: &Paths,
+    files: &[ConfigText],
+    roots: &[String],
+    plan: Option<&PlanId>,
+    ctx: &EvalContext,
+) -> Result<Response, Failure> {
+    let loaded = staged(paths, files)?;
+    let engine = &loaded.engine;
+    let plan = plan
+        .map(|plan| {
+            engine
+                .plan_index(plan)
+                .ok_or_else(|| unknown_plan(&loaded.config, plan))
+        })
+        .transpose()?;
+    let roots = if roots.is_empty() {
+        engine.roots().paths
+    } else {
+        let mut given = roots
+            .iter()
+            .map(|path| absolute(path, &paths.home))
+            .collect::<Result<Vec<_>, _>>()?;
+        given.sort();
+        given.dedup();
+        // A path inside another is already in its tree.
+        let mut outer: Vec<String> = Vec::new();
+        for path in given {
+            if !outer.iter().any(|o| sietch_rules::is_within(&path, o)) {
+                outer.push(path);
+            }
+        }
+        outer
+    };
+    let preview = Walker::new(engine, *ctx, plan).preview(&roots);
+    Ok(Response::Preview(preview.view(engine)))
+}
+
+pub fn explain(
+    paths: &Paths,
+    files: &[ConfigText],
+    path: &str,
+    ctx: &EvalContext,
+) -> Result<Response, Failure> {
+    let loaded = staged(paths, files)?;
+    let path = absolute(path, &paths.home)?;
+    let chain = Walker::new(&loaded.engine, *ctx, None).chain(&path);
+    let metas: Vec<_> = chain.iter().map(sietch_walk::PathInfo::meta).collect();
+    Ok(Response::Explained(ExplainView {
+        explanation: loaded.engine.explain(&metas, ctx),
+        exists: chain.last().is_some_and(|info| info.exists),
     }))
 }
