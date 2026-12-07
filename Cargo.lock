@@ -2321,6 +2321,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hkdf",
+ "hmac",
  "serde",
  "sha2",
  "sietch-types",

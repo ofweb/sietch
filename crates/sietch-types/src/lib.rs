@@ -226,6 +226,45 @@ impl FromStr for JobPriority {
     }
 }
 
+/// A device's part in a setup: the administrator invites and removes
+/// devices, edits anyone's settings, and runs cleanup and check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Administrator,
+    Member,
+}
+
+impl Role {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Administrator => "administrator",
+            Self::Member => "member",
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Role {
+    type Err = TypeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [Self::Administrator, Self::Member]
+            .into_iter()
+            .find(|r| r.as_str() == s)
+            .ok_or_else(|| TypeError::Invalid {
+                kind: "role",
+                value: s.to_owned(),
+                reason: "expected administrator or member",
+            })
+    }
+}
+
 /// Human-readable name of a rule.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]

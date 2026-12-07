@@ -17,7 +17,7 @@ mod testing;
 
 pub use backup::{BackupRequest, PLAN_TAG, Progress};
 pub use local::LocalStorage;
-pub use records::{DeviceRecords, PUBLIC_KEY_FILE, RECORDS_DIR};
+pub use records::{DeviceRecords, JOIN_FILE, PUBLIC_KEY_FILE, RECORDS_DIR};
 pub use repo::{ChunkerParams, Destination, Repo, RepoError, State};
 pub use sietch_proto::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 pub use storage::{Entry, Storage, StorageError, StorageInfo, StoragePath};

@@ -7,8 +7,8 @@
 mod shared;
 
 pub use shared::{
-    NewRun, OutboxRecord, PlanOutcome, PlanStatus, Position, Refusal, SCHEMA, Shared, SharedError,
-    Writer,
+    DeviceStatus, NewRun, OutboxRecord, PlanOutcome, PlanStatus, Position, Refusal, SCHEMA, Shared,
+    SharedError, Writer,
 };
 
 use std::path::Path;

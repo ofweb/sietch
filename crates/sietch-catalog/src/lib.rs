@@ -7,10 +7,15 @@
 
 mod diff;
 mod keys;
+mod members;
 mod record;
 
 pub use diff::{ContentHash, Counts, Current, FileChanges, FileKind, Listed, diff};
-pub use keys::{DeviceKey, KeyError, PublicKey, RecordKey};
+pub use keys::{
+    DeviceKey, KeyError, PublicKey, RecordKey, join_file, join_proof, join_proof_holds,
+    parse_join_file,
+};
+pub use members::{ConfigEdit, Member, Removed, Setup, Trust, effective_config};
 pub use record::{
     CHECKPOINT_EVERY, ChainHash, Header, Kind, NONCE_LEN, RecordError, file_name, is_checkpoint,
     open, parse_file_name, seal,

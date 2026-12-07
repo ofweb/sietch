@@ -7,6 +7,7 @@
 //! own, when it rebuilds) come in through [`Shared::apply`]. Both keep each
 //! device's position: the last record applied and its chain hash.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -15,23 +16,32 @@ use rusqlite::session::{ChangesetIter, ConflictAction, Session};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sietch_catalog::{
-    ChainHash, ContentHash, Current, FileChanges, FileKind, Header, Kind, Listed, PublicKey,
-    is_checkpoint,
+    ChainHash, ConfigEdit, ContentHash, Current, FileChanges, FileKind, Header, Kind, Listed,
+    Member, PublicKey, Removed, is_checkpoint,
 };
 use sietch_proto::{CatalogEntry, Failure, FileVersion};
 use sietch_sched::History;
-use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
+use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, Role, UnixTime};
 
 /// The version of the shared tables that records carry. Tables only grow
 /// (ADR 0006); a record with a newer schema is refused until sietch is
 /// updated.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 /// The shared tables, in the order a checkpoint copies them. Each one's
 /// primary key starts with the device that owns the row.
-const SHARED_TABLES: &[&str] = &["device_status", "plan_status", "run", "file_version"];
+const SHARED_TABLES: &[&str] = &[
+    "device_status",
+    "plan_status",
+    "run",
+    "file_version",
+    "member",
+    "config_edit",
+    "cleanup",
+];
 
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE device_status (
     device          TEXT    NOT NULL,
     seen_at         INTEGER NOT NULL,
@@ -106,7 +116,60 @@ CREATE TABLE outbox (
     -- zstd-compressed patchset
     body            BLOB    NOT NULL
 );
-"];
+",
+    r"
+-- The setup's members, as its administrator lists them: only the rows the
+-- administrator writes count.
+CREATE TABLE member (
+    device          TEXT    NOT NULL,
+    member          TEXT    NOT NULL,
+    public          BLOB    NOT NULL,
+    role            TEXT    NOT NULL,
+    added_at        INTEGER NOT NULL,
+    removed_at      INTEGER,
+    -- The member's last record that counts, once it is removed.
+    removed_after   INTEGER,
+    PRIMARY KEY (device, member)
+) WITHOUT ROWID;
+-- The latest edit of one of `scope`'s config files by the device that made
+-- it. `text` is NULL when the file was removed.
+CREATE TABLE config_edit (
+    device          TEXT    NOT NULL,
+    scope           TEXT    NOT NULL,
+    path            TEXT    NOT NULL,
+    edited_at       INTEGER NOT NULL,
+    text            TEXT,
+    PRIMARY KEY (device, scope, path)
+) WITHOUT ROWID;
+-- When the administrator last cleaned up a member's plan.
+CREATE TABLE cleanup (
+    device          TEXT    NOT NULL,
+    member          TEXT    NOT NULL,
+    plan            TEXT    NOT NULL,
+    cleaned_at      INTEGER NOT NULL,
+    PRIMARY KEY (device, member, plan)
+) WITHOUT ROWID;
+
+-- Not shared: the setup this device is in (its administrator and key) and
+-- what it publishes to join it.
+CREATE TABLE setup (
+    key             TEXT    PRIMARY KEY,
+    value           BLOB    NOT NULL
+);
+-- Not shared: on the administrator, invites not yet used.
+CREATE TABLE invite (
+    member          TEXT    PRIMARY KEY,
+    secret          BLOB    NOT NULL,
+    created_at      INTEGER NOT NULL
+);
+-- Not shared: the text of each of this device's config files as it last
+-- published or wrote it, to tell its own edits from others'.
+CREATE TABLE config_seen (
+    path            TEXT    PRIMARY KEY,
+    text            TEXT    NOT NULL
+);
+",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum SharedError {
@@ -127,6 +190,10 @@ pub enum SharedError {
          using its id"
     )]
     KeyChanged { device: DeviceId },
+    #[error("this device is already in the setup administered by `{administrator}`")]
+    OtherSetup { administrator: DeviceId },
+    #[error("only the administrator, `{administrator}`, can do that")]
+    NotAdministrator { administrator: DeviceId },
 }
 
 /// Why a record wasn't applied.
@@ -198,6 +265,14 @@ pub struct NewRun {
     pub partial: bool,
 }
 
+/// What a device last said about itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceStatus {
+    pub device: DeviceId,
+    pub seen_at: UnixTime,
+    pub sietch_version: String,
+}
+
 pub struct Shared {
     conn: Connection,
     device: DeviceId,
@@ -222,6 +297,16 @@ fn chain(bytes: &[u8]) -> Result<ChainHash, SharedError> {
         .map(ChainHash)
         .map_err(|_| SharedError::Corrupt {
             what: "chain hash",
+            problem: format!("{} bytes", bytes.len()),
+        })
+}
+
+fn public_key(bytes: &[u8], what: &'static str) -> Result<PublicKey, SharedError> {
+    <[u8; 32]>::try_from(bytes)
+        .ok()
+        .and_then(|bytes| PublicKey::from_bytes(&bytes).ok())
+        .ok_or(SharedError::Corrupt {
+            what,
             problem: format!("{} bytes", bytes.len()),
         })
 }
@@ -396,6 +481,275 @@ impl Shared {
             params![self.device.as_str(), ChainHash::NONE.0.to_vec()],
         )?;
         Ok(())
+    }
+
+    fn setup_value(&self, key: &str) -> Result<Option<Vec<u8>>, SharedError> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM setup WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    fn set_setup_value(&self, key: &str, value: &[u8]) -> Result<(), SharedError> {
+        self.conn.execute(
+            "INSERT INTO setup (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// The setup's administrator and the key it signs with, once this device
+    /// knows them.
+    pub fn administrator(&self) -> Result<Option<(DeviceId, PublicKey)>, SharedError> {
+        let (Some(device), Some(key)) = (
+            self.setup_value("administrator")?,
+            self.setup_value("administrator_key")?,
+        ) else {
+            return Ok(None);
+        };
+        let device = String::from_utf8(device)
+            .ok()
+            .and_then(|device| device.parse().ok())
+            .ok_or(SharedError::Corrupt {
+                what: "administrator",
+                problem: "not a device id".to_owned(),
+            })?;
+        Ok(Some((device, public_key(&key, "administrator key")?)))
+    }
+
+    /// Makes `device` this setup's administrator. A setup's administrator
+    /// doesn't change: naming another one is refused.
+    pub fn set_administrator(&self, device: &DeviceId, key: PublicKey) -> Result<(), SharedError> {
+        match self.administrator()? {
+            Some((known, known_key)) if &known == device && known_key == key => Ok(()),
+            Some((known, _)) => Err(SharedError::OtherSetup {
+                administrator: known,
+            }),
+            None => {
+                self.set_setup_value("administrator", device.as_str().as_bytes())?;
+                self.set_setup_value("administrator_key", &key.to_bytes())
+            }
+        }
+    }
+
+    /// What this device publishes to join its setup, until it is a member.
+    pub fn join_proof(&self) -> Result<Option<[u8; 32]>, SharedError> {
+        self.setup_value("join_proof")?
+            .map(|proof| {
+                <[u8; 32]>::try_from(proof.as_slice()).map_err(|_| SharedError::Corrupt {
+                    what: "join proof",
+                    problem: format!("{} bytes", proof.len()),
+                })
+            })
+            .transpose()
+    }
+
+    pub fn set_join_proof(&self, proof: &[u8; 32]) -> Result<(), SharedError> {
+        self.set_setup_value("join_proof", proof)
+    }
+
+    /// The administrator's member list, by device: empty without an
+    /// administrator.
+    pub fn members(&self) -> Result<Vec<Member>, SharedError> {
+        let Some((administrator, _)) = self.administrator()? else {
+            return Ok(Vec::new());
+        };
+        self.members_listed_by(&administrator)
+    }
+
+    /// The members `device` lists, whether or not it is the administrator.
+    pub fn members_listed_by(&self, device: &DeviceId) -> Result<Vec<Member>, SharedError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT member, public, role, added_at, removed_at, removed_after FROM member
+             WHERE device = ?1 ORDER BY member",
+        )?;
+        let rows = stmt
+            .query_map([device.as_str()], |row| {
+                Ok((
+                    id::<DeviceId>(&row.get::<_, String>(0)?)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    id::<Role>(&row.get::<_, String>(2)?)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows.into_iter()
+            .map(|(device, key, role, added_at, removed_at, removed_after)| {
+                Ok(Member {
+                    device,
+                    key: public_key(&key, "member key")?,
+                    role,
+                    added_at: UnixTime::from_secs(added_at),
+                    removed: removed_at.map(|at| Removed {
+                        at: UnixTime::from_secs(at),
+                        after: removed_after.map_or(0, from_sql_u64),
+                    }),
+                })
+            })
+            .collect()
+    }
+
+    /// Remembers an invite's secret until `member` joins with it. A new
+    /// invite for the same device replaces the old one.
+    pub fn add_invite(
+        &self,
+        member: &DeviceId,
+        secret: &[u8; 32],
+        now: UnixTime,
+    ) -> Result<(), SharedError> {
+        self.conn.execute(
+            "INSERT INTO invite (member, secret, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (member) DO UPDATE SET secret = ?2, created_at = ?3",
+            params![member.as_str(), secret.to_vec(), now.as_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// The secret of the invite waiting for `member`.
+    pub fn invite(&self, member: &DeviceId) -> Result<Option<[u8; 32]>, SharedError> {
+        let secret: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT secret FROM invite WHERE member = ?1",
+                [member.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        secret
+            .map(|secret| {
+                <[u8; 32]>::try_from(secret.as_slice()).map_err(|_| SharedError::Corrupt {
+                    what: "invite secret",
+                    problem: format!("{} bytes", secret.len()),
+                })
+            })
+            .transpose()
+    }
+
+    /// Every device with an invite waiting.
+    pub fn invited(&self) -> Result<Vec<DeviceId>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT member FROM invite ORDER BY member")?;
+        let rows = stmt
+            .query_map([], |row| id::<DeviceId>(&row.get::<_, String>(0)?))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn remove_invite(&self, member: &DeviceId) -> Result<(), SharedError> {
+        self.conn
+            .execute("DELETE FROM invite WHERE member = ?1", [member.as_str()])?;
+        Ok(())
+    }
+
+    /// Every edit of `scope`'s config files, by anyone.
+    pub fn config_edits(&self, scope: &DeviceId) -> Result<Vec<ConfigEdit>, SharedError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device, path, edited_at, text FROM config_edit WHERE scope = ?1
+             ORDER BY path, device",
+        )?;
+        let rows = stmt
+            .query_map([scope.as_str()], |row| {
+                Ok(ConfigEdit {
+                    editor: id(&row.get::<_, String>(0)?)?,
+                    path: row.get(1)?,
+                    edited_at: UnixTime::from_secs(row.get(2)?),
+                    text: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The edits of `scope`'s config files that hold, by path.
+    pub fn effective_config(
+        &self,
+        scope: &DeviceId,
+    ) -> Result<BTreeMap<String, ConfigEdit>, SharedError> {
+        let administrator = self.administrator()?.map(|(device, _)| device);
+        Ok(sietch_catalog::effective_config(
+            scope,
+            administrator.as_ref(),
+            self.config_edits(scope)?,
+        ))
+    }
+
+    /// This device's config files as it last published or wrote them.
+    pub fn config_seen(&self) -> Result<BTreeMap<String, String>, SharedError> {
+        let mut stmt = self.conn.prepare("SELECT path, text FROM config_seen")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Remembers the text of one of this device's config files: `None` when
+    /// it's gone.
+    pub fn set_config_seen(&self, path: &str, text: Option<&str>) -> Result<(), SharedError> {
+        match text {
+            Some(text) => self.conn.execute(
+                "INSERT INTO config_seen (path, text) VALUES (?1, ?2)
+                 ON CONFLICT (path) DO UPDATE SET text = ?2",
+                params![path, text],
+            ),
+            None => self
+                .conn
+                .execute("DELETE FROM config_seen WHERE path = ?1", [path]),
+        }?;
+        Ok(())
+    }
+
+    /// Every device's status, as its latest record says.
+    pub fn device_statuses(&self) -> Result<Vec<DeviceStatus>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device, seen_at, sietch_version FROM device_status ORDER BY device")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(DeviceStatus {
+                    device: id(&row.get::<_, String>(0)?)?,
+                    seen_at: UnixTime::from_secs(row.get(1)?),
+                    sietch_version: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// The plans `device` has status for.
+    pub fn plans_of(&self, device: &DeviceId) -> Result<Vec<PlanId>, SharedError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT plan FROM plan_status WHERE device = ?1 ORDER BY plan")?;
+        let rows = stmt
+            .query_map([device.as_str()], |row| id(&row.get::<_, String>(0)?))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// When the administrator last cleaned up `member`'s `plan`.
+    pub fn cleaned_up_by_administrator(
+        &self,
+        member: &DeviceId,
+        plan: &PlanId,
+    ) -> Result<Option<UnixTime>, SharedError> {
+        let Some((administrator, _)) = self.administrator()? else {
+            return Ok(None);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT cleaned_at FROM cleanup WHERE device = ?1 AND member = ?2 AND plan = ?3",
+                params![administrator.as_str(), member.as_str(), plan.as_str()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(UnixTime::from_secs))
     }
 
     /// Changes this device's rows with `change`, and makes the changes its
@@ -991,6 +1345,96 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Adds `member` to the member list this device writes, or changes its
+    /// key or role. Adding a removed device again takes it back.
+    pub fn add_member(
+        &self,
+        member: &DeviceId,
+        key: PublicKey,
+        role: Role,
+        now: UnixTime,
+    ) -> Result<(), SharedError> {
+        self.tx.execute(
+            "INSERT INTO member (device, member, public, role, added_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (device, member) DO UPDATE SET public = ?3, role = ?4, added_at = ?5,
+                 removed_at = NULL, removed_after = NULL
+             WHERE public != ?3 OR role != ?4 OR removed_at IS NOT NULL",
+            params![
+                self.device.as_str(),
+                member.as_str(),
+                key.to_bytes().to_vec(),
+                role.as_str(),
+                now.as_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks `member` removed: its records after `after` no longer count.
+    /// Returns whether it was a member.
+    pub fn remove_member(
+        &self,
+        member: &DeviceId,
+        now: UnixTime,
+        after: u64,
+    ) -> Result<bool, SharedError> {
+        let changed = self.tx.execute(
+            "UPDATE member SET removed_at = ?3, removed_after = ?4
+             WHERE device = ?1 AND member = ?2 AND removed_at IS NULL",
+            params![
+                self.device.as_str(),
+                member.as_str(),
+                now.as_secs(),
+                sql_u64(after)
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Records an edit of one of `scope`'s config files.
+    pub fn edit_config(
+        &self,
+        scope: &DeviceId,
+        path: &str,
+        now: UnixTime,
+        text: Option<&str>,
+    ) -> Result<(), SharedError> {
+        self.tx.execute(
+            "INSERT INTO config_edit (device, scope, path, edited_at, text)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (device, scope, path) DO UPDATE SET edited_at = ?4, text = ?5",
+            params![
+                self.device.as_str(),
+                scope.as_str(),
+                path,
+                now.as_secs(),
+                text
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records that this device, the administrator, cleaned up `member`'s
+    /// `plan`.
+    pub fn member_cleaned_up(
+        &self,
+        member: &DeviceId,
+        plan: &PlanId,
+        at: UnixTime,
+    ) -> Result<(), SharedError> {
+        self.tx.execute(
+            "INSERT INTO cleanup (device, member, plan, cleaned_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (device, member, plan) DO UPDATE SET cleaned_at = ?4",
+            params![
+                self.device.as_str(),
+                member.as_str(),
+                plan.as_str(),
+                at.as_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn plan_cleaned_up(&self, plan: &PlanId, at: UnixTime) -> Result<(), SharedError> {
         self.tx.execute(
             "INSERT INTO plan_status (device, plan, last_cleanup_at) VALUES (?1, ?2, ?3)
@@ -1119,6 +1563,177 @@ mod tests {
             shared.trust_device_key(&desk, other),
             Err(SharedError::KeyChanged { .. })
         ));
+    }
+
+    fn key(seed: u8) -> PublicKey {
+        sietch_catalog::DeviceKey::from_seed([seed; 32]).public()
+    }
+
+    #[test]
+    fn a_member_list_replicates_and_counts_only_from_the_administrator() {
+        let mut laptop = new_device("laptop");
+        laptop.set_administrator(&device("laptop"), key(1)).unwrap();
+        laptop
+            .commit(UnixTime::from_secs(T), |writer| {
+                writer.add_member(
+                    &device("laptop"),
+                    key(1),
+                    Role::Administrator,
+                    UnixTime::from_secs(T),
+                )?;
+                writer.add_member(
+                    &device("desk"),
+                    key(2),
+                    Role::Member,
+                    UnixTime::from_secs(T),
+                )
+            })
+            .unwrap();
+        // Adding again changes nothing, so it makes no record.
+        let (_, sequence) = laptop
+            .commit(UnixTime::from_secs(T), |writer| {
+                writer.add_member(
+                    &device("desk"),
+                    key(2),
+                    Role::Member,
+                    UnixTime::from_secs(T + 9),
+                )
+            })
+            .unwrap();
+        assert_eq!(sequence, None);
+        let mut intruder = new_device("intruder");
+        intruder
+            .commit(UnixTime::from_secs(T), |writer| {
+                writer.add_member(
+                    &device("intruder"),
+                    key(3),
+                    Role::Administrator,
+                    UnixTime::from_secs(T),
+                )
+            })
+            .unwrap();
+
+        let mut desk = new_device("desk");
+        assert!(desk.members().unwrap().is_empty());
+        desk.set_administrator(&device("laptop"), key(1)).unwrap();
+        replicate(&laptop, &mut desk, 1);
+        replicate(&intruder, &mut desk, 1);
+        let members = desk.members().unwrap();
+        let names: Vec<_> = members.iter().map(|m| m.device.as_str()).collect();
+        assert_eq!(names, ["desk", "laptop"]);
+        assert_eq!(members[1].role, Role::Administrator);
+        assert_eq!(
+            desk.members_listed_by(&device("intruder")).unwrap().len(),
+            1
+        );
+
+        laptop
+            .commit(UnixTime::from_secs(T + 10), |writer| {
+                assert!(writer.remove_member(&device("desk"), UnixTime::from_secs(T + 10), 4)?);
+                assert!(!writer.remove_member(
+                    &device("nobody"),
+                    UnixTime::from_secs(T + 10),
+                    4
+                )?);
+                Ok(())
+            })
+            .unwrap();
+        replicate(&laptop, &mut desk, 2);
+        assert_eq!(
+            desk.members().unwrap()[0].removed,
+            Some(Removed {
+                at: UnixTime::from_secs(T + 10),
+                after: 4
+            })
+        );
+    }
+
+    #[test]
+    fn the_administrator_is_set_once() {
+        let desk = new_device("desk");
+        assert_eq!(desk.administrator().unwrap(), None);
+        desk.set_administrator(&device("laptop"), key(1)).unwrap();
+        desk.set_administrator(&device("laptop"), key(1)).unwrap();
+        assert_eq!(
+            desk.administrator().unwrap(),
+            Some((device("laptop"), key(1)))
+        );
+        assert!(matches!(
+            desk.set_administrator(&device("nas"), key(2)),
+            Err(SharedError::OtherSetup { .. })
+        ));
+        assert!(matches!(
+            desk.set_administrator(&device("laptop"), key(2)),
+            Err(SharedError::OtherSetup { .. })
+        ));
+    }
+
+    #[test]
+    fn invites_wait_until_used() {
+        let laptop = new_device("laptop");
+        assert_eq!(laptop.invite(&device("desk")).unwrap(), None);
+        laptop
+            .add_invite(&device("desk"), &[1; 32], UnixTime::from_secs(T))
+            .unwrap();
+        laptop
+            .add_invite(&device("desk"), &[2; 32], UnixTime::from_secs(T))
+            .unwrap();
+        assert_eq!(laptop.invite(&device("desk")).unwrap(), Some([2; 32]));
+        assert_eq!(laptop.invited().unwrap(), [device("desk")]);
+        laptop.remove_invite(&device("desk")).unwrap();
+        assert!(laptop.invited().unwrap().is_empty());
+        assert_eq!(laptop.join_proof().unwrap(), None);
+        laptop.set_join_proof(&[3; 32]).unwrap();
+        assert_eq!(laptop.join_proof().unwrap(), Some([3; 32]));
+    }
+
+    #[test]
+    fn config_edits_replicate_and_the_newest_holds() {
+        let mut laptop = new_device("laptop");
+        laptop.set_administrator(&device("laptop"), key(1)).unwrap();
+        let mut desk = new_device("desk");
+        desk.set_administrator(&device("laptop"), key(1)).unwrap();
+        desk.commit(UnixTime::from_secs(T), |writer| {
+            writer.edit_config(
+                &device("desk"),
+                "sietch.toml",
+                UnixTime::from_secs(T),
+                Some("a"),
+            )
+        })
+        .unwrap();
+        laptop
+            .commit(UnixTime::from_secs(T + 1), |writer| {
+                writer.edit_config(
+                    &device("desk"),
+                    "sietch.toml",
+                    UnixTime::from_secs(T + 1),
+                    Some("b"),
+                )
+            })
+            .unwrap();
+        replicate(&desk, &mut laptop, 1);
+        replicate(&laptop, &mut desk, 1);
+        for shared in [&desk, &laptop] {
+            let holding = shared.effective_config(&device("desk")).unwrap();
+            assert_eq!(holding["sietch.toml"].text.as_deref(), Some("b"));
+            assert_eq!(holding["sietch.toml"].editor, device("laptop"));
+            assert_eq!(shared.config_edits(&device("desk")).unwrap().len(), 2);
+        }
+        desk.set_config_seen("sietch.toml", Some("b")).unwrap();
+        assert_eq!(desk.config_seen().unwrap()["sietch.toml"], "b");
+        desk.set_config_seen("sietch.toml", None).unwrap();
+        assert!(desk.config_seen().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_first_version_database_is_upgraded() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let shared = Shared::init(conn, device("desk"), "0").unwrap();
+        assert!(shared.members().unwrap().is_empty());
+        assert!(shared.config_seen().unwrap().is_empty());
     }
 
     #[test]

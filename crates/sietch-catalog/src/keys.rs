@@ -11,6 +11,8 @@ use sha2::Sha256;
 const KEY_FILE_HEADER: &str = "sietch device key v1";
 /// What a published public key starts with.
 const PUBLIC_FILE_HEADER: &str = "sietch device public key v1";
+/// What a published join proof starts with.
+const JOIN_FILE_HEADER: &str = "sietch join v1";
 
 /// Encrypts records. Every device that can open the repository derives the
 /// same key, and it differs from every key restic uses, so a record can't be
@@ -133,6 +135,47 @@ impl std::fmt::Display for PublicKey {
     }
 }
 
+/// What a joining device publishes beside its public key, so the
+/// administrator knows the key is the invited device's: an HMAC of the
+/// device and its key, keyed by the invite's one-time secret.
+pub fn join_proof(secret: &[u8; 32], device: &str, key: PublicKey) -> [u8; 32] {
+    use hmac::Mac;
+    join_mac(secret, device, key).finalize().into_bytes().into()
+}
+
+/// Whether `proof` is [`join_proof`]'s, compared in constant time.
+pub fn join_proof_holds(secret: &[u8; 32], device: &str, key: PublicKey, proof: &[u8]) -> bool {
+    use hmac::Mac;
+    join_mac(secret, device, key).verify_slice(proof).is_ok()
+}
+
+/// The text of the file a joining device publishes its proof in.
+pub fn join_file(proof: &[u8; 32]) -> String {
+    format!("{JOIN_FILE_HEADER}\n{}\n", hex::encode(proof))
+}
+
+pub fn parse_join_file(text: &str) -> Result<[u8; 32], KeyError> {
+    let mut lines = text.lines();
+    if lines.next() != Some(JOIN_FILE_HEADER) {
+        return Err(KeyError::NotAKeyFile);
+    }
+    let mut proof = [0_u8; 32];
+    hex::decode_to_slice(lines.next().unwrap_or_default().trim(), &mut proof)
+        .map_err(|_| KeyError::Malformed)?;
+    Ok(proof)
+}
+
+fn join_mac(secret: &[u8; 32], device: &str, key: PublicKey) -> hmac::Hmac<Sha256> {
+    use hmac::{KeyInit as _, Mac};
+    let mut mac =
+        hmac::Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes a key of any length");
+    mac.update(b"sietch join v1\0");
+    mac.update(device.as_bytes());
+    mac.update(b"\0");
+    mac.update(&key.to_bytes());
+    mac
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +195,22 @@ mod tests {
             DeviceKey::from_file("sietch device key v1\nabc\n"),
             Err(KeyError::Malformed)
         ));
+    }
+
+    #[test]
+    fn a_join_proof_binds_the_secret_the_device_and_its_key() {
+        let key = DeviceKey::from_seed([1; 32]).public();
+        let other = DeviceKey::from_seed([2; 32]).public();
+        let proof = join_proof(&[9; 32], "desk", key);
+        assert_eq!(proof, join_proof(&[9; 32], "desk", key));
+        assert_ne!(proof, join_proof(&[8; 32], "desk", key));
+        assert_ne!(proof, join_proof(&[9; 32], "laptop", key));
+        assert_ne!(proof, join_proof(&[9; 32], "desk", other));
+        assert!(join_proof_holds(&[9; 32], "desk", key, &proof));
+        assert!(!join_proof_holds(&[9; 32], "desk", other, &proof));
+        assert!(!join_proof_holds(&[9; 32], "desk", key, &proof[..31]));
+        assert_eq!(parse_join_file(&join_file(&proof)).unwrap(), proof);
+        assert!(parse_join_file("sietch device public key v1\n00\n").is_err());
     }
 
     #[test]

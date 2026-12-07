@@ -73,4 +73,9 @@ pub struct DeviceSync {
     /// there until it is resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Why the device's records (or the latest of them) don't count: it
+    /// isn't a member of the setup, or it was removed. Not a problem to
+    /// fix on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<String>,
 }

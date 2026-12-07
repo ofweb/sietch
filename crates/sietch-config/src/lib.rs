@@ -6,6 +6,7 @@
 //! the file and line it comes from.
 
 mod edit;
+mod invite;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,6 +21,7 @@ pub use edit::{
     EditError, add_destination, defines_destination, move_rule, remove_destination,
     set_rule_enabled,
 };
+pub use invite::{INVITE_VERSION, Invite, join_config};
 
 /// Top-level sietch configuration, from one file or several merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

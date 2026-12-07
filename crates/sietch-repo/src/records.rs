@@ -15,6 +15,8 @@ use crate::storage::{StorageError, StoragePath};
 pub const RECORDS_DIR: &str = "sietch";
 /// A device's public key, in its records folder.
 pub const PUBLIC_KEY_FILE: &str = "device.pub";
+/// A joining device's proof that it was invited, in its records folder.
+pub const JOIN_FILE: &str = "join";
 
 /// One device's files in a destination.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,6 +24,7 @@ pub struct DeviceRecords {
     /// Each record's sequence, and whether it is a checkpoint.
     pub records: BTreeMap<u64, Kind>,
     pub public_key: bool,
+    pub join: bool,
 }
 
 impl DeviceRecords {
@@ -63,6 +66,8 @@ impl Destination {
             };
             if name == PUBLIC_KEY_FILE {
                 devices.entry(device).or_default().public_key = true;
+            } else if name == JOIN_FILE {
+                devices.entry(device).or_default().join = true;
             } else if let Some((sequence, kind)) = parse_file_name(name) {
                 devices
                     .entry(device)
@@ -101,7 +106,23 @@ impl Destination {
     }
 
     pub fn read_public_key(&self, device: &DeviceId) -> Result<String, StorageError> {
-        let path = device_dir(device)?.join(PUBLIC_KEY_FILE)?;
+        self.read_device_file(device, PUBLIC_KEY_FILE)
+    }
+
+    pub fn write_public_key(&self, device: &DeviceId, text: &str) -> Result<(), StorageError> {
+        self.write_device_file(device, PUBLIC_KEY_FILE, text)
+    }
+
+    pub fn read_join(&self, device: &DeviceId) -> Result<String, StorageError> {
+        self.read_device_file(device, JOIN_FILE)
+    }
+
+    pub fn write_join(&self, device: &DeviceId, text: &str) -> Result<(), StorageError> {
+        self.write_device_file(device, JOIN_FILE, text)
+    }
+
+    fn read_device_file(&self, device: &DeviceId, name: &str) -> Result<String, StorageError> {
+        let path = device_dir(device)?.join(name)?;
         let mut text = String::new();
         self.storage()
             .read(&path, None)?
@@ -110,8 +131,13 @@ impl Destination {
         Ok(text)
     }
 
-    pub fn write_public_key(&self, device: &DeviceId, text: &str) -> Result<(), StorageError> {
-        let path = device_dir(device)?.join(PUBLIC_KEY_FILE)?;
+    fn write_device_file(
+        &self,
+        device: &DeviceId,
+        name: &str,
+        text: &str,
+    ) -> Result<(), StorageError> {
+        let path = device_dir(device)?.join(name)?;
         self.storage().write(&path, &mut text.as_bytes())
     }
 }
@@ -135,6 +161,7 @@ mod tests {
             .unwrap();
         dest.write_record(&laptop, 2, Kind::Delta, b"two").unwrap();
         dest.write_public_key(&laptop, "key\n").unwrap();
+        dest.write_join(&desk, "proof\n").unwrap();
         dest.write_record(&desk, 21, Kind::Checkpoint, b"x")
             .unwrap();
         // Not records.
@@ -161,6 +188,8 @@ mod tests {
         assert_eq!(records.latest_checkpoint(), Some(1));
         assert_eq!(listed[&desk].latest_checkpoint(), Some(21));
         assert!(!listed[&desk].public_key);
+        assert!(listed[&desk].join && !records.join);
+        assert_eq!(dest.read_join(&desk).unwrap(), "proof\n");
 
         assert_eq!(dest.read_record(&laptop, 2, Kind::Delta).unwrap(), b"two");
         assert_eq!(dest.read_public_key(&laptop).unwrap(), "key\n");

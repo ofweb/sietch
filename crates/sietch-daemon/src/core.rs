@@ -273,6 +273,7 @@ impl<H: Host, R: Runner> Core<H, R> {
         let pass = RecordsPass {
             device: self.shared.device().clone(),
             key,
+            now: self.host.now(),
             data_dir: self.paths.data_dir.clone(),
             home: self.paths.home.clone(),
             destinations: loaded
