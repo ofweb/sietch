@@ -944,10 +944,16 @@ Every destination is a storage plugin
 - **Backblaze B2** (the first storage plugin, M12): a scoped application key
   per device without `deleteFiles`, plus a lifecycle rule keeping hidden
   versions; a separate key that can delete runs cleanups.
-- **Google Drive** (M6): OAuth with access only to the files sietch creates,
-  large packs, resuming past Drive's daily upload limit, and deletes that go
-  to the trash. Built in through rustic's OpenDAL backend first, a plugin
-  later; no add-only keys, so not a defence against ransomware.
+- **`gdrive`** (shipped, M6): a folder in My Drive (`sietch` unless
+  `folder` says otherwise), reached with sietch's own small Drive client
+  ([ADR 0012](docs/adr/0012-google-drive.md)). OAuth with access only to the
+  files sietch creates (`drive.file`), 128 MiB packs so a repository is few
+  files, uploads that stop at Drive's 750 GB daily limit and pick up where
+  they left off on the next run, and deletes that go to the trash. The user
+  brings their own OAuth client; `sietch dest sign-in` prints a refresh token
+  for them to keep in their secret store, and the config holds only its
+  reference. A plugin once the plugin host lands; no add-only keys, so not a
+  defence against ransomware. Setup: [docs/google-drive.md](docs/google-drive.md).
 - **Others** as plugins (S3, SFTP, WebDAV, ...); an rclone plugin, with the
   `command` capability, reaches anything rclone supports.
 - **Mirrors** (plain browsable files, later) may come back as a destination
@@ -1035,9 +1041,9 @@ See [ROADMAP.md](ROADMAP.md).
   run is released.
 - **Receive clashes**: what happens when a copy's path holds a local file, or
   someone edits a copy.
-- **Google Drive**: how the `sign-in` capability works from another
-  computer's UI (OAuth redirects to `localhost`), and its lack of add-only
-  keys.
+- **Google Drive sign-in from the web UI**: `sietch dest sign-in` runs on the
+  computer being signed in, since Google redirects to `127.0.0.1`; how the
+  web UI does it from another computer is open.
 - **Storage plugin throughput**: pack files stream through WASM; measure it
   when the plugin host is built.
 - **Windows paths in practice**: UNC paths, other drives, and long paths.
@@ -1104,3 +1110,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-07 | M4 is done. M5: the first device to invite another becomes the administrator; only its member list says whose records count, with which key; a device not on it is ignored, and a removed device's later records don't count. An invite carries secret references, never passwords, plus the administrator's key and a one-time secret for the join proof. Settings are records: each device publishes its config files, and each file's newest edit by the device or the administrator holds. Stale devices (two days unseen) and plans (a day past due) show everywhere. Cleanup works per device and, once there is an administrator, only there. See [ADR 0011](docs/adr/0011-joining-members-and-settings.md). (Superseded below: no administrator.) |
 | 2026-12-07 | M5 reworked before merging: no administrator or member list. Each device has its own repository in each destination, which only it writes, with a password derived from its device key; paired devices get a read key sealed to their encryption key. Trust follows the devices' peer lists; any trusted device can remove a lost one, which deletes its read keys. Settings are read-only on other devices; each device cleans up its own repository. See [ADR 0011](docs/adr/0011-devices-and-read-keys.md). |
 | 2026-12-07 | Google Drive moves up to M6, built in through rustic's OpenDAL backend and becoming a plugin with the plugin host. |
+| 2026-12-07 | M5 is done. M6: Google Drive goes through sietch's own Drive v3 client in `sietch-repo` instead of OpenDAL, so it can resume uploads, retry rate limits, trash instead of delete and be tested against a fake Drive server. The user brings their own OAuth client with only `drive.file`; the refresh token is printed by `sietch dest sign-in`, never stored by sietch. Drive repositories use 128 MiB packs. See [ADR 0012](docs/adr/0012-google-drive.md). |

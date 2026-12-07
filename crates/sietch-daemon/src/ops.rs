@@ -1,6 +1,7 @@
 //! Requests about destinations and the config, answered off the core: they
 //! read disks and password managers, which can be slow.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use sietch_catalog::DeviceKey;
@@ -11,7 +12,7 @@ use sietch_secrets::Resolver;
 use sietch_types::{DestinationId, DeviceId, PlanId, SecretRef};
 
 use crate::Paths;
-use crate::access::{Access, place, repository};
+use crate::access::{Access, place, repository, resolving};
 use crate::config::{load, name, read_sources, write_atomic};
 
 fn loaded(paths: &Paths) -> Result<Loaded, Failure> {
@@ -75,22 +76,35 @@ fn settings_json(settings: &toml::Table) -> serde_json::Map<String, serde_json::
         .collect()
 }
 
-pub fn dest_list(paths: &Paths) -> Result<Response, Failure> {
+pub fn dest_list(paths: &Paths, secrets: &Resolver) -> Result<Response, Failure> {
     let config = loaded(paths)?.config;
     let device = crate::device_id(&config);
+    let secret = resolving(secrets);
     let mut destinations = Vec::new();
     for (id, dest) in &config.destination {
-        let target = repository(id, &place(id, dest, &paths.home)?, &device)?;
-        let (state, problem) = match target.state() {
-            State::Ready => ("ready", None),
-            State::Empty => ("empty", None),
-            State::Unreachable(err) => ("unreachable", Some(one_line(&err))),
+        // One that can't be reached, signed in or not, is still listed.
+        let target =
+            place(id, dest, &paths.home, &secret).and_then(|place| repository(id, &place, &device));
+        let (location, state, problem) = match target {
+            Err(failure) => (
+                dest.plugin.to_string(),
+                "unreachable",
+                Some(failure.one_line()),
+            ),
+            Ok(target) => {
+                let (state, problem) = match target.state() {
+                    State::Ready => ("ready", None),
+                    State::Empty => ("empty", None),
+                    State::Unreachable(err) => ("unreachable", Some(one_line(&err))),
+                };
+                (target.location(), state, problem)
+            }
         };
         destinations.push(DestinationView {
             name: id.clone(),
             plugin: dest.plugin.to_string(),
             settings: settings_json(&dest.settings),
-            location: target.location(),
+            location,
             state: state.to_owned(),
             problem,
         });
@@ -116,7 +130,11 @@ pub fn dest_init(
         .destination
         .get(id)
         .ok_or_else(|| unknown_destination(&config, id))?;
-    let target = repository(id, &place(id, dest, &paths.home)?, &device)?;
+    let target = repository(
+        id,
+        &place(id, dest, &paths.home, &resolving(secrets))?,
+        &device,
+    )?;
     if let State::Ready = target.state() {
         return Err(Failure::new(format!(
             "destination `{id}` already holds a repository ({}); nothing changed",
@@ -153,7 +171,12 @@ fn chunker_source(
 ) -> Result<(Option<DestinationId>, Option<Repo>), Failure> {
     let mut unchecked = Vec::new();
     for (id, dest) in config.destination.iter().filter(|(id, _)| *id != target) {
-        let own = repository(id, &place(id, dest, access.home)?, access.device)?;
+        let Ok(own) = place(id, dest, access.home, &resolving(access.secrets))
+            .and_then(|place| repository(id, &place, access.device))
+        else {
+            unchecked.push(format!("`{id}`"));
+            continue;
+        };
         match own.state() {
             State::Ready => {
                 let repo = open(access, config, id, None).map_err(|f| Failure {
@@ -251,7 +274,8 @@ fn edit_failed(err: sietch_config::EditError) -> Failure {
 pub fn dest_add(
     paths: &Paths,
     id: &DestinationId,
-    path: &str,
+    plugin: &str,
+    settings: &BTreeMap<String, String>,
     password: Option<&SecretRef>,
 ) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
@@ -267,8 +291,11 @@ pub fn dest_add(
     let new = sietch_config::add_destination(
         text,
         id.as_str(),
-        "local",
-        &[("path", path)],
+        plugin,
+        &settings
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<Vec<_>>(),
         password.map(SecretRef::as_str),
     )
     .map_err(edit_failed)?;
@@ -321,7 +348,7 @@ pub fn dest_password(
         .get(id)
         .ok_or_else(|| unknown_destination(&config, id))?;
     let owner = owner.unwrap_or(&device);
-    let place = place(id, dest, &paths.home)?;
+    let place = place(id, dest, &paths.home, &resolving(secrets))?;
     let password = access.password(id, dest, &place, owner)?;
     Ok(Response::Password {
         destination: id.clone(),

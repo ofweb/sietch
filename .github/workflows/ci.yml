@@ -43,6 +43,11 @@ jobs:
         env:
           SIETCH_REQUIRE_RESTIC: "1"
           SIETCH_REQUIRE_SYSTEMD: "1"
+          # The real-Drive smoke test runs when these are set, and is
+          # skipped otherwise.
+          SIETCH_GDRIVE_CLIENT_ID: ${{ secrets.SIETCH_GDRIVE_CLIENT_ID }}
+          SIETCH_GDRIVE_CLIENT_SECRET: ${{ secrets.SIETCH_GDRIVE_CLIENT_SECRET }}
+          SIETCH_GDRIVE_TOKEN: ${{ secrets.SIETCH_GDRIVE_TOKEN }}
 
   # Linux first, not Linux only (ADR 0007): the portable crates are built and
   # tested on macOS and Windows so Linux-only assumptions are caught early.

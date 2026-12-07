@@ -19,6 +19,17 @@ sietch-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ureq.workspace = true
+base64.workspace = true
+bytesize.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+tiny_http = { workspace = true, optional = true }
+
+[features]
+# A fake Google Drive server, for this crate's tests and the end-to-end tests.
+fake-gdrive = ["dep:tiny_http"]
 
 [dev-dependencies]
 tempfile.workspace = true
+sietch-repo = { workspace = true, features = ["fake-gdrive"] }

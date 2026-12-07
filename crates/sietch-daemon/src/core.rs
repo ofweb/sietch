@@ -486,6 +486,10 @@ impl<H: Host, R: Runner> Core<H, R> {
             device: self.shared.device().clone(),
             destination,
             password: dest.password.clone(),
+            storage_secrets: dest
+                .storage(&self.paths.home)
+                .map(|storage| storage.secrets().into_iter().cloned().collect())
+                .unwrap_or_default(),
             now,
         })
     }
@@ -926,7 +930,10 @@ impl<H: Host, R: Runner> Core<H, R> {
                 self.queue.set_paused(false);
                 self.queue_changed()
             }
-            Request::DestList => self.off_core(reply, ops::dest_list),
+            Request::DestList => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| ops::dest_list(paths, &secrets))
+            }
             Request::DestInit {
                 destination,
                 new_chunker_params,
@@ -947,10 +954,17 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
             Request::DestAdd {
                 destination,
-                path,
+                plugin,
+                settings,
                 password,
             } => self.off_core(reply, move |paths| {
-                ops::dest_add(paths, &destination, &path, password.as_ref())
+                ops::dest_add(
+                    paths,
+                    &destination,
+                    plugin.as_str(),
+                    &settings,
+                    password.as_ref(),
+                )
             }),
             Request::DestRemove { destination } => {
                 self.off_core(reply, move |paths| ops::dest_remove(paths, &destination))

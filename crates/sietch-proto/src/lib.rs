@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sietch_sched::{JobKind, Move};
 use std::collections::BTreeMap;
 
-use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, SecretRef};
+use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, PluginId, SecretRef};
 
 pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
@@ -87,10 +87,13 @@ pub enum Request {
         #[serde(default)]
         new_chunker_params: bool,
     },
-    /// Adds a `local` destination to the config.
+    /// Adds a destination to the config: a storage plugin and its
+    /// settings, which the plugin checks.
     DestAdd {
         destination: DestinationId,
-        path: String,
+        plugin: PluginId,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
         /// Without one, the device derives its own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         password: Option<SecretRef>,

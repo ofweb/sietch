@@ -40,6 +40,7 @@ fn order(id: u64) -> WorkOrder {
         device: DeviceId::new("laptop").unwrap(),
         destination: DestinationId::new("nas").unwrap(),
         password: Some(SecretRef::new("env://SIETCH_TEST_RUNNER_PW").unwrap()),
+        storage_secrets: Vec::new(),
         now: UnixTime::from_secs(0),
     }
 }

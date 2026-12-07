@@ -1,6 +1,6 @@
 //! Starting and stopping the jobs the core takes from the queue.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -26,6 +26,8 @@ pub struct WorkOrder {
     /// The config's password reference; without one, the worker derives
     /// the password from the device key.
     pub password: Option<SecretRef>,
+    /// The secrets reaching the destination takes, such as a Drive sign-in.
+    pub storage_secrets: Vec<SecretRef>,
     pub now: UnixTime,
 }
 
@@ -94,28 +96,51 @@ impl Worker {
         mut stopped: oneshot::Receiver<()>,
     ) -> Result<sietch_proto::JobResult, Failure> {
         let id = order.job.id;
+        // A password manager can take a while to answer; the core doesn't
+        // wait for it.
+        let wanted: Vec<SecretRef> = order
+            .password
+            .iter()
+            .chain(&order.storage_secrets)
+            .cloned()
+            .collect();
         let secrets = Arc::clone(&self.secrets);
-        let password = match order.password.clone() {
-            // A password manager can take a while to answer; the core
-            // doesn't wait for it.
-            Some(reference) => Some(
-                tokio::task::spawn_blocking(move || secrets.resolve(&reference))
-                    .await
-                    .map_err(|err| Failure::new(format!("can't read the password: {err}")))?
-                    .map_err(|err| {
-                        crate::failure(
-                            format!("can't open destination `{}`", order.destination),
-                            &err,
-                        )
-                    })?,
-            ),
-            None => None,
-        };
+        let mut resolved = tokio::task::spawn_blocking(move || {
+            wanted
+                .into_iter()
+                .map(|reference| {
+                    let secret = secrets.resolve(&reference)?;
+                    Ok((reference.to_string(), secret))
+                })
+                .collect::<Result<BTreeMap<_, _>, sietch_secrets::SecretError>>()
+        })
+        .await
+        .map_err(|err| Failure::new(format!("can't read the password: {err}")))?
+        .map_err(|err| {
+            crate::failure(
+                format!("can't open destination `{}`", order.destination),
+                &err,
+            )
+        })?;
+        let password = order
+            .password
+            .as_ref()
+            .and_then(|reference| resolved.get(reference.as_str()).cloned());
+        let storage_secrets = order
+            .storage_secrets
+            .iter()
+            .filter_map(|reference| {
+                resolved
+                    .remove(reference.as_str())
+                    .map(|secret| (reference.to_string(), secret.expose().to_owned()))
+            })
+            .collect();
         let input = WorkerInput {
             job: order.job.kind.clone(),
             device: order.device.clone(),
             destination: order.destination.clone(),
             password: password.map(|password| password.expose().to_owned()),
+            storage_secrets,
             now: order.now,
             config_dir: self.paths.config_dir,
             home: self.paths.home,

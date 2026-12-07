@@ -157,6 +157,13 @@ pub trait Storage: Send + Sync {
     /// Removes a file. Removing one that doesn't exist succeeds, so an
     /// interrupted cleanup can simply run again.
     fn remove(&self, path: &StoragePath) -> Result<(), StorageError>;
+
+    /// The size data packs start at in a new repository here, when it
+    /// isn't rustic's: where each file costs a request or more, fewer and
+    /// larger ones are better.
+    fn pack_size(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A folder of another storage, as a storage of its own: how each device's
@@ -234,6 +241,10 @@ impl Storage for Within {
 
     fn remove(&self, path: &StoragePath) -> Result<(), StorageError> {
         self.inner.remove(&self.inner_path(path))
+    }
+
+    fn pack_size(&self) -> Option<u64> {
+        self.inner.pack_size()
     }
 }
 

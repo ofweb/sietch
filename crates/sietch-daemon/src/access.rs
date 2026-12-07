@@ -11,7 +11,7 @@ use sietch_config::DestinationConfig;
 use sietch_proto::Failure;
 use sietch_repo::{Destination, Repo};
 use sietch_secrets::{Resolver, Secret};
-use sietch_types::{DestinationId, DeviceId};
+use sietch_types::{DestinationId, DeviceId, SecretRef};
 
 /// What opening a repository takes.
 #[derive(Clone, Copy)]
@@ -22,16 +22,31 @@ pub struct Access<'a> {
     pub home: &'a str,
 }
 
+/// Reads a secret a destination's storage takes, such as a Drive sign-in.
+pub type SecretLookup<'a> = &'a dyn Fn(&SecretRef) -> Result<String, String>;
+
+/// Reads secrets through the daemon's resolver.
+pub fn resolving(secrets: &Resolver) -> impl Fn(&SecretRef) -> Result<String, String> + '_ {
+    |reference| {
+        secrets
+            .resolve(reference)
+            .map(|secret| secret.expose().to_owned())
+            .map_err(|err| crate::failure(format!("can't read `{reference}`"), &err).one_line())
+    }
+}
+
 /// A destination, with every device's repository and records in it.
 pub fn place(
     id: &DestinationId,
     config: &DestinationConfig,
     home: &str,
+    secret: SecretLookup<'_>,
 ) -> Result<Destination, Failure> {
     let storage = config
         .storage(home)
         .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))?;
-    Ok(Destination::from_config(&storage))
+    Destination::from_config(&storage, secret)
+        .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))
 }
 
 /// `owner`'s repository in a destination.
@@ -128,7 +143,7 @@ impl Access<'_> {
         owner: Option<&DeviceId>,
     ) -> Result<Repo, Failure> {
         let owner = owner.unwrap_or(self.device);
-        let place = place(id, config, self.home)?;
+        let place = place(id, config, self.home, &resolving(self.secrets))?;
         let password = self.password(id, config, &place, owner)?;
         repository(id, &place, owner)?
             .open(password.expose())
