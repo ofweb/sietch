@@ -6,8 +6,8 @@ use std::path::Path;
 
 use sietch_catalog::DeviceKey;
 use sietch_config::{Config, Loaded};
-use sietch_proto::{DestinationView, Failure, ListedSnapshot, Response};
-use sietch_repo::{Repo, State};
+use sietch_proto::{DestinationView, DumpFormat, DumpSummary, Failure, ListedSnapshot, Response};
+use sietch_repo::{Dumping, Repo, State};
 use sietch_secrets::Resolver;
 use sietch_types::{DestinationId, DeviceId, PlanId, SecretRef};
 
@@ -385,4 +385,92 @@ pub fn dest_password(
         location: repository(id, &place, owner)?.location(),
         password: password.expose().to_owned(),
     })
+}
+
+/// What `dump` is asked for.
+#[derive(Debug, Clone)]
+pub struct DumpOf {
+    pub snapshot: String,
+    pub path: String,
+    pub format: DumpFormat,
+    /// Whose snapshot; this device's if `None`.
+    pub owner: Option<DeviceId>,
+    pub destination: Option<DestinationId>,
+}
+
+/// Finds what to dump: the snapshot, in this device's repository or
+/// `owner`'s, and the path in it.
+pub fn dumping(paths: &Paths, secrets: &Resolver, of: &DumpOf) -> Result<Dumping, Failure> {
+    let config = loaded(paths)?.config;
+    let (device, key) = this(paths, &config)?;
+    let access = Access {
+        device: &device,
+        key: &key,
+        secrets,
+        home: &paths.home,
+    };
+    let dest = match &of.destination {
+        Some(dest) => dest.clone(),
+        None if config.destination.len() == 1 => {
+            config.destination.keys().next().cloned().expect("one")
+        }
+        None => {
+            return Err(Failure::new(
+                "say which destination the snapshot is in, with --dest",
+            ));
+        }
+    };
+    let owner = of.owner.as_ref().filter(|owner| **owner != device);
+    open(&access, &config, &dest, owner)?
+        .dumping(&of.snapshot, &of.path, of.format)
+        .map_err(|err| crate::failure(format!("can't dump `{}`", of.path), &err))
+}
+
+/// Dumps to the file `to`: written beside it first, so a dump that fails
+/// leaves nothing behind.
+pub fn dump(paths: &Paths, secrets: &Resolver, of: &DumpOf, to: &str) -> Result<Response, Failure> {
+    let to = match to.strip_prefix("~/") {
+        Some(below) => format!("{}/{below}", paths.home),
+        None => to.to_owned(),
+    };
+    let target = Path::new(&to);
+    if !target.is_absolute() {
+        return Err(Failure::new(format!(
+            "the file to dump into must be absolute, not `{to}`"
+        )));
+    }
+    if target.is_dir() {
+        return Err(Failure::new(format!(
+            "{to} is a folder; name the file to write"
+        )));
+    }
+    let dumping = dumping(paths, secrets, of)?;
+    let partial = target.with_file_name(format!(
+        ".{}.sietch-partial",
+        target
+            .file_name()
+            .map_or_else(|| "dump".into(), |n| n.to_string_lossy())
+    ));
+    let written = std::fs::File::create(&partial)
+        .map_err(|err| crate::failure(format!("can't write {}", partial.display()), &err))
+        .and_then(|file| {
+            dumping
+                .write_to(std::io::BufWriter::new(file))
+                .map_err(|err| crate::failure(format!("can't dump `{}`", of.path), &err))
+        })
+        .and_then(|dumped| {
+            std::fs::rename(&partial, target)
+                .map_err(|err| crate::failure(format!("can't write {to}"), &err))?;
+            Ok(dumped)
+        });
+    let dumped = written.inspect_err(|_| {
+        let _ = std::fs::remove_file(&partial);
+    })?;
+    Ok(Response::Dumped(DumpSummary {
+        snapshot: dumped.snapshot,
+        to,
+        format: dumped.format,
+        files: dumped.files,
+        size: dumped.size,
+    }))
 }

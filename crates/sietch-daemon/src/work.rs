@@ -234,9 +234,10 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             plan,
             paths,
             to,
+            overwrite,
             ..
         } => open(input, &loaded, device.as_ref())?
-            .restore(snapshot, plan.as_ref(), paths, Path::new(to))
+            .restore(snapshot, plan.as_ref(), paths, Path::new(to), *overwrite)
             .map(JobResult::Restore)
             .map_err(|err| crate::failure(format!("can't restore `{snapshot}`"), &err)),
     }

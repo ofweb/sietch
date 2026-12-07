@@ -202,6 +202,12 @@ export async function makeWorld(): Promise<World> {
   writeFileSync(join(desk.root, "config/sietch.toml"), config + deskPlans);
   desk.sietch("dest", "init", "nas", "--new-chunker-params");
   desk.write("Documents/desk.txt", "from the desk\n");
+  desk.write("Documents/budget.txt", "rent 900\n");
+  desk.sietch("run", "documents", "--wait");
+  // A second run two hours on: the budget changes, recipes are new.
+  desk.setClock(T + 2 * 3600);
+  desk.write("Documents/budget.txt", "rent 950\nfood 300\n");
+  desk.write("Documents/recipes.txt", "bread\n");
   desk.sietch("run", "documents", "--wait");
   laptop.sync();
   desk.sync();

@@ -31,6 +31,10 @@ pub struct LsArgs {
     /// Another device's catalog [default: this device]
     #[arg(long)]
     device: Option<DeviceId>,
+    /// What this run held, as `sietch runs` numbers it, instead of the
+    /// latest.
+    #[arg(long, conflicts_with = "plan")]
+    run: Option<u64>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -67,6 +71,7 @@ impl LsArgs {
                 .transpose()?,
             plan: self.plan.clone(),
             device: self.device.clone(),
+            run: self.run,
         })
     }
 }

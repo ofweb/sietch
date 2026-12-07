@@ -22,11 +22,16 @@ use std::collections::BTreeMap;
 
 use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, PluginId, SecretRef};
 
-pub use catalog::{CatalogEntry, DestinationSync, DeviceSync, FileVersion};
+pub use catalog::{
+    CatalogEntry, Comparison, DestinationSync, DeviceSync, Difference, FileDifference, FileVersion,
+    RunView,
+};
 pub use changes::Change;
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
 pub use inbox::{InboxItem, InboxView};
-pub use results::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
+pub use results::{
+    BackupSummary, CleanupSummary, DumpFormat, DumpSummary, RestoreSummary, SnapshotInfo,
+};
 #[cfg(feature = "ts")]
 pub use typescript::typescript;
 pub use views::{
@@ -135,7 +140,8 @@ pub enum Request {
     /// Reads every device's new records from the destinations, and writes
     /// this device's.
     Sync,
-    /// What a folder holds in the latest runs, from the catalog.
+    /// What a folder holds in the latest runs, or in one run, from the
+    /// catalog.
     Ls {
         /// Absolute; `/` if not given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +151,44 @@ pub enum Request {
         /// This device if not given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
+        /// What this run held, instead of each plan's latest.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<u64>,
+    },
+    /// A device's runs from the catalog, newest first.
+    Runs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<PlanId>,
+        /// This device if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// What changed below `path` (or in that one file) between two runs of
+    /// a plan, from the catalog.
+    Compare {
+        path: String,
+        from: u64,
+        to: u64,
+        /// This device if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
+    /// Writes a file as it was, or a folder as an archive, to `to` on this
+    /// computer, read from the destination.
+    Dump {
+        /// An id, the start of one, or `latest`.
+        snapshot: String,
+        path: String,
+        /// The file to write: absolute, or below the home folder with `~/`.
+        to: String,
+        #[serde(default)]
+        format: DumpFormat,
+        /// Another device's snapshot, read with the key it gave this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+        /// Where the snapshot is [default: the only destination].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<DestinationId>,
     },
     /// Every version of a path the catalog knows.
     History {
@@ -236,6 +280,9 @@ impl Request {
         "snapshots",
         "sync",
         "ls",
+        "runs",
+        "compare",
+        "dump",
         "history",
         "invite",
         "join",
@@ -268,6 +315,9 @@ impl Request {
             Self::DestPassword { .. } => "dest_password",
             Self::Sync => "sync",
             Self::Ls { .. } => "ls",
+            Self::Runs { .. } => "runs",
+            Self::Compare { .. } => "compare",
+            Self::Dump { .. } => "dump",
             Self::History { .. } => "history",
             Self::Invite { .. } => "invite",
             Self::Join { .. } => "join",
@@ -335,6 +385,12 @@ pub enum Response {
         path: String,
         versions: Vec<FileVersion>,
     },
+    Runs {
+        device: DeviceId,
+        runs: Vec<RunView>,
+    },
+    Compared(Comparison),
+    Dumped(DumpSummary),
     /// An invite's text, to be written to a file and taken to the device.
     Invited {
         device: DeviceId,

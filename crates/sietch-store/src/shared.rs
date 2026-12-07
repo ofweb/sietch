@@ -18,7 +18,7 @@ use sietch_catalog::{
     ChainHash, ContentHash, Current, EncryptionKey, FileChanges, FileKind, Header, Kind, Listed,
     Peer, PublicKey, PublicKeys, Removed, is_checkpoint,
 };
-use sietch_proto::{CatalogEntry, Failure, FileVersion};
+use sietch_proto::{CatalogEntry, Failure, FileVersion, RunView};
 use sietch_sched::History;
 use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
 
@@ -160,6 +160,10 @@ CREATE TABLE pin (
     signing         BLOB    NOT NULL,
     encryption      BLOB    NOT NULL
 );
+",
+    // Browsing a folder as of any run, not only the latest.
+    r"
+CREATE INDEX file_version_parent ON file_version (device, parent);
 ",
 ];
 
@@ -954,30 +958,45 @@ impl Shared {
         folder: &str,
         plan: Option<&PlanId>,
     ) -> Result<Vec<CatalogEntry>, SharedError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT f.plan, f.path, f.kind, f.size, f.mtime, f.since_run, r.started_at
-             FROM file_version f JOIN run r ON r.device = f.device AND r.run = f.since_run
+        let mut stmt = self.conn.prepare(&format!(
+            "{ENTRY_COLUMNS}
              WHERE f.device = ?1 AND f.parent = ?2 AND f.until_run IS NULL
                AND (?3 IS NULL OR f.plan = ?3)
-             ORDER BY f.path, f.plan",
-        )?;
+             ORDER BY f.path, f.plan"
+        ))?;
         let rows = stmt
             .query_map(
                 params![device.as_str(), folder, plan.map(PlanId::as_str)],
-                |row| {
-                    Ok(CatalogEntry {
-                        plan: id(&row.get::<_, String>(0)?)?,
-                        path: row.get(1)?,
-                        kind: file_kind(&row.get::<_, String>(2)?)?,
-                        size: ByteSize::from_bytes(from_sql_u64(row.get(3)?)),
-                        mtime: time(row.get(4)?),
-                        since_run: from_sql_u64(row.get(5)?),
-                        since: UnixTime::from_secs(row.get(6)?),
-                    })
-                },
+                catalog_entry,
             )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// What `device`'s run `run` held directly inside `folder`, sorted by
+    /// path. `None` if there is no such run.
+    pub fn ls_at(
+        &self,
+        device: &DeviceId,
+        folder: &str,
+        run: u64,
+    ) -> Result<Option<Vec<CatalogEntry>>, SharedError> {
+        let Some(at) = self.run(device, run)? else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "{ENTRY_COLUMNS}
+             WHERE f.device = ?1 AND f.parent = ?2 AND f.plan = ?3
+               AND f.since_run <= ?4 AND (f.until_run IS NULL OR f.until_run > ?4)
+             ORDER BY f.path"
+        ))?;
+        let rows = stmt
+            .query_map(
+                params![device.as_str(), folder, at.plan.as_str(), sql_u64(run)],
+                catalog_entry,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(rows))
     }
 
     /// Every version of `path` on `device`, oldest first.
@@ -987,38 +1006,141 @@ impl Shared {
         path: &str,
         plan: Option<&PlanId>,
     ) -> Result<Vec<FileVersion>, SharedError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT f.plan, f.path, f.kind, f.size, f.mtime, f.content, f.since_run, r.started_at,
-                    r.snapshot, f.until_run, u.started_at
-             FROM file_version f
-             JOIN run r ON r.device = f.device AND r.run = f.since_run
-             LEFT JOIN run u ON u.device = f.device AND u.run = f.until_run
+        let mut stmt = self.conn.prepare(&format!(
+            "{VERSION_COLUMNS}
              WHERE f.device = ?1 AND f.path = ?2 AND (?3 IS NULL OR f.plan = ?3)
-             ORDER BY f.since_run, f.plan",
-        )?;
+             ORDER BY f.since_run, f.plan"
+        ))?;
         let rows = stmt
             .query_map(
                 params![device.as_str(), path, plan.map(PlanId::as_str)],
-                |row| {
-                    let content: Option<Vec<u8>> = row.get(5)?;
-                    Ok(FileVersion {
-                        plan: id(&row.get::<_, String>(0)?)?,
-                        path: row.get(1)?,
-                        kind: file_kind(&row.get::<_, String>(2)?)?,
-                        size: ByteSize::from_bytes(from_sql_u64(row.get(3)?)),
-                        mtime: time(row.get(4)?),
-                        content: content.map(hex_string),
-                        since_run: from_sql_u64(row.get(6)?),
-                        since: UnixTime::from_secs(row.get(7)?),
-                        snapshot: row.get(8)?,
-                        until_run: row.get::<_, Option<i64>>(9)?.map(from_sql_u64),
-                        until: time(row.get(10)?),
-                    })
-                },
+                file_version,
             )?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+
+    /// The versions `device`'s run `run` held of `path` and everything
+    /// below it, sorted by path. `None` if there is no such run.
+    pub fn versions_at(
+        &self,
+        device: &DeviceId,
+        run: u64,
+        path: &str,
+    ) -> Result<Option<Vec<FileVersion>>, SharedError> {
+        let Some(at) = self.run(device, run)? else {
+            return Ok(None);
+        };
+        // Below `/` is everything; below `/a` is `/a/...`, not `/ab`.
+        let below = if path == "/" {
+            "/".to_owned()
+        } else {
+            format!("{path}/")
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "{VERSION_COLUMNS}
+             WHERE f.device = ?1 AND f.plan = ?2
+               AND (f.path = ?3 OR substr(f.path, 1, length(?4)) = ?4)
+               AND f.since_run <= ?5 AND (f.until_run IS NULL OR f.until_run > ?5)
+             ORDER BY f.path"
+        ))?;
+        let rows = stmt
+            .query_map(
+                params![device.as_str(), at.plan.as_str(), path, below, sql_u64(run)],
+                file_version,
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(rows))
+    }
+
+    /// `device`'s runs, newest first; only `plan`'s if given.
+    pub fn runs(
+        &self,
+        device: &DeviceId,
+        plan: Option<&PlanId>,
+    ) -> Result<Vec<RunView>, SharedError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{RUN_COLUMNS} WHERE device = ?1 AND (?2 IS NULL OR plan = ?2) ORDER BY run DESC"
+        ))?;
+        let rows = stmt
+            .query_map(params![device.as_str(), plan.map(PlanId::as_str)], run_view)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// One of `device`'s runs.
+    pub fn run(&self, device: &DeviceId, run: u64) -> Result<Option<RunView>, SharedError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("{RUN_COLUMNS} WHERE device = ?1 AND run = ?2"),
+                params![device.as_str(), sql_u64(run)],
+                run_view,
+            )
+            .optional()?)
+    }
+}
+
+const ENTRY_COLUMNS: &str =
+    "SELECT f.plan, f.path, f.kind, f.size, f.mtime, f.since_run, r.started_at, r.destination
+     FROM file_version f JOIN run r ON r.device = f.device AND r.run = f.since_run";
+
+fn catalog_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogEntry> {
+    Ok(CatalogEntry {
+        plan: id(&row.get::<_, String>(0)?)?,
+        destination: id(&row.get::<_, String>(7)?)?,
+        path: row.get(1)?,
+        kind: file_kind(&row.get::<_, String>(2)?)?,
+        size: ByteSize::from_bytes(from_sql_u64(row.get(3)?)),
+        mtime: time(row.get(4)?),
+        since_run: from_sql_u64(row.get(5)?),
+        since: UnixTime::from_secs(row.get(6)?),
+    })
+}
+
+const VERSION_COLUMNS: &str =
+    "SELECT f.plan, f.path, f.kind, f.size, f.mtime, f.content, f.since_run, r.started_at,
+            r.snapshot, f.until_run, u.started_at, r.destination
+     FROM file_version f
+     JOIN run r ON r.device = f.device AND r.run = f.since_run
+     LEFT JOIN run u ON u.device = f.device AND u.run = f.until_run";
+
+fn file_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileVersion> {
+    let content: Option<Vec<u8>> = row.get(5)?;
+    Ok(FileVersion {
+        plan: id(&row.get::<_, String>(0)?)?,
+        path: row.get(1)?,
+        kind: file_kind(&row.get::<_, String>(2)?)?,
+        size: ByteSize::from_bytes(from_sql_u64(row.get(3)?)),
+        mtime: time(row.get(4)?),
+        content: content.map(hex_string),
+        since_run: from_sql_u64(row.get(6)?),
+        since: UnixTime::from_secs(row.get(7)?),
+        snapshot: row.get(8)?,
+        destination: id(&row.get::<_, String>(11)?)?,
+        until_run: row.get::<_, Option<i64>>(9)?.map(from_sql_u64),
+        until: time(row.get(10)?),
+    })
+}
+
+const RUN_COLUMNS: &str = "SELECT run, plan, destination, snapshot, started_at, finished_at,
+            outcome, files, bytes, files_new, files_changed, files_removed FROM run";
+
+fn run_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunView> {
+    Ok(RunView {
+        run: from_sql_u64(row.get(0)?),
+        plan: id(&row.get::<_, String>(1)?)?,
+        destination: id(&row.get::<_, String>(2)?)?,
+        snapshot: row.get(3)?,
+        started_at: UnixTime::from_secs(row.get(4)?),
+        finished_at: UnixTime::from_secs(row.get(5)?),
+        partial: row.get::<_, String>(6)? == "partial",
+        files: from_sql_u64(row.get(7)?),
+        size: ByteSize::from_bytes(from_sql_u64(row.get(8)?)),
+        files_new: from_sql_u64(row.get(9)?),
+        files_changed: from_sql_u64(row.get(10)?),
+        files_removed: from_sql_u64(row.get(11)?),
+    })
 }
 
 fn hex_string(bytes: Vec<u8>) -> String {
@@ -1632,6 +1754,58 @@ mod tests {
             .unwrap();
         assert_eq!(status.last_success, Some(UnixTime::from_secs(T + 3600)));
         assert_eq!(status.last_run, Some(2));
+    }
+
+    #[test]
+    fn any_run_can_be_browsed_and_compared() {
+        let mut laptop = new_device("laptop");
+        let laptop_id = device("laptop");
+        run(
+            &mut laptop,
+            T,
+            vec![folder("/d"), file("/d/a", b"1"), file("/d/b", b"2")],
+        );
+        run(
+            &mut laptop,
+            T + 3600,
+            vec![
+                folder("/d"),
+                file("/d/a", b"changed"),
+                file("/d/c", b"3"),
+                file("/dx", b"beside, not below"),
+            ],
+        );
+
+        let runs = laptop.runs(&laptop_id, None).unwrap();
+        let numbers: Vec<_> = runs.iter().map(|r| r.run).collect();
+        assert_eq!(numbers, [2, 1], "newest first");
+        assert_eq!(runs[1].started_at, UnixTime::from_secs(T));
+        assert_eq!(runs[1].snapshot, format!("snap{T}"));
+        assert!(
+            laptop
+                .runs(&laptop_id, Some(&plan("other")))
+                .unwrap()
+                .is_empty()
+        );
+
+        let names = |entries: Vec<CatalogEntry>| -> Vec<String> {
+            entries.into_iter().map(|e| e.path).collect()
+        };
+        let first = laptop.ls_at(&laptop_id, "/d", 1).unwrap().unwrap();
+        assert_eq!(names(first), ["/d/a", "/d/b"]);
+        let second = laptop.ls_at(&laptop_id, "/d", 2).unwrap().unwrap();
+        assert_eq!(names(second), ["/d/a", "/d/c"]);
+        assert_eq!(laptop.ls_at(&laptop_id, "/d", 3).unwrap(), None);
+
+        let below = laptop.versions_at(&laptop_id, 2, "/d").unwrap().unwrap();
+        let paths: Vec<_> = below.iter().map(|v| v.path.as_str()).collect();
+        assert_eq!(paths, ["/d", "/d/a", "/d/c"], "not `/dx`");
+        let everything = laptop.versions_at(&laptop_id, 2, "/").unwrap().unwrap();
+        assert_eq!(everything.len(), 4);
+        let one = laptop.versions_at(&laptop_id, 1, "/d/a").unwrap().unwrap();
+        assert_eq!(one.len(), 1);
+        assert_ne!(one[0].content, below[1].content, "the first run's `/d/a`");
+        assert_eq!(one[0].destination.as_str(), runs[1].destination.as_str());
     }
 
     #[test]

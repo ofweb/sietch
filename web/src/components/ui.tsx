@@ -30,6 +30,8 @@ type IconName =
   | "clock"
   | "laptop"
   | "folder"
+  | "file"
+  | "download"
   | "cloud";
 
 const paths: Record<IconName, ReactNode> = {
@@ -100,6 +102,18 @@ const paths: Record<IconName, ReactNode> = {
   ),
   folder: <path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />,
   cloud: <path d="M7 18a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 8z" />,
+  file: (
+    <>
+      <path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+      <path d="M14 3v4h4" />
+    </>
+  ),
+  download: (
+    <>
+      <path d="M12 4v11M7 10l5 5 5-5" />
+      <path d="M5 20h14" />
+    </>
+  ),
 };
 
 export function Icon({ name, label }: { name: IconName; label?: string }) {

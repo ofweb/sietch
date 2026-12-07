@@ -47,8 +47,10 @@ impl Repo {
 
     /// Restores `paths` (all of the snapshot if none) from the snapshot
     /// `which` (an id, a unique id prefix, or `latest`, of `plan` if given)
-    /// into `to`, each at its full original path below it. `to` must be
-    /// empty or not exist yet, so nothing is overwritten.
+    /// into `to`, each at its full original path below it. Unless
+    /// `overwrite`, `to` must be empty or not exist yet, so nothing is
+    /// overwritten; with it, files that differ are replaced and nothing
+    /// else is removed.
     ///
     /// Contents, modification times, modes and symlinks are restored;
     /// ownership isn't, so the files belong to whoever restores them.
@@ -58,9 +60,10 @@ impl Repo {
         plan: Option<&PlanId>,
         paths: &[String],
         to: &Path,
+        overwrite: bool,
     ) -> Result<RestoreSummary, RepoError> {
         let not_empty = std::fs::read_dir(to).map(|mut dir| dir.next().is_some());
-        if matches!(not_empty, Ok(true)) {
+        if !overwrite && matches!(not_empty, Ok(true)) {
             return Err(RepoError::TargetNotEmpty(to.to_path_buf()));
         }
         let snap = self
@@ -175,7 +178,7 @@ mod tests {
         let summary = dest
             .open("pw")
             .unwrap()
-            .restore("latest", Some(&plan), &[], &to)
+            .restore("latest", Some(&plan), &[], &to, false)
             .unwrap();
         assert_eq!(
             summary.files, 2,
@@ -208,6 +211,7 @@ mod tests {
                 None,
                 &[format!("{src_str}/taxes/scan.pdf")],
                 &one,
+                false,
             )
             .unwrap();
         let scan = one
@@ -219,14 +223,14 @@ mod tests {
         let err = dest
             .open("pw")
             .unwrap()
-            .restore("latest", None, &[], &to)
+            .restore("latest", None, &[], &to, false)
             .err()
             .unwrap();
         assert!(matches!(err, RepoError::TargetNotEmpty(_)), "{err}");
         let err = dest
             .open("pw")
             .unwrap()
-            .restore("latest", Some(&other), &[], &dir.path().join("x"))
+            .restore("latest", Some(&other), &[], &dir.path().join("x"), false)
             .err()
             .unwrap();
         assert!(matches!(err, RepoError::NoSnapshot(_)), "{err}");

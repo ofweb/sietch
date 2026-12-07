@@ -7,13 +7,23 @@ export type Blocked = { "reason": "paused" } | { "reason": "limit" } | { "reason
 
 export type ByteSize = number;
 
-export type CatalogEntry = { plan: PlanId, path: string, kind: FileKind, size: ByteSize, mtime?: UnixTime | null, 
+export type CatalogEntry = { plan: PlanId, 
+/**
+ * Where the run that backed this version up went.
+ */
+destination: DestinationId, path: string, kind: FileKind, size: ByteSize, mtime?: UnixTime | null, 
 /**
  * The run this version was first backed up in, and when it started.
  */
 since_run: number, since: UnixTime, };
 
 export type Change = { "change": "status" } | { "change": "queue" } | { "change": "devices" } | { "change": "destinations" } | { "change": "config" } | { "change": "progress", job: JobId, progress: ProgressView, } | { "change": "lagged" };
+
+export type Comparison = { device: DeviceId, path: string, from: RunView, to: RunView, 
+/**
+ * Sorted by path.
+ */
+differences: Array<FileDifference>, };
 
 export type Conditions = { ac_power: boolean | null, metered: boolean | null, };
 
@@ -124,11 +134,23 @@ export type DevicesView = { now: UnixTime, devices: Array<DeviceView>,
  */
 invited?: Array<DeviceId>, };
 
+export type Difference = "added" | "removed" | "changed";
+
+export type DumpFormat = "auto" | "raw" | "zip" | "tar";
+
+export type DumpSummary = { snapshot: string, to: string, format: DumpFormat, files: number, 
+/**
+ * The files' size, before any archive around them.
+ */
+size: ByteSize, };
+
 export type Envelope = { protocol: number, request: Request, };
 
 export type Event = { "event": "queued", job: JobId, already_waiting: boolean, } | { "event": "started", job: JobId, } | { "event": "progress", job: JobId, progress: ProgressView, };
 
 export type Failure = { message: string, causes?: Array<string>, };
+
+export type FileDifference = { path: string, difference: Difference, before?: FileVersion | null, after?: FileVersion | null, };
 
 export type FileKind = "file" | "dir" | "symlink" | "other";
 
@@ -138,9 +160,9 @@ export type FileVersion = { plan: PlanId, path: string, kind: FileKind, size: By
  */
 content?: string | null, since_run: number, since: UnixTime, 
 /**
- * The snapshot of the run it was first backed up in.
+ * The snapshot of the run it was first backed up in, and where it is.
  */
-snapshot: string, 
+snapshot: string, destination: DestinationId, 
 /**
  * The run that no longer had it, unchanged; `None` while it's current.
  */
@@ -162,7 +184,12 @@ export type JobKind = { "kind": "run", plan: PlanId, } | { "kind": "cleanup", pl
  * Whose snapshot: another device's, read with the key it sealed
  * for this one. This device's if not given.
  */
-device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | null, paths?: Array<string>, to: string, };
+device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | null, paths?: Array<string>, to: string, 
+/**
+ * Write into a folder that isn't empty, over the files there: `/`
+ * with this restores in place.
+ */
+overwrite?: boolean, };
 
 export type JobPriority = "urgent" | "normal" | "background";
 
@@ -191,7 +218,12 @@ cancelling?: boolean, created_at: UnixTime, started_at?: UnixTime | null, finish
  * Whose snapshot: another device's, read with the key it sealed
  * for this one. This device's if not given.
  */
-device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | null, paths?: Array<string>, to: string, });
+device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | null, paths?: Array<string>, to: string, 
+/**
+ * Write into a folder that isn't empty, over the files there: `/`
+ * with this restores in place.
+ */
+overwrite?: boolean, });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 
@@ -287,7 +319,35 @@ path?: string | null, plan?: PlanId | null,
 /**
  * This device if not given.
  */
-device?: DeviceId | null, } | { "request": "history", path: string, plan?: PlanId | null, device?: DeviceId | null, } | { "request": "invite", device: DeviceId, } | { "request": "join", 
+device?: DeviceId | null, 
+/**
+ * What this run held, instead of each plan's latest.
+ */
+run?: number | null, } | { "request": "runs", plan?: PlanId | null, 
+/**
+ * This device if not given.
+ */
+device?: DeviceId | null, } | { "request": "compare", path: string, from: number, to: number, 
+/**
+ * This device if not given.
+ */
+device?: DeviceId | null, } | { "request": "dump", 
+/**
+ * An id, the start of one, or `latest`.
+ */
+snapshot: string, path: string, 
+/**
+ * The file to write: absolute, or below the home folder with `~/`.
+ */
+to: string, format: DumpFormat, 
+/**
+ * Another device's snapshot, read with the key it gave this one.
+ */
+device?: DeviceId | null, 
+/**
+ * Where the snapshot is [default: the only destination].
+ */
+destination?: DestinationId | null, } | { "request": "history", path: string, plan?: PlanId | null, device?: DeviceId | null, } | { "request": "invite", device: DeviceId, } | { "request": "join", 
 /**
  * The invite's text, as `sietch invite` wrote it.
  */
@@ -324,7 +384,7 @@ chunker_params_from?: DestinationId | null, } | { "response": "config_changed", 
  * Destinations that couldn't be read; the others' snapshots are
  * still listed.
  */
-problems?: Array<Failure>, } | { "response": "synced", destinations: Array<DestinationSync>, } | { "response": "listing", device: DeviceId, path: string, entries: Array<CatalogEntry>, } | { "response": "history", device: DeviceId, path: string, versions: Array<FileVersion>, } | { "response": "invited", device: DeviceId, invite: string, } | { "response": "joined", device: DeviceId, inviter: DeviceId, file: string, } | { "response": "password", destination: DestinationId, device: DeviceId, 
+problems?: Array<Failure>, } | { "response": "synced", destinations: Array<DestinationSync>, } | { "response": "listing", device: DeviceId, path: string, entries: Array<CatalogEntry>, } | { "response": "history", device: DeviceId, path: string, versions: Array<FileVersion>, } | { "response": "runs", device: DeviceId, runs: Array<RunView>, } | { "response": "compared" } & Comparison | { "response": "dumped" } & DumpSummary | { "response": "invited", device: DeviceId, invite: string, } | { "response": "joined", device: DeviceId, inviter: DeviceId, file: string, } | { "response": "password", destination: DestinationId, device: DeviceId, 
 /**
  * Where the repository is, for `restic -r`.
  */
@@ -359,6 +419,17 @@ vanished: number,
  * Paths that couldn't be read for another reason.
  */
 errors: number, };
+
+export type RunView = { 
+/**
+ * The run's number: each device's runs count up from 1, across its
+ * plans.
+ */
+run: number, plan: PlanId, destination: DestinationId, snapshot: string, started_at: UnixTime, finished_at: UnixTime, 
+/**
+ * Some files couldn't be read, so the snapshot is without them.
+ */
+partial?: boolean, files: number, size: ByteSize, files_new: number, files_changed: number, files_removed: number, };
 
 export type SecretRef = string;
 

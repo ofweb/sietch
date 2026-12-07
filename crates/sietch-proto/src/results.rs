@@ -54,6 +54,32 @@ pub struct RestoreSummary {
     pub size: ByteSize,
 }
 
+/// How `dump` writes what it reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DumpFormat {
+    /// A file as it is, a folder as a zip.
+    #[default]
+    Auto,
+    /// A file's contents; a folder can't be.
+    Raw,
+    Zip,
+    Tar,
+}
+
+/// What `dump` wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DumpSummary {
+    pub snapshot: String,
+    pub to: String,
+    pub format: DumpFormat,
+    pub files: u64,
+    /// The files' size, before any archive around them.
+    pub size: ByteSize,
+}
+
 /// How a cleanup went, or would go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

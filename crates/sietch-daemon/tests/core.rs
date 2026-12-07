@@ -683,6 +683,7 @@ fn jobs_asked_for_are_checked() {
         destination: None,
         paths: vec![],
         to: to.into(),
+        overwrite: false,
     };
     assert_eq!(
         refused(&mut core, restore("/tmp/x")),
@@ -698,6 +699,7 @@ fn jobs_asked_for_are_checked() {
                 destination: None,
                 paths: vec![],
                 to: "/tmp/x".into(),
+                overwrite: false,
             },
             priority: None,
             wait: false,

@@ -16,6 +16,7 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 bytes = "1.11"
+http-body = "1.0"
 # Records: pure-Rust crypto, so `sietch-catalog` still builds for wasm32.
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 ed25519-dalek = "3.0"
@@ -40,6 +41,9 @@ regex = { version = "1.13", default-features = false, features = ["std", "perf",
 # Pinned exactly: repositories must stay readable by plain restic (ADR 0005),
 # so every rustic update is a deliberate, tested change.
 rustic_core = "=0.14.0"
+# `sietch dump`: a folder as a zip (deflate only) or a tar.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tar = { version = "0.4.46", default-features = false }
 sd-notify = "0.5"
 listenfd = "1.0"
 zbus = { version = "6.6", default-features = false, features = ["tokio"] }

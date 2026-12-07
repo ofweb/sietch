@@ -23,3 +23,4 @@ four-digit number and add a row to the index below.
 | [0011](0011-devices-and-read-keys.md) | Devices, pairing and read keys | accepted | 2026-12-07 |
 | [0012](0012-google-drive.md) | Google Drive as a destination | accepted | 2026-12-07 |
 | [0013](0013-web-ui-api-and-sign-in.md) | The web UI's API, sign-in and live updates | accepted | 2026-12-07 |
+| [0014](0014-getting-things-back.md) | Browsing runs, comparing, downloading and restoring in place | accepted | 2026-12-07 |

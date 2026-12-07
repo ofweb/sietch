@@ -58,6 +58,10 @@ pub enum RepoError {
     NotInSnapshot(String),
     #[error("{} isn't empty; restore into a new or empty folder", .0.display())]
     TargetNotEmpty(std::path::PathBuf),
+    #[error("`{0}` is a folder: dump it as a zip or a tar")]
+    FolderAsRaw(String),
+    #[error("can't write what's dumped: {0}")]
+    Output(String),
     #[error(
         "the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly"
     )]

@@ -3,6 +3,7 @@ import { Devices } from "./pages/Devices";
 import { Destinations } from "./pages/Destinations";
 import { Inbox } from "./pages/Inbox";
 import { Overview } from "./pages/Overview";
+import { Files } from "./pages/Files";
 import { Queue } from "./pages/Queue";
 import { Setup } from "./pages/Setup";
 import { SignedOut } from "./pages/SignedOut";
@@ -24,6 +25,7 @@ export function App() {
       inbox={inbox.data?.items.length ?? 0}
     >
       {page === "/" && <Overview />}
+      {page === "/files" && <Files />}
       {page === "/queue" && <Queue />}
       {page === "/inbox" && <Inbox />}
       {page === "/devices" && <Devices />}

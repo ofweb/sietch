@@ -9,6 +9,7 @@ import { Icon, Logo } from "./ui";
 
 const nav: { to: Page; label: string; icon: Parameters<typeof Icon>[0]["name"] }[] = [
   { to: "/", label: "Overview", icon: "home" },
+  { to: "/files", label: "Files", icon: "folder" },
   { to: "/queue", label: "Queue", icon: "queue" },
   { to: "/inbox", label: "Inbox", icon: "inbox" },
   { to: "/devices", label: "Devices", icon: "devices" },
