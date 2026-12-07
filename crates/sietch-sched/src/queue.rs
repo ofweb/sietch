@@ -2,7 +2,7 @@
 //! what starts next.
 
 use serde::{Deserialize, Serialize};
-use sietch_types::{DestinationId, JobId, JobPriority, PlanId};
+use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId};
 
 use crate::Unmet;
 
@@ -12,9 +12,16 @@ use crate::Unmet;
 pub enum JobKind {
     /// Back up a plan.
     Run { plan: PlanId },
-    /// Apply a plan's retention.
+    /// Apply a plan's retention to its snapshots from one device.
     Cleanup {
         plan: PlanId,
+        /// Whose plan: another device's, on the setup's administrator. This
+        /// device's if not given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+        /// Filled in when the job is queued, for another device's plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<DestinationId>,
         #[serde(default)]
         dry_run: bool,
     },
@@ -403,6 +410,8 @@ mod tests {
                 JobId::new(id),
                 JobKind::Cleanup {
                     plan: plan("a"),
+                    device: None,
+                    destination: None,
                     dry_run,
                 },
                 Normal,

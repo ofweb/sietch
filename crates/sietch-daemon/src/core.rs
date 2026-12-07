@@ -12,7 +12,7 @@ use sietch_proto::{
     Request, Response, StatusView,
 };
 use sietch_sched::{
-    Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run,
+    Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run, plan_is_stale,
 };
 use sietch_secrets::Resolver;
 use sietch_store::{JobRecord, Outcome, PlanOutcome, PlanStatus, Shared, SharedError, Store};
@@ -25,6 +25,7 @@ use crate::records::{self, RecordsCache, RecordsPass, RecordsReport};
 use crate::runner::{Runner, WorkOrder};
 use crate::{Paths, config};
 
+mod cleanup;
 mod setup;
 
 /// How many finished jobs the queue view shows.
@@ -374,6 +375,11 @@ impl<H: Host, R: Runner> Core<H, R> {
                 eprintln!("{}", failure.one_line());
             }
         }
+        if self.knows_own_records()
+            && let Err(failure) = self.enqueue_member_cleanups(now)
+        {
+            eprintln!("{}", failure.one_line());
+        }
         self.start_jobs();
     }
 
@@ -423,6 +429,10 @@ impl<H: Host, R: Runner> Core<H, R> {
     /// The destination a job uses, so two jobs never write to one at once.
     fn destination_of(loaded: Option<&Loaded>, job: &Job) -> Option<DestinationId> {
         match &job.kind {
+            JobKind::Cleanup {
+                destination: Some(destination),
+                ..
+            } => Some(destination.clone()),
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .map(|p| p.destination.clone()),
@@ -432,6 +442,10 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     fn unmet_for(loaded: Option<&Loaded>, conditions: Conditions, job: &Job) -> Option<Unmet> {
         match &job.kind {
+            // Another device's plan: its conditions are about that device.
+            JobKind::Cleanup {
+                device: Some(_), ..
+            } => None,
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .and_then(|p| p.when.unmet(conditions)),
@@ -490,6 +504,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             destination,
             password: dest.password.clone(),
             now,
+            retention: self.cleanup_retention(&job.kind)?,
         })
     }
 
@@ -553,13 +568,17 @@ impl<H: Host, R: Runner> Core<H, R> {
                     .as_ref()
                     .and_then(|l| l.config.plan.get(plan).cloned());
                 let last_cleanup = self.plan_status(plan).ok().and_then(|s| s.last_cleanup);
+                let may_clean_up = matches!(self.other_administrator(), Ok(None));
                 if succeeded
+                    && may_clean_up
                     && let Some(config) = config
                     && config.retention.is_some()
                     && cleanup_due(last_cleanup, now)
                 {
                     let cleanup = JobKind::Cleanup {
                         plan: plan.clone(),
+                        device: None,
+                        destination: None,
                         dry_run: false,
                     };
                     if let Err(failure) = self.enqueue(cleanup, config.priority) {
@@ -569,12 +588,15 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
             JobKind::Cleanup {
                 plan,
+                device,
                 dry_run: false,
+                ..
             } if succeeded => {
-                if let Err(err) = self
-                    .shared
-                    .commit(now, |writer| writer.plan_cleaned_up(plan, now))
-                {
+                let committed = self.shared.commit(now, |writer| match device {
+                    Some(member) => writer.member_cleaned_up(member, plan, now),
+                    None => writer.plan_cleaned_up(plan, now),
+                });
+                if let Err(err) = committed {
                     eprintln!("{}", shared_failed(&err).one_line());
                 }
             }
@@ -683,6 +705,7 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     fn status(&self) -> Result<StatusView, Failure> {
         let tz = self.host.time_zone();
+        let now = self.host.now();
         let mut plans = Vec::new();
         if let Some(loaded) = &self.config.loaded {
             for (plan, config) in &loaded.config.plan {
@@ -710,13 +733,17 @@ impl<H: Host, R: Runner> Core<H, R> {
                     next: next_run(config.schedule, record.history, &tz),
                     job,
                     last_error,
+                    stale: plan_is_stale(config.schedule, record.last_success, &tz, now),
                 });
             }
         }
         Ok(StatusView {
-            now: self.host.now(),
+            now,
             device: self.shared.device().clone(),
             reading_own_records: !self.knows_own_records(),
+            other_device: false,
+            seen_at: None,
+            stale: false,
             paused: self.queue.is_paused(),
             conditions: self.host.conditions(),
             plans,
@@ -737,16 +764,12 @@ impl<H: Host, R: Runner> Core<H, R> {
         };
         match kind {
             JobKind::Run { ref plan } => Ok((kind.clone(), plan_of(plan)?.priority)),
-            JobKind::Cleanup { ref plan, .. } => {
-                let plan_config = plan_of(plan)?;
-                if plan_config.retention.is_none() {
-                    return Err(Failure::new(format!(
-                        "plan `{plan}` has no retention, so cleanup would remove nothing; add \
-                         one, like `retention = {{ daily = 7, weekly = 4 }}`"
-                    )));
-                }
-                Ok((kind.clone(), plan_config.priority))
-            }
+            JobKind::Cleanup {
+                plan,
+                device,
+                dry_run,
+                ..
+            } => self.checked_cleanup(plan, device, dry_run),
             JobKind::Restore {
                 snapshot,
                 plan,
@@ -823,7 +846,11 @@ impl<H: Host, R: Runner> Core<H, R> {
     fn answer(&mut self, request: Request, reply: &Replier) -> Result<Option<Response>, Failure> {
         let queue_failed = |err: sietch_sched::QueueError| Failure::new(err.to_string());
         match request {
-            Request::Status => self.status().map(|s| Some(Response::Status(s))),
+            Request::Status { device } => match self.other_device(device) {
+                None => self.status(),
+                Some(device) => self.remote_status(device),
+            }
+            .map(|s| Some(Response::Status(s))),
             Request::Queue => self.queue_view().map(|q| Some(Response::Queue(q))),
             Request::Enqueue {
                 job,

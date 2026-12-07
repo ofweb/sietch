@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use sietch_catalog::PublicKey;
 use sietch_config::{Config, DestinationConfig, INVITE_VERSION, Invite};
-use sietch_proto::{ConfigFileView, ConfigView, DeviceView, DevicesView, Failure, Response};
+use sietch_proto::{
+    ConfigFileView, ConfigView, DeviceView, DevicesView, Failure, PlanView, Response, StatusView,
+};
 use sietch_types::{DestinationId, DeviceId, Role, SecretRef, UnixTime};
 
 use super::{Core, shared_failed};
@@ -310,7 +312,7 @@ impl<H: Host, R: Runner> Core<H, R> {
     }
 
     /// Whose config a request is about: `None` for this device's own.
-    fn other_device(&self, device: Option<DeviceId>) -> Option<DeviceId> {
+    pub(super) fn other_device(&self, device: Option<DeviceId>) -> Option<DeviceId> {
         device.filter(|device| device != self.shared.device())
     }
 
@@ -414,6 +416,62 @@ impl<H: Host, R: Runner> Core<H, R> {
         self.start_records(Vec::new());
         Ok(Response::ConfigChanged {
             file: format!("{path} of `{device}`"),
+        })
+    }
+
+    /// Another device's plans, as its records and settings say.
+    pub(super) fn remote_status(&self, device: DeviceId) -> Result<StatusView, Failure> {
+        let now = self.host.now();
+        let tz = self.host.time_zone();
+        let seen_at = self
+            .shared
+            .device_statuses()
+            .map_err(|e| shared_failed(&e))?
+            .into_iter()
+            .find(|status| status.device == device)
+            .map(|status| status.seen_at);
+        let Some(config) = self.device_config(&device) else {
+            return Err(Failure::new(if seen_at.is_some() {
+                format!("`{device}` hasn't published its settings yet")
+            } else {
+                format!("nothing has been heard from `{device}`; `sietch devices` lists the setup")
+            }));
+        };
+        let mut plans = Vec::new();
+        for (plan, plan_config) in &config.plan {
+            let status = self
+                .shared
+                .plan_status(&device, plan)
+                .map_err(|e| shared_failed(&e))?;
+            plans.push(PlanView {
+                plan: plan.clone(),
+                destination: plan_config.destination.clone(),
+                schedule: plan_config.schedule.to_string(),
+                last_attempt: status.history.last_attempt,
+                last_success: status.last_success,
+                failures: status.history.failures,
+                next: sietch_sched::next_run(plan_config.schedule, status.history, &tz),
+                job: None,
+                last_error: status.error,
+                stale: sietch_sched::plan_is_stale(
+                    plan_config.schedule,
+                    status.last_success,
+                    &tz,
+                    now,
+                ),
+            });
+        }
+        Ok(StatusView {
+            now,
+            device,
+            reading_own_records: false,
+            other_device: true,
+            stale: seen_at.is_some_and(|seen| sietch_sched::device_is_stale(seen, now)),
+            seen_at,
+            paused: false,
+            conditions: sietch_sched::Conditions::default(),
+            plans,
+            config_problem: None,
         })
     }
 

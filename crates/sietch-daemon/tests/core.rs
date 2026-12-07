@@ -199,7 +199,7 @@ fn answer(core: &mut Core<FakeHost, FakeRunner>, request: Request) -> Response {
 }
 
 fn status(core: &mut Core<FakeHost, FakeRunner>) -> StatusView {
-    match answer(core, Request::Status) {
+    match answer(core, Request::Status { device: None }) {
         Response::Status(status) => status,
         other => panic!("{other:?}"),
     }
@@ -671,6 +671,8 @@ fn jobs_asked_for_are_checked() {
             &mut core,
             JobKind::Cleanup {
                 plan: plan("photos"),
+                device: None,
+                destination: None,
                 dry_run: true
             }
         )

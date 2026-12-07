@@ -13,6 +13,9 @@ use crate::{CliError, Env};
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
+    /// Another device's status, as its records say, even while it's off.
+    #[arg(long)]
+    pub device: Option<sietch_types::DeviceId>,
     /// Print JSON instead of text.
     #[arg(long)]
     pub json: bool,
@@ -58,8 +61,10 @@ pub fn waiting_because(job: &JobView) -> String {
 }
 
 impl StatusArgs {
-    pub const fn request(&self) -> Request {
-        Request::Status
+    pub fn request(&self) -> Request {
+        Request::Status {
+            device: self.device.clone(),
+        }
     }
 }
 
@@ -75,6 +80,24 @@ pub fn run(env: &Env, args: &StatusArgs) -> Result<(), Exn<CliError>> {
         eprintln!("warning: {}", problem.message);
         for cause in &problem.causes {
             eprintln!("  {cause}");
+        }
+    }
+    if status.other_device {
+        match status.seen_at {
+            Some(seen) if status.stale => println!(
+                "Device `{}` was last heard from {}: it may be off, or broken.",
+                status.device,
+                relative(seen, status.now)
+            ),
+            Some(seen) => println!(
+                "Device `{}`, as of its record from {}.",
+                status.device,
+                relative(seen, status.now)
+            ),
+            None => println!(
+                "Nothing has been heard from device `{}` yet.",
+                status.device
+            ),
         }
     }
     if status.paused {
@@ -121,6 +144,9 @@ pub fn run(env: &Env, args: &StatusArgs) -> Result<(), Exn<CliError>> {
                 None => "running".to_owned(),
             },
             Some(job) => waiting_because(job),
+            None if plan.stale && plan.last_error.is_none() => {
+                "stale: no backup for over a day past due".to_owned()
+            }
             None => match &plan.last_error {
                 Some(error) => format!(
                     "failed {} time{}: {}",

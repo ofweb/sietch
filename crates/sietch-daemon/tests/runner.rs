@@ -41,6 +41,7 @@ fn order(id: u64) -> WorkOrder {
         destination: DestinationId::new("nas").unwrap(),
         password: SecretRef::new("env://SIETCH_TEST_RUNNER_PW").unwrap(),
         now: UnixTime::from_secs(0),
+        retention: None,
     }
 }
 

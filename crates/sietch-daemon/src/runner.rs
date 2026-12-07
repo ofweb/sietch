@@ -8,7 +8,7 @@ use std::sync::Arc;
 use sietch_proto::Failure;
 use sietch_sched::Job;
 use sietch_secrets::Resolver;
-use sietch_types::{DestinationId, DeviceId, JobId, SecretRef, UnixTime};
+use sietch_types::{DestinationId, DeviceId, JobId, Retention, SecretRef, UnixTime};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
@@ -25,6 +25,9 @@ pub struct WorkOrder {
     pub destination: DestinationId,
     pub password: SecretRef,
     pub now: UnixTime,
+    /// For another device's cleanup: its plan's retention, from its
+    /// settings.
+    pub retention: Option<Retention>,
 }
 
 /// Runs jobs off the core. When a job ends, the runner sends
@@ -111,6 +114,7 @@ impl Worker {
             destination: order.destination.clone(),
             password: password.expose().to_owned(),
             now: order.now,
+            retention: order.retention,
             config_dir: self.paths.config_dir,
             home: self.paths.home,
             data_dir: self.paths.data_dir,

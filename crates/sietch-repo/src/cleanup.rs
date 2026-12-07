@@ -1,9 +1,7 @@
 //! Cleanup: removing the snapshots a plan's retention doesn't keep, then the
 //! data only they used.
 
-use std::collections::BTreeMap;
-
-use rustic_core::{KeepOptions, PruneOptions, repofile::SnapshotFile};
+use rustic_core::{KeepOptions, PruneOptions};
 use sietch_proto::CleanupSummary;
 use sietch_types::{ByteSize, PlanId, Retention, UnixTime};
 
@@ -24,13 +22,15 @@ fn keep_options(retention: &Retention) -> KeepOptions {
 }
 
 impl Repo {
-    /// Removes `plan`'s snapshots that `retention` doesn't keep, judged at
-    /// `now`, each host's snapshots on their own. Then the data only they
+    /// Removes `plan`'s snapshots from `host` that `retention` doesn't
+    /// keep, judged at `now`; other devices' snapshots of a plan with the
+    /// same name are theirs to clean up. Then the data only they
     /// used is marked, and data marked a day ago deleted: rustic's
     /// two-phase prune, safe while other devices back up (ADR 0005).
     pub fn cleanup(
         self,
         plan: &PlanId,
+        host: &str,
         retention: &Retention,
         now: UnixTime,
         dry_run: bool,
@@ -41,12 +41,10 @@ impl Repo {
         let now = crate::backup::time_of(now)?;
         let snapshots = self
             .rustic_ref()
-            .get_matching_snapshots(|snap| plan_of(snap).as_ref() == Some(plan))
+            .get_matching_snapshots(|snap| {
+                plan_of(snap).as_ref() == Some(plan) && snap.hostname == host
+            })
             .map_err(|err| self.error(&err))?;
-        let mut by_host: BTreeMap<String, Vec<SnapshotFile>> = BTreeMap::new();
-        for snap in snapshots {
-            by_host.entry(snap.hostname.clone()).or_default().push(snap);
-        }
         let keep = keep_options(retention);
         let mut summary = CleanupSummary {
             kept: Vec::new(),
@@ -56,14 +54,15 @@ impl Repo {
             dry_run,
         };
         let mut remove = Vec::new();
-        for snaps in by_host.into_values() {
-            for judged in keep.apply(snaps, &now).map_err(|err| self.error(&err))? {
-                if judged.keep {
-                    summary.kept.push(info(&judged.snapshot));
-                } else {
-                    remove.push(judged.snapshot.id);
-                    summary.removed.push(info(&judged.snapshot));
-                }
+        for judged in keep
+            .apply(snapshots, &now)
+            .map_err(|err| self.error(&err))?
+        {
+            if judged.keep {
+                summary.kept.push(info(&judged.snapshot));
+            } else {
+                remove.push(judged.snapshot.id);
+                summary.removed.push(info(&judged.snapshot));
             }
         }
         summary.kept.sort_by_key(|snap| snap.time);
@@ -143,7 +142,7 @@ mod tests {
                 roots: vec![src.clone()],
                 paths: vec![file.clone()],
                 time: Some(UnixTime::from_secs(time)),
-                host: None,
+                host: Some("laptop".to_owned()),
             };
             dest.open("pw")
                 .unwrap()
@@ -152,21 +151,23 @@ mod tests {
             fs::remove_file(&file).unwrap();
         }
         assert_eq!(times.len(), 39);
-        // An old snapshot of another plan, which this plan's retention
-        // mustn't touch.
+        // Old snapshots of another plan, and of the same plan from another
+        // device, which this cleanup mustn't touch.
         let other = PlanId::new("other").unwrap();
         fs::write(format!("{src}/other"), "another plan's").unwrap();
-        let request = BackupRequest {
-            plan: other.clone(),
-            roots: vec![src.clone()],
-            paths: vec![format!("{src}/other")],
-            time: Some(UnixTime::from_secs(times[0])),
-            host: None,
-        };
-        dest.open("pw")
-            .unwrap()
-            .backup(&request, &Arc::new(Progress::default()))
-            .unwrap();
+        for (plan, host) in [(&other, "laptop"), (&plan, "desk")] {
+            let request = BackupRequest {
+                plan: plan.clone(),
+                roots: vec![src.clone()],
+                paths: vec![format!("{src}/other")],
+                time: Some(UnixTime::from_secs(times[0])),
+                host: Some(host.to_owned()),
+            };
+            dest.open("pw")
+                .unwrap()
+                .backup(&request, &Arc::new(Progress::default()))
+                .unwrap();
+        }
 
         // The last 2, plus the newest of each of the last 4 days.
         let retention = Retention {
@@ -193,28 +194,33 @@ mod tests {
         let dry = dest
             .open("pw")
             .unwrap()
-            .cleanup(&plan, &retention, now, true)
+            .cleanup(&plan, "laptop", &retention, now, true)
             .unwrap();
         assert_eq!(kept_times(&dry), expected);
         assert_eq!(dry.removed.len(), 39 - 5);
-        assert_eq!(dest.open("pw").unwrap().snapshots(None).unwrap().len(), 40);
+        assert_eq!(dest.open("pw").unwrap().snapshots(None).unwrap().len(), 41);
 
         let done = dest
             .open("pw")
             .unwrap()
-            .cleanup(&plan, &retention, now, false)
+            .cleanup(&plan, "laptop", &retention, now, false)
             .unwrap();
         assert_eq!(kept_times(&done), expected);
         assert!(done.marked > ByteSize::ZERO, "unused data is marked");
-        let left: Vec<i64> = dest
+        let left: Vec<(String, i64)> = dest
             .open("pw")
             .unwrap()
             .snapshots(Some(&plan))
             .unwrap()
             .iter()
-            .map(|snap| snap.time.as_secs())
+            .map(|snap| (snap.host.clone(), snap.time.as_secs()))
             .collect();
-        assert_eq!(left, expected);
+        let mut expected_left: Vec<(String, i64)> = expected
+            .iter()
+            .map(|time| ("laptop".to_owned(), *time))
+            .collect();
+        expected_left.insert(0, ("desk".to_owned(), times[0]));
+        assert_eq!(left, expected_left);
         let others = dest.open("pw").unwrap().snapshots(Some(&other)).unwrap();
         assert_eq!(others.len(), 1);
 
@@ -237,6 +243,7 @@ mod tests {
         let err = repo
             .cleanup(
                 &PlanId::new("docs").unwrap(),
+                "laptop",
                 &Retention::default(),
                 UnixTime::from_secs(NOON),
                 false,

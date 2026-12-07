@@ -24,12 +24,19 @@ pub fn describe(kind: &JobKind) -> String {
         JobKind::Run { plan } => format!("run plan `{plan}`"),
         JobKind::Cleanup {
             plan,
-            dry_run: false,
-        } => format!("clean up plan `{plan}`"),
-        JobKind::Cleanup {
-            plan,
-            dry_run: true,
-        } => format!("check what cleaning up plan `{plan}` would remove"),
+            device,
+            dry_run,
+            ..
+        } => {
+            let whose = device
+                .as_ref()
+                .map_or_else(String::new, |device| format!(" of `{device}`"));
+            if *dry_run {
+                format!("check what cleaning up plan `{plan}`{whose} would remove")
+            } else {
+                format!("clean up plan `{plan}`{whose}")
+            }
+        }
         JobKind::Restore { snapshot, .. } => format!("restore from snapshot `{snapshot}`"),
     }
 }

@@ -46,6 +46,7 @@ const DESK_PLANS: &str = r#"
 [plan.docs]
 destination = "nas"
 schedule    = "daily"
+retention   = { last = 1 }
 
 [[rule]]
 name   = "documents"
@@ -354,23 +355,83 @@ fn two_computers_share_one_setup() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Each shows the other's files while the other's daemon is stopped.
+    // Only the administrator cleans up: the desk's own plan too, by the
+    // desk's retention, among the desk's snapshots.
+    desk.sietch(&["rules", "enable", "documents"]);
+    desk.write("more.txt", "a second run");
+    desk.sietch(&["run", "docs", "--wait"]);
+    let out = desk.try_sietch(&["cleanup", "docs"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("administrator, `laptop`"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    desk.sync();
+    laptop.sync();
+    laptop.sietch(&["cleanup", "docs", "--device", "desk", "--wait"]);
+    let hosts = |device: &Device| -> Vec<String> {
+        let mut hosts: Vec<String> = device
+            .json(&["snapshots"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|snap| snap["host"].as_str().unwrap().to_owned())
+            .collect();
+        hosts.sort();
+        hosts
+    };
+    let left = hosts(&laptop);
+    assert_eq!(
+        left.iter().filter(|host| *host == "desk").count(),
+        1,
+        "{left:?}"
+    );
+    assert!(left.iter().any(|host| host == "laptop"), "{left:?}");
+    desk.sync();
+
+    // Each shows the other's status and files while the other's daemon is
+    // stopped.
     drop(desk_daemon);
     assert_eq!(
         names(&laptop.json(&["ls", &desk.documents(), "--device", "desk"])),
-        ["desk.txt"]
+        ["desk.txt", "more.txt"]
     );
+    let status = laptop.json(&["status", "--device", "desk"]);
+    assert_eq!(status["device"], "desk");
+    assert_eq!(status["other_device"], true);
+    assert_eq!(status["plans"][0]["plan"], "docs");
+    assert!(!status["plans"][0]["last_success"].is_null(), "{status:#}");
     drop(laptop_daemon);
     let desk_daemon = desk.daemon();
     assert_eq!(
         names(&desk.json(&["ls", &laptop.documents(), "--device", "laptop"])),
         ["laptop.txt"]
     );
+    let status = desk.json(&["status", "--device", "laptop"]);
+    assert_eq!(status["plans"][0]["plan"], "docs");
+    assert!(!status["plans"][0]["last_success"].is_null(), "{status:#}");
+    drop(desk_daemon);
+
+    // The desk stops running. Three days on, the laptop shows it stale,
+    // and its daily plan overdue.
+    laptop.set_clock(T + 3 * 86_400);
     let laptop_daemon = laptop.daemon();
+    let devices = laptop.devices();
+    assert!(devices.iter().any(|d| d.0 == "desk" && d.2), "{devices:?}");
+    assert!(
+        devices.iter().any(|d| d.0 == "laptop" && !d.2),
+        "{devices:?}"
+    );
+    let status = laptop.json(&["status", "--device", "desk"]);
+    assert_eq!(status["stale"], true, "{status:#}");
+    assert_eq!(status["plans"][0]["stale"], true, "{status:#}");
+    let text = String::from_utf8_lossy(&laptop.sietch(&["devices"]).stdout).into_owned();
+    assert!(text.contains("stale"), "{text}");
 
     // The laptop removes the desk: what the desk writes from then on
     // doesn't count.
-    desk.sietch(&["rules", "enable", "documents"]);
+    let desk_daemon = desk.daemon();
     laptop.sietch(&["devices", "rm", "desk"]);
     desk.sync();
     desk.write("later.txt", "after the removal");
@@ -386,11 +447,36 @@ fn two_computers_share_one_setup() {
     );
     assert_eq!(
         names(&laptop.json(&["ls", &desk.documents(), "--device", "desk"])),
-        ["desk.txt"]
+        ["desk.txt", "more.txt"]
     );
     let removed = laptop.devices();
     assert!(removed.iter().any(|d| d.0 == "desk" && d.3), "{removed:?}");
 
     drop(desk_daemon);
     drop(laptop_daemon);
+    restic_check(&nas, "nas pw");
+}
+
+/// Plain restic reads the repository the devices share.
+fn restic_check(repo: &Path, password: &str) {
+    let out = match Command::new("restic")
+        .args(["--no-cache", "--repo"])
+        .arg(repo)
+        .arg("check")
+        .env("RESTIC_PASSWORD", password)
+        .output()
+    {
+        Ok(out) => out,
+        Err(err) if std::env::var_os("SIETCH_REQUIRE_RESTIC").is_none() => {
+            eprintln!("skipping plain restic: {err}");
+            return;
+        }
+        Err(err) => panic!("restic is required here: {err}"),
+    };
+    assert!(
+        out.status.success(),
+        "restic check failed:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

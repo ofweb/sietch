@@ -40,8 +40,12 @@ pub struct Envelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
-    /// Each plan: its last run, its next run and what it waits for.
-    Status,
+    /// Each plan: its last run, its next run and what it waits for. For
+    /// another device, as its records and settings say.
+    Status {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceId>,
+    },
     /// Running and waiting jobs, and recently finished ones.
     Queue,
     /// Adds a job. With `wait`, progress follows as events until it ends.
@@ -198,7 +202,7 @@ impl Request {
 
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::Status => "status",
+            Self::Status { .. } => "status",
             Self::Queue => "queue",
             Self::Enqueue { .. } => "enqueue",
             Self::Wait { .. } => "wait",
@@ -358,7 +362,7 @@ mod tests {
         let json = serde_json::to_value(&request).unwrap();
         assert_eq!(json["request"], request.name());
         assert!(Request::NAMES.contains(&request.name()));
-        assert_eq!(Request::Status.name(), "status");
+        assert_eq!(Request::Status { device: None }.name(), "status");
     }
 
     #[test]

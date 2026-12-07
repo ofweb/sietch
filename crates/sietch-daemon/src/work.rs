@@ -12,7 +12,7 @@ use sietch_repo::{BackupRequest, Destination, Progress, Repo};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
 use sietch_store::{NewRun, Shared};
-use sietch_types::{DestinationId, DeviceId, PlanId, UnixTime};
+use sietch_types::{DestinationId, DeviceId, PlanId, Retention, UnixTime};
 use sietch_walk::Walker;
 
 /// What the daemon sends a worker on its stdin: one JSON line. The daemon
@@ -28,6 +28,9 @@ pub struct WorkerInput {
     pub password: String,
     /// The daemon's time, for the snapshot and for retention.
     pub now: UnixTime,
+    /// For another device's cleanup: its plan's retention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
     pub config_dir: PathBuf,
     pub home: String,
     /// Where `shared.db` is.
@@ -178,14 +181,23 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             );
             Ok(JobResult::Run(summary))
         }
-        JobKind::Cleanup { plan, dry_run } => {
-            let retention = plan_config(&loaded, plan)?.retention.ok_or_else(|| {
-                Failure::new(format!(
-                    "plan `{plan}` has no retention, so cleanup would remove nothing"
-                ))
-            })?;
+        JobKind::Cleanup {
+            plan,
+            device,
+            dry_run,
+            ..
+        } => {
+            let retention = match input.retention {
+                Some(retention) => retention,
+                None => plan_config(&loaded, plan)?.retention.ok_or_else(|| {
+                    Failure::new(format!(
+                        "plan `{plan}` has no retention, so cleanup would remove nothing"
+                    ))
+                })?,
+            };
+            let host = device.as_ref().unwrap_or(&input.device);
             open(&loaded, &input.home, dest, &input.password)?
-                .cleanup(plan, &retention, input.now, *dry_run)
+                .cleanup(plan, host.as_str(), &retention, input.now, *dry_run)
                 .map(|cleanup| {
                     JobResult::Cleanup(PlanCleanup {
                         plan: plan.clone(),
