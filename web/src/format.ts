@@ -37,8 +37,8 @@ export function bytes(n: number): string {
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
 }
 
-export function count(n: number, noun: string): string {
-  return `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+export function count(n: number, noun: string, plural = `${noun}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? noun : plural}`;
 }
 
 export function nextRun(next: Next, now: UnixTime): string {
@@ -80,6 +80,8 @@ export function jobTitle(kind: JobKind): string {
     case "cleanup":
       return `${kind.dry_run ? "Preview cleanup of" : "Clean up"} ${kind.plan}`;
     case "restore":
-      return "Restore files";
+      return kind.flat ? `Copy from ${kind.device ?? "this computer"}` : "Restore files";
+    case "receive":
+      return `Receive ${kind.receive}`;
   }
 }

@@ -12,6 +12,7 @@ export const keys = {
   devices: ["devices"] as const,
   destinations: ["destinations"] as const,
   inbox: ["inbox"] as const,
+  receives: ["receives"] as const,
   runs: (device: DeviceId) => ["runs", device] as const,
   listing: (device: DeviceId, path: string, run: number | null) =>
     ["listing", device, path, run] as const,
@@ -54,6 +55,14 @@ export const useInbox = () =>
   useQuery({
     queryKey: keys.inbox,
     queryFn: () => ask({ request: "inbox" }, "inbox"),
+    refetchInterval: EVERY_MINUTE,
+  });
+
+/** Copies of other devices' files kept on this one. */
+export const useReceives = () =>
+  useQuery({
+    queryKey: keys.receives,
+    queryFn: () => ask({ request: "receive_list" }, "receives"),
     refetchInterval: EVERY_MINUTE,
   });
 
@@ -161,6 +170,8 @@ function answerFor(request: Request) {
     case "dest_add":
     case "dest_remove":
     case "plan_add":
+    case "receive_add":
+    case "receive_remove":
       return "config_changed" as const;
     case "config_set":
     case "config_revert":
@@ -180,14 +191,15 @@ function answerFor(request: Request) {
 const catalog = [["runs"], ["listing"], ["history"], ["compare"]];
 
 const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string[][]> = {
-  status: [["status"], ["inbox"], ...catalog],
-  queue: [["queue"], ["status"]],
+  status: [["status"], ["inbox"], ["receives"], ...catalog],
+  queue: [["queue"], ["status"], ["receives"]],
   devices: [["devices"], ["status"], ["inbox"], ...catalog],
   destinations: [["destinations"]],
   config: [
     ["status"],
     ["destinations"],
     ["inbox"],
+    ["receives"],
     ["config"],
     ["config_history"],
     ["preview"],

@@ -1,5 +1,6 @@
 // Every device's files as any run had them: browse, see a file's versions,
-// compare two runs of a folder, download, and restore onto this computer.
+// compare two runs of a folder, download, restore onto this computer, and
+// copy another device's files here, once or kept up to date.
 
 import { useEffect, useMemo, useState } from "react";
 
@@ -222,6 +223,179 @@ function RestoreDialog({
             ? `Files in ${path} on this computer that differ from this version are overwritten. Files that aren't in it are left alone.`
             : `${path} on this computer is overwritten with this version.`}
         </Notice>
+      )}
+      {act.error && <ErrorNotice error={act.error} />}
+    </Dialog>
+  );
+}
+
+/** What a glob reads as more than itself: such a folder is received by a
+ * rule written in the config instead. */
+const GLOB = /[*?[\]{}\\]/;
+
+/** Copies another device's file or folder here: once, under its own name
+ * in a folder; or, for a folder, kept up to date as a receive. */
+function CopyDialog({
+  target,
+  onClose,
+  onDone,
+}: {
+  target: { path: string; source: Source; folder: boolean } | null;
+  onClose: () => void;
+  onDone: (done: { path: string; kept: boolean }) => void;
+}) {
+  const act = useAct();
+  const [mode, setMode] = useState<"once" | "kept">("once");
+  const [to, setTo] = useState("");
+  const [into, setInto] = useState("");
+  const [name, setName] = useState("");
+  useEffect(() => {
+    if (target) {
+      const folderName = nameOf(target.path);
+      setMode("once");
+      setTo("~/Downloads");
+      setInto(`~/${folderName} from ${target.source.device}`);
+      setName(folderName.toLowerCase().replace(/[^a-z0-9_-]+/g, "-"));
+      act.reset();
+    }
+    // Only when another path is picked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
+  if (!target) return <Dialog open={false} title="Copy" onClose={onClose} children={null} />;
+  const { path, source, folder } = target;
+  const canKeep = folder && !GLOB.test(path);
+  const submit = () => {
+    const done = {
+      onSuccess: () => {
+        onDone({ path, kept: mode === "kept" });
+        onClose();
+      },
+    };
+    if (mode === "kept") {
+      act.mutate(
+        {
+          request: "receive_add",
+          name: name.trim(),
+          from: source.device,
+          match: `glob:${path}/**`,
+          into: into.trim(),
+        },
+        done,
+      );
+    } else {
+      act.mutate(
+        {
+          request: "enqueue",
+          job: {
+            kind: "restore",
+            snapshot: source.snapshot,
+            device: source.device,
+            destination: source.destination,
+            paths: [path],
+            to: to.trim(),
+            flat: true,
+          },
+          priority: null,
+          wait: false,
+        },
+        done,
+      );
+    }
+  };
+  const ready = mode === "once" ? to.trim() !== "" : into.trim() !== "" && name.trim() !== "";
+  return (
+    <Dialog
+      open
+      title={`Copy ${nameOf(path)} to this computer`}
+      onClose={onClose}
+      actions={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button kind="primary" busy={act.isPending} disabled={!ready} onClick={submit}>
+            {mode === "kept" ? "Keep it up to date" : "Copy"}
+          </Button>
+        </>
+      }
+    >
+      <p style={{ margin: 0 }}>
+        <span className="mono" style={{ overflowWrap: "anywhere" }}>
+          {path}
+        </span>
+        <br />
+        <span className="small muted">
+          From {source.device}&rsquo;s backups, so it works while {source.device} is off.
+        </span>
+      </p>
+      <fieldset className="field">
+        <legend>How</legend>
+        <div className="choices" style={{ marginTop: 6 }}>
+          <label className="choice">
+            <input
+              type="radio"
+              name="copy-how"
+              checked={mode === "once"}
+              onChange={() => setMode("once")}
+            />
+            <span>
+              <strong>Once</strong>
+              <br />
+              <span className="small muted">As it is in {source.label}.</span>
+            </span>
+          </label>
+          <label className="choice" aria-disabled={!canKeep}>
+            <input
+              type="radio"
+              name="copy-how"
+              checked={mode === "kept"}
+              disabled={!canKeep}
+              onChange={() => setMode("kept")}
+            />
+            <span>
+              <strong>Keep it up to date</strong>
+              <br />
+              <span className="small muted">
+                {!folder
+                  ? "Only a folder can be kept up to date."
+                  : canKeep
+                    ? `The copies follow each of ${source.device}'s backups, and are read-only here.`
+                    : "Its name has a character globs use: write its receive in the config instead."}
+              </span>
+            </span>
+          </label>
+        </div>
+      </fieldset>
+      {mode === "once" ? (
+        <Field
+          label="Copy into"
+          hint={`The ${folder ? "folder" : "file"} goes inside it as ${nameOf(path)}; nothing there is replaced.`}
+        >
+          {(id) => (
+            <input id={id} value={to} onChange={(e) => setTo(e.target.value)} spellCheck={false} />
+          )}
+        </Field>
+      ) : (
+        <>
+          <Field label="Keep the copies in" hint="A folder of their own: its other files are left alone.">
+            {(id) => (
+              <input
+                id={id}
+                value={into}
+                onChange={(e) => setInto(e.target.value)}
+                spellCheck={false}
+              />
+            )}
+          </Field>
+          <Field label="Call it" hint="How Devices and the inbox name it.">
+            {(id) => (
+              <input
+                id={id}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                spellCheck={false}
+              />
+            )}
+          </Field>
+        </>
       )}
       {act.error && <ErrorNotice error={act.error} />}
     </Dialog>
@@ -453,12 +627,15 @@ function EntryRow({
   onOpen,
   onHistory,
   onRestore,
+  onCopy,
 }: {
   entry: CatalogEntry;
   source: Source | undefined;
   onOpen: (path: string) => void;
   onHistory: (path: string) => void;
   onRestore: (path: string, source: Source, folder: boolean) => void;
+  /** For another device's files. */
+  onCopy?: (path: string, source: Source, folder: boolean) => void;
 }) {
   const isDir = entry.kind === "dir";
   const name = nameOf(entry.path);
@@ -509,6 +686,18 @@ function EntryRow({
               >
                 Restore…
               </button>
+              {onCopy && (
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    onCopy(entry.path, source, isDir);
+                    close();
+                  }}
+                >
+                  Copy to this computer…
+                </button>
+              )}
             </>
           )}
         </Menu>
@@ -533,8 +722,12 @@ export function Files() {
   const [restore, setRestore] = useState<{ path: string; source: Source; folder: boolean } | null>(
     null,
   );
+  const [copy, setCopy] = useState<{ path: string; source: Source; folder: boolean } | null>(
+    null,
+  );
   const [comparing, setComparing] = useState(false);
   const [queued, setQueued] = useState<string | null>(null);
+  const [copied, setCopied] = useState<{ path: string; kept: boolean } | null>(null);
 
   const entries = listing.data?.entries ?? [];
   useEffect(() => {
@@ -567,6 +760,7 @@ export function Files() {
     setPath("/");
     setWalking(true);
     setQueued(null);
+    setCopied(null);
   };
 
   const otherDevices = devices.data?.devices.filter((d) => !d.removed_at) ?? [];
@@ -635,6 +829,24 @@ export function Files() {
           It runs first in the queue.
         </Notice>
       )}
+      {copied && (
+        <Notice
+          title={
+            copied.kept
+              ? `Receiving ${nameOf(copied.path)} from ${device}`
+              : `Copying ${nameOf(copied.path)}`
+          }
+          action={
+            <Link to={copied.kept ? "/devices" : "/queue"} className="btn" data-size="small">
+              {copied.kept ? "See it in Devices" : "See the queue"}
+            </Link>
+          }
+        >
+          {copied.kept
+            ? `This computer fetches the copies now, and again after each of ${device}'s backups.`
+            : "It runs first in the queue."}
+        </Notice>
+      )}
 
       {failed ? (
         <ErrorNotice
@@ -687,6 +899,11 @@ export function Files() {
                   onOpen={open}
                   onHistory={setHistory}
                   onRestore={(p, source, folder) => setRestore({ path: p, source, folder })}
+                  onCopy={
+                    device !== thisDevice
+                      ? (p, source, folder) => setCopy({ path: p, source, folder })
+                      : undefined
+                  }
                 />
               ))}
             </ul>
@@ -716,6 +933,7 @@ export function Files() {
         </>
       )}
       <RestoreDialog target={restore} onClose={() => setRestore(null)} onQueued={setQueued} />
+      <CopyDialog target={copy} onClose={() => setCopy(null)} onDone={setCopied} />
     </>
   );
 }

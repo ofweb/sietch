@@ -22,6 +22,10 @@ use sietch_proto::{CatalogEntry, Failure, FileVersion, RunView};
 use sietch_sched::History;
 use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
 
+mod received;
+
+pub use received::ReceiveStatus;
+
 /// The version of the shared tables that records carry. Tables only grow
 /// (ADR 0006); a record with a newer schema is refused until sietch is
 /// updated.
@@ -164,6 +168,31 @@ CREATE TABLE pin (
     // Browsing a folder as of any run, not only the latest.
     r"
 CREATE INDEX file_version_parent ON file_version (device, parent);
+",
+    // Receiving (M8).
+    r"
+-- Not shared: the copies this device's receives put here, each known by
+-- the size and time it was restored with.
+CREATE TABLE received (
+    target          TEXT    PRIMARY KEY,
+    receive         TEXT    NOT NULL,
+    device          TEXT    NOT NULL,
+    source          TEXT    NOT NULL,
+    size            INTEGER NOT NULL,
+    mtime           INTEGER
+);
+CREATE INDEX received_by_receive ON received (receive);
+-- Not shared: how each receive went last, and the rule it went by, so a
+-- changed rule runs again.
+CREATE TABLE receive_status (
+    receive         TEXT    PRIMARY KEY,
+    device          TEXT    NOT NULL,
+    rule            TEXT    NOT NULL,
+    finished_at     INTEGER NOT NULL,
+    seen_run        INTEGER,
+    summary         TEXT,
+    error           TEXT
+);
 ",
 ];
 

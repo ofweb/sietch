@@ -28,6 +28,7 @@ use crate::runner::{Runner, WorkOrder};
 use crate::web::UiAuth;
 use crate::{Paths, config};
 
+mod receiving;
 mod setup;
 
 /// How many finished jobs the queue view shows.
@@ -451,6 +452,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 }
             }
         }
+        self.queue_receives(now);
         self.start_jobs();
     }
 
@@ -503,7 +505,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .map(|p| p.destination.clone()),
-            JobKind::Restore { destination, .. } => destination.clone(),
+            JobKind::Restore { destination, .. } | JobKind::Receive { destination, .. } => {
+                destination.clone()
+            }
         }
     }
 
@@ -513,7 +517,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 .and_then(|l| l.config.plan.get(plan))
                 .and_then(|p| p.when.unmet(conditions)),
             // Getting files back doesn't wait.
-            JobKind::Restore { .. } => None,
+            JobKind::Restore { .. } | JobKind::Receive { .. } => None,
         }
     }
 
@@ -554,6 +558,30 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     fn order(&self, job: &Job, now: UnixTime) -> Result<WorkOrder, Failure> {
         let loaded = self.loaded()?;
+        if let JobKind::Receive { destination, .. } = &job.kind {
+            // A receive may read from any destination the other device's
+            // plans go to, with the read key that device sealed for this
+            // one: every destination's secrets go with it.
+            let destination = destination
+                .clone()
+                .or_else(|| loaded.config.destination.keys().next().cloned())
+                .ok_or_else(|| Failure::new("there is no destination to receive from"))?;
+            let storage_secrets = loaded
+                .config
+                .destination
+                .values()
+                .filter_map(|dest| dest.storage(&self.paths.home).ok())
+                .flat_map(|storage| storage.secrets().into_iter().cloned().collect::<Vec<_>>())
+                .collect();
+            return Ok(WorkOrder {
+                job: job.clone(),
+                device: self.shared.device().clone(),
+                destination,
+                password: None,
+                storage_secrets,
+                now,
+            });
+        }
         let destination =
             Self::destination_of(Some(&loaded), job).ok_or_else(|| match job.kind.plan() {
                 Some(plan) => ops::unknown_plan(&loaded.config, plan),
@@ -589,6 +617,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             Ok(JobResult::Run(summary)) => summary.run,
             _ => None,
         };
+        if let JobKind::Receive { receive, .. } = &job.kind {
+            self.receive_finished(receive, &result, cancelling);
+        }
         let plan_outcome = match &result {
             _ if cancelling => PlanOutcome::Cancelled,
             Ok(_) => PlanOutcome::Succeeded,
@@ -660,7 +691,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                     eprintln!("{}", shared_failed(&err).one_line());
                 }
             }
-            JobKind::Cleanup { .. } | JobKind::Restore { .. } => {}
+            JobKind::Cleanup { .. } | JobKind::Restore { .. } | JobKind::Receive { .. } => {}
         }
         self.notify_finished(id);
     }
@@ -842,6 +873,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 paths,
                 to,
                 overwrite,
+                flat,
             } => {
                 // Another device's plans are in the settings it published.
                 let plan_destination = |plan: &PlanId| match &device {
@@ -891,6 +923,39 @@ impl<H: Host, R: Runner> Core<H, R> {
                         paths,
                         to,
                         overwrite,
+                        flat,
+                    },
+                    JobPriority::Urgent,
+                ))
+            }
+            JobKind::Receive { receive, .. } => {
+                // A receive taken out of the config still runs, to remove
+                // the copies it left.
+                let from = match loaded.receive(&receive) {
+                    Some(rule) => rule.spec.from.clone(),
+                    None => {
+                        let failed = |e: sietch_store::SharedError| shared_failed(&e);
+                        if !self
+                            .shared
+                            .receive_names()
+                            .map_err(failed)?
+                            .contains(&receive)
+                        {
+                            return Err(Failure::new(format!(
+                                "there is no receive `{receive}`; `sietch receive ls` lists them"
+                            )));
+                        }
+                        self.shared
+                            .receive_status(&receive)
+                            .map_err(failed)?
+                            .map_or_else(|| self.shared.device().clone(), |status| status.device)
+                    }
+                };
+                let destination = self.receive_destination(&from);
+                Ok((
+                    JobKind::Receive {
+                        receive,
+                        destination,
                     },
                     JobPriority::Urgent,
                 ))
@@ -1180,6 +1245,14 @@ impl<H: Host, R: Runner> Core<H, R> {
                     ops::plan_add(paths, &plan, &destination, &schedule, &folders, now)
                 })
             }
+            Request::ReceiveList => self.receives().map(|view| Some(Response::Receives(view))),
+            Request::ReceiveAdd {
+                name,
+                from,
+                matcher,
+                into,
+            } => self.receive_add(reply, Self::receive_spec(name, from, matcher, into)),
+            Request::ReceiveRemove { name, keep } => self.receive_remove(reply, name, keep),
             Request::Inbox => self.inbox().map(|view| Some(Response::Inbox(view))),
             Request::UiLink => {
                 let ui = self.ui.as_ref().ok_or_else(|| {
@@ -1232,6 +1305,26 @@ impl<H: Host, R: Runner> Core<H, R> {
                         last_success: plan.last_success,
                     });
                 }
+            }
+        }
+        for receive in self.receives()?.receives {
+            if let Some(error) = receive.error {
+                failing.push(InboxItem::ReceiveFailed {
+                    receive: receive.name,
+                    from: receive.from,
+                    at: receive.last_at,
+                    error,
+                });
+            } else if let Some(last) = receive
+                .last
+                .filter(|last| !last.in_the_way.is_empty() || !last.failed.is_empty())
+            {
+                failing.push(InboxItem::ReceiveInTheWay {
+                    receive: receive.name,
+                    from: receive.from,
+                    in_the_way: last.in_the_way,
+                    failed: last.failed,
+                });
             }
         }
         problems.extend(failing);
@@ -1431,6 +1524,9 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::Preview { .. }
         | Request::Explain { .. }
         | Request::PlanAdd { .. }
+        | Request::ReceiveList
+        | Request::ReceiveAdd { .. }
+        | Request::ReceiveRemove { .. }
         | Request::Inbox
         | Request::UiLink => &[],
     }

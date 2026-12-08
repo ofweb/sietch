@@ -176,6 +176,41 @@ fn literal_prefix(pattern: &str) -> String {
 }
 
 impl Matcher {
+    /// Compiles a matcher for another device's catalog, which knows paths,
+    /// kinds, sizes and times but not that device's disk: `marker:` and
+    /// `gitignored` can't be used, and paths are written in full, since
+    /// `~` here isn't that device's home.
+    pub fn for_catalog(spec: &MatcherSpec) -> Result<Self, MatcherError> {
+        fn home_relative(spec: &MatcherSpec) -> Option<&str> {
+            match spec {
+                MatcherSpec::Expr(expr) => expr
+                    .strip_prefix("glob:")
+                    .is_some_and(|glob| glob.starts_with('~'))
+                    .then_some(expr.as_str()),
+                MatcherSpec::All { all: items } | MatcherSpec::Any { any: items } => {
+                    items.iter().find_map(home_relative)
+                }
+                MatcherSpec::Not { not } => home_relative(not),
+            }
+        }
+        if let Some(expr) = home_relative(spec) {
+            return Err(MatcherError::new(
+                expr,
+                "write the other device's paths in full: `~` would be this computer's home",
+            ));
+        }
+        let mut ctx = CompileCtx::default();
+        let matcher = Self::compile(spec, &mut ctx)?;
+        if !ctx.markers.is_empty() || ctx.uses_gitignore {
+            return Err(MatcherError::new(
+                &spec.to_string(),
+                "`marker:` and `gitignored` need the other device's disk, which only its own \
+                 rules can use",
+            ));
+        }
+        Ok(matcher)
+    }
+
     pub(crate) fn compile(spec: &MatcherSpec, ctx: &mut CompileCtx) -> Result<Self, MatcherError> {
         match spec {
             MatcherSpec::Expr(expr) => Self::compile_expr(expr, ctx),
@@ -387,6 +422,36 @@ mod tests {
 
     fn dir(path: &str) -> FileMeta<'_> {
         FileMeta::bare(path, FileKind::Dir)
+    }
+
+    #[test]
+    fn catalog_matchers_use_only_what_the_catalog_knows() {
+        let spec = |e: &str| MatcherSpec::Expr(e.to_owned());
+        let photos = Matcher::for_catalog(&MatcherSpec::All {
+            all: vec![spec("glob:/home/anna/Pictures/**"), spec("name:*.jpg")],
+        })
+        .unwrap();
+        assert_eq!(photos.scope(), Some(vec!["/home/anna/Pictures".to_owned()]));
+        let ctx = EvalContext {
+            now: UnixTime::from_secs(0),
+        };
+        assert!(photos.matches(
+            &FileMeta::bare("/home/anna/Pictures/a.jpg", FileKind::File),
+            &ctx
+        ));
+        assert!(!photos.matches(
+            &FileMeta::bare("/home/anna/Music/a.jpg", FileKind::File),
+            &ctx
+        ));
+
+        let err = Matcher::for_catalog(&spec("glob:~/Pictures/**")).unwrap_err();
+        assert!(err.reason.contains("in full"), "{err:?}");
+        let err = Matcher::for_catalog(&MatcherSpec::Any {
+            any: vec![spec("glob:/a/**"), spec("marker:.git")],
+        })
+        .unwrap_err();
+        assert!(err.reason.contains("disk"), "{err:?}");
+        assert!(Matcher::for_catalog(&spec("gitignored")).is_err());
     }
 
     #[test]

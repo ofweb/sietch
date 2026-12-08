@@ -39,6 +39,19 @@ pub enum JobKind {
         /// with this restores in place.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         overwrite: bool,
+        /// Each path goes straight into `to` under its own name, not at its
+        /// full path below it: a copy of a file or folder.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flat: bool,
+    },
+    /// Bring a receive's copies up to date with the device it receives
+    /// from: fetch, update and remove them.
+    Receive {
+        receive: String,
+        /// The destination it reads from first: where the other device's
+        /// newest run is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        destination: Option<DestinationId>,
     },
 }
 
@@ -48,6 +61,7 @@ impl JobKind {
         match self {
             Self::Run { plan } | Self::Cleanup { plan, .. } => Some(plan),
             Self::Restore { plan, .. } => plan.as_ref(),
+            Self::Receive { .. } => None,
         }
     }
 
@@ -57,6 +71,10 @@ impl JobKind {
         match (self, waiting) {
             (Self::Run { .. } | Self::Cleanup { .. }, _) => self == waiting,
             (Self::Restore { .. }, _) => false,
+            (Self::Receive { receive, .. }, Self::Receive { receive: other, .. }) => {
+                receive == other
+            }
+            (Self::Receive { .. }, _) => false,
         }
     }
 }

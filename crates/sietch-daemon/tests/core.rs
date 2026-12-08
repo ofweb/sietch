@@ -55,6 +55,7 @@ impl World {
                     JobKind::Run { plan } => format!("run {plan}"),
                     JobKind::Cleanup { plan, .. } => format!("cleanup {plan}"),
                     JobKind::Restore { snapshot, .. } => format!("restore {snapshot}"),
+                    JobKind::Receive { receive, .. } => format!("receive {receive}"),
                 };
                 (order.job.id.get(), name)
             })
@@ -684,6 +685,7 @@ fn jobs_asked_for_are_checked() {
         paths: vec![],
         to: to.into(),
         overwrite: false,
+        flat: false,
     };
     assert_eq!(
         refused(&mut core, restore("/tmp/x")),
@@ -700,6 +702,7 @@ fn jobs_asked_for_are_checked() {
                 paths: vec![],
                 to: "/tmp/x".into(),
                 overwrite: false,
+                flat: false,
             },
             priority: None,
             wait: false,

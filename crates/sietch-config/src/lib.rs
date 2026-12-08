@@ -7,6 +7,7 @@
 
 mod edit;
 mod invite;
+mod receive;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,10 +19,12 @@ pub use sietch_types::JobPriority;
 use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretRef};
 
 pub use edit::{
-    EditError, add_destination, add_plan, defines_destination, defines_plan, insert_rule,
-    move_rule, remove_destination, remove_rule, replace_rule, set_rule_enabled,
+    EditError, add_destination, add_plan, add_receive, defines_destination, defines_plan,
+    defines_receive, insert_rule, move_rule, remove_destination, remove_receive, remove_rule,
+    replace_rule, set_rule_enabled,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
+pub use receive::{Receive, ReceiveSpec};
 
 /// Top-level sietch configuration, from one file or several merged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -37,6 +40,8 @@ pub struct Config {
     pub rule: Vec<RuleSpec>,
     #[serde(default)]
     pub test: Vec<TestSpec>,
+    #[serde(default)]
+    pub receive: Vec<ReceiveSpec>,
 }
 
 /// This device, as the other devices of the setup know it.
@@ -265,6 +270,17 @@ pub struct Loaded {
     pub tests: Vec<RuleTest>,
     /// Where each test is written, by index.
     pub test_origins: Vec<Origin>,
+    /// The `[[receive]]` entries, checked, in order.
+    pub receives: Vec<Receive>,
+    /// Where each receive is written, by index.
+    pub receive_origins: Vec<Origin>,
+}
+
+impl Loaded {
+    /// The receive called `name`.
+    pub fn receive(&self, name: &str) -> Option<&Receive> {
+        self.receives.iter().find(|r| r.name() == name)
+    }
 }
 
 fn line_of(text: &str, offset: usize) -> usize {
@@ -351,6 +367,7 @@ impl Config {
         let mut config = Config::default();
         let mut rule_origins = Vec::new();
         let mut test_origins = Vec::new();
+        let mut receive_origins = Vec::new();
         let mut defined_in: BTreeMap<String, &str> = BTreeMap::new();
 
         for source in sources {
@@ -426,6 +443,14 @@ impl Config {
                 });
                 config.test.push(test);
             }
+            let lines = array_lines(source.text, "receive");
+            for (index_in_file, receive) in part.receive.into_iter().enumerate() {
+                receive_origins.push(Origin {
+                    file: source.name.to_owned(),
+                    line: lines.get(index_in_file).copied().unwrap_or(1),
+                });
+                config.receive.push(receive);
+            }
         }
 
         for (id, plan) in &config.plan {
@@ -475,6 +500,30 @@ impl Config {
             }
         }
 
+        let mut receives: Vec<Receive> = Vec::with_capacity(config.receive.len());
+        for (idx, spec) in config.receive.iter().enumerate() {
+            let mut problem = |message: String| {
+                problems.push(Diagnostic {
+                    origin: receive_origins.get(idx).cloned(),
+                    message: format!("receive `{}`: {message}", spec.name),
+                });
+            };
+            match Receive::new(spec.clone(), home) {
+                Ok(receive) => {
+                    if receives.iter().any(|r| r.name() == receive.name()) {
+                        problem("another receive has this name".to_owned());
+                    } else if let Some(other) = receives.iter().find(|r| r.overlaps(&receive)) {
+                        problem(format!(
+                            "its copies would go where `{}`'s go; give it a folder of its own",
+                            other.name()
+                        ));
+                    }
+                    receives.push(receive);
+                }
+                Err(message) => problem(message),
+            }
+        }
+
         match engine {
             Some(engine) if problems.is_empty() => Ok(Loaded {
                 config,
@@ -482,6 +531,8 @@ impl Config {
                 engine,
                 tests,
                 test_origins,
+                receives,
+                receive_origins,
             }),
             _ => Err(Diagnostics(problems)),
         }
@@ -553,6 +604,23 @@ to = ["drive-hourly"]
         assert_eq!(
             got[1],
             "sietch.toml:21: rule #3 `x`: unknown plan `missing-plan`"
+        );
+    }
+
+    #[test]
+    fn receive_problems_point_at_file_and_line() {
+        let input = format!(
+            "{BASE}\n[[receive]]\nname = \"photos\"\nfrom = \"desk\"\nmatch = \"glob:/home/d/Pictures/**\"\ninto = \"~/Photos\"\n\n[[receive]]\nname = \"more\"\nfrom = \"desk\"\nmatch = \"glob:/home/d/More/**\"\ninto = \"~/Photos/more\"\n\n[[receive]]\nname = \"photos\"\nfrom = \"desk\"\nmatch = \"marker:.git\"\ninto = \"~/Git\"\n"
+        );
+        let got = messages(&Config::from_toml(&input, HOME).unwrap_err());
+        assert_eq!(
+            got,
+            [
+                "sietch.toml:23: receive `more`: its copies would go where `photos`'s go; give it \
+                 a folder of its own",
+                "sietch.toml:29: receive `photos`: `marker:.git`: `marker:` and `gitignored` need \
+                 the other device's disk, which only its own rules can use",
+            ]
         );
     }
 

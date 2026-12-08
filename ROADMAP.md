@@ -51,16 +51,6 @@ and finds what tests miss, but no milestone depends on it.
 The milestones after the web UI each bring their own screens, mocked up
 first and reviewed as screenshots in the pull request.
 
-- **M8: Receiving.** Receive rules (`[[receive]]`: from which device, which
-  files, into which folder) and one-off copies (`sietch copy <device>:<path>
-  <folder>`). Copies are restored from the backups, kept read-only, updated
-  when their home device backs up a new version, never overwrite a local file,
-  and are left out of this device's own backups. With its screens: receive
-  rules and "copy to this computer".
-  *Done when:* a test receives B's `Photos` on A; after B changes, adds and
-  deletes photos and backs up, A's copies follow; a local file in the way is
-  left alone and reported; A's own backups don't contain the copies; and all
-  of it works with B stopped; a Playwright test sets up a receive.
 - **M9: Safety and notifications.** Mass-change detection (a run where a large
   share of files changed or became unreadable is held and raises an alert),
   alerts as records, the inbox (deduplicated, with actions), scheduled checks
@@ -109,6 +99,19 @@ first and reviewed as screenshots in the pull request.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M8: Receiving.** `[[receive]]` rules keep copies of another device's
+  files here, from its backups, so it can be off; `sietch copy` takes a file
+  or folder once ([ADR 0016](docs/adr/0016-receiving.md)). Copies are
+  read-only, follow the other device's backups, never overwrite a file they
+  didn't put there (a file in the way or a copy changed here is left alone
+  and shows in the inbox), and are left out of this device's backups. New:
+  `sietch receive ls|add|rm|run`, `sietch copy`; Files → "Copy to this
+  computer…" and "Received here" on Devices. A test receives B's pictures on
+  A with B stopped, follows B's changes, deletions and new files, reports a
+  file in the way and a changed copy, checks A's backups skip the copies,
+  and stops the receive; Playwright copies a file and sets up and stops a
+  receive.
 
 - **M11: The web UI: rules.** The Rules page: the rules in order with
   move, turn off, duplicate and delete; an editor with a matcher builder,

@@ -1,5 +1,6 @@
 // What needs looking at, on every computer. Until alerts arrive, it is
-// failing and overdue plans, silent devices and broken config.
+// failing and overdue plans, silent devices, broken config, and receives
+// that failed or left files alone.
 
 import type { InboxItem, UnixTime } from "../api.generated";
 import { Button, Empty, ErrorNotice, Icon, PageHead, Skeleton } from "../components/ui";
@@ -13,7 +14,7 @@ function since(time: UnixTime | null | undefined, now: UnixTime): string {
 
 function Item({ item, now, here }: { item: InboxItem; now: UnixTime; here: string }) {
   const act = useAct();
-  const own = item.device === here;
+  const own = "device" in item && item.device === here;
   const runNow =
     own && (item.kind === "plan_failed" || item.kind === "plan_stale") ? (
       <Button
@@ -46,6 +47,28 @@ function Item({ item, now, here }: { item: InboxItem; now: UnixTime; here: strin
       title = `${item.plan} on ${item.device} is overdue`;
       detail = `It hasn't succeeded for a day past when it was due. ${since(item.last_success, now)}`;
       break;
+    case "receive_failed":
+      tone = "bad";
+      title = `Receiving ${item.receive} from ${item.from} failed`;
+      detail = [item.error.message, item.at ? `Tried ${relative(item.at, now)}.` : ""]
+        .filter(Boolean)
+        .join(" ");
+      break;
+    case "receive_in_the_way": {
+      tone = "warn";
+      const inTheWay = item.in_the_way ?? [];
+      const failed = item.failed ?? [];
+      const n = inTheWay.length + failed.length;
+      title = `${item.receive} from ${item.from}: ${n === 1 ? "1 file needs" : `${n} files need`} looking at`;
+      detail = [
+        ...inTheWay.map(
+          (entry) =>
+            `${entry.path}: ${entry.why === "changed" ? "changed here, so it is no longer a copy" : "a file of this computer's is in the way"}.`,
+        ),
+        ...failed.map((entry) => `${entry.path}: ${entry.error}.`),
+      ].join(" ");
+      break;
+    }
     case "device_stale":
       tone = "warn";
       title = `${item.device} hasn't been heard from`;
@@ -64,7 +87,23 @@ function Item({ item, now, here }: { item: InboxItem; now: UnixTime; here: strin
         <div className="item-sub">{detail}</div>
       </div>
       {runNow}
-      {item.kind === "device_stale" && (
+      {item.kind === "receive_failed" && (
+        <Button
+          size="small"
+          busy={act.isPending}
+          onClick={() =>
+            act.mutate({
+              request: "enqueue",
+              job: { kind: "receive", receive: item.receive },
+              wait: false,
+            })
+          }
+        >
+          <Icon name="play" />
+          Try again
+        </Button>
+      )}
+      {(item.kind === "device_stale" || item.kind === "receive_in_the_way") && (
         <Link to="/devices" className="btn" data-size="small">
           Devices
         </Link>

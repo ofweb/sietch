@@ -1,4 +1,4 @@
-//! Doing a job: a backup, a cleanup or a restore. Runs in a worker process,
+//! Doing a job: a backup, a cleanup, a restore or a receive. Runs in a worker process,
 //! so cancelling a job can stop it at once.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sietch_config::Loaded;
 use sietch_proto::{Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Unreadable};
-use sietch_repo::{BackupRequest, Progress, Repo};
+use sietch_repo::{BackupRequest, Progress, Repo, RestoreHow};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
 use sietch_store::{NewRun, Shared};
@@ -74,7 +74,17 @@ pub(crate) fn open(
     loaded: &Loaded,
     owner: Option<&DeviceId>,
 ) -> Result<Repo, Failure> {
-    let id = &input.destination;
+    open_in(input, loaded, &input.destination, owner)
+}
+
+/// Opens `owner`'s repository in destination `id`: this device's if `owner`
+/// is `None`.
+pub(crate) fn open_in(
+    input: &WorkerInput,
+    loaded: &Loaded,
+    id: &DestinationId,
+    owner: Option<&DeviceId>,
+) -> Result<Repo, Failure> {
     let dest = loaded
         .config
         .destination
@@ -160,7 +170,14 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                 .ok_or_else(|| Failure::new(format!("the rules don't know plan `{plan}`")))?;
             let roots = engine.roots().paths;
             let context = EvalContext { now: input.now };
-            let selection = Walker::new(engine, context, None).select(&roots, index);
+            let mut selection = Walker::new(engine, context, None).select(&roots, index);
+            // Copies other devices' files are already backed up where they
+            // come from.
+            let copies = open_shared(&input.data_dir, input.device.clone())?
+                .copy_targets()
+                .map_err(|err| crate::failure("the shared database failed", &err))?;
+            let intos: Vec<&str> = loaded.receives.iter().map(|r| r.into.as_str()).collect();
+            crate::receiving::skip_copies(&mut selection.paths, &copies, &intos);
             if selection.paths.is_empty() {
                 return Err(Failure::new(format!(
                     "plan `{plan}` selects nothing to back up; `sietch preview --plan {plan}` \
@@ -235,10 +252,23 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             paths,
             to,
             overwrite,
+            flat,
             ..
         } => open(input, &loaded, device.as_ref())?
-            .restore(snapshot, plan.as_ref(), paths, Path::new(to), *overwrite)
+            .restore(
+                snapshot,
+                plan.as_ref(),
+                paths,
+                Path::new(to),
+                RestoreHow {
+                    overwrite: *overwrite,
+                    flat: *flat,
+                },
+            )
             .map(JobResult::Restore)
             .map_err(|err| crate::failure(format!("can't restore `{snapshot}`"), &err)),
+        JobKind::Receive { receive, .. } => {
+            crate::receiving::receive(input, &loaded, receive).map(JobResult::Receive)
+        }
     }
 }

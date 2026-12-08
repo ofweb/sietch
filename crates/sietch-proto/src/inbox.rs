@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use sietch_types::{DeviceId, PlanId, UnixTime};
 
-use crate::Failure;
+use crate::{Failure, InTheWay, Unreadable};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -38,6 +38,23 @@ pub enum InboxItem {
         plan: PlanId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_success: Option<UnixTime>,
+    },
+    /// A receive on this device couldn't run.
+    ReceiveFailed {
+        receive: String,
+        from: DeviceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<UnixTime>,
+        error: Failure,
+    },
+    /// A receive left files where it is, or couldn't fetch or remove some.
+    ReceiveInTheWay {
+        receive: String,
+        from: DeviceId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        in_the_way: Vec<InTheWay>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<Unreadable>,
     },
     /// A device hasn't been heard from for a while.
     DeviceStale {
