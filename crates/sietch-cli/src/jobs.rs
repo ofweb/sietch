@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use exn::Exn;
 use serde::Serialize;
 use sietch_proto::{
-    Event, JobResult, JobState, JobView, PlanCleanup, Request, Response, RestoreSummary, RunSummary,
+    Event, InTheWayReason, JobResult, JobState, JobView, PlanCleanup, ReceiveSummary, Request,
+    Response, RestoreSummary, RunSummary,
 };
 use sietch_rules::tilde;
 use sietch_sched::JobKind;
@@ -36,6 +37,7 @@ pub fn describe(kind: &JobKind) -> String {
             ..
         } => format!("restore from `{device}`'s snapshot `{snapshot}`"),
         JobKind::Restore { snapshot, .. } => format!("restore from snapshot `{snapshot}`"),
+        JobKind::Receive { receive, .. } => format!("receive `{receive}`"),
     }
 }
 
@@ -144,6 +146,7 @@ fn show_finished(env: &Env, job: &JobView) {
         (Some(JobResult::Run(run)), _) => show_run(env, run),
         (Some(JobResult::Cleanup(cleanup)), _) => show_cleanup(cleanup),
         (Some(JobResult::Restore(restore)), _) => show_restore(env, job, restore),
+        (Some(JobResult::Receive(receive)), _) => show_receive(env, receive),
         (None, Some(failure)) => {
             eprintln!("error: job {} couldn't {}", job.id, describe(&job.kind));
             eprintln!("  caused by: {}", failure.message);
@@ -190,6 +193,40 @@ fn show_run(env: &Env, run: &RunSummary) {
             tilde(&entry.path, &env.home),
             entry.error
         );
+    }
+}
+
+fn show_receive(env: &Env, summary: &ReceiveSummary) {
+    println!(
+        "Received `{}` from `{}`: {} fetched ({}), {} already here, {} removed.",
+        summary.receive,
+        summary.from,
+        count(summary.fetched, "file"),
+        summary.fetched_bytes.human(),
+        count(summary.adopted, "file"),
+        count(summary.removed, "file"),
+    );
+    for entry in &summary.in_the_way {
+        println!(
+            "  left {} alone: {}",
+            tilde(&entry.path, &env.home),
+            in_the_way(entry.why)
+        );
+    }
+    for entry in &summary.failed {
+        println!(
+            "  couldn't receive {}: {}",
+            tilde(&entry.path, &env.home),
+            entry.error
+        );
+    }
+}
+
+/// Why a receive left a file where it is, in a few words.
+pub const fn in_the_way(why: InTheWayReason) -> &'static str {
+    match why {
+        InTheWayReason::NotOurs => "a file this receive didn't put there is in the way",
+        InTheWayReason::Changed => "it was changed here, so it is no longer a copy",
     }
 }
 

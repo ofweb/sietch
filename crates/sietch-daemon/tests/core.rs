@@ -55,6 +55,7 @@ impl World {
                     JobKind::Run { plan } => format!("run {plan}"),
                     JobKind::Cleanup { plan, .. } => format!("cleanup {plan}"),
                     JobKind::Restore { snapshot, .. } => format!("restore {snapshot}"),
+                    JobKind::Receive { receive, .. } => format!("receive {receive}"),
                 };
                 (order.job.id.get(), name)
             })

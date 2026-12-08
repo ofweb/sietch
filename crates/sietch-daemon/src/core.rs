@@ -28,6 +28,7 @@ use crate::runner::{Runner, WorkOrder};
 use crate::web::UiAuth;
 use crate::{Paths, config};
 
+mod receiving;
 mod setup;
 
 /// How many finished jobs the queue view shows.
@@ -451,6 +452,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 }
             }
         }
+        self.queue_receives(now);
         self.start_jobs();
     }
 
@@ -503,7 +505,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .map(|p| p.destination.clone()),
-            JobKind::Restore { destination, .. } => destination.clone(),
+            JobKind::Restore { destination, .. } | JobKind::Receive { destination, .. } => {
+                destination.clone()
+            }
         }
     }
 
@@ -513,7 +517,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 .and_then(|l| l.config.plan.get(plan))
                 .and_then(|p| p.when.unmet(conditions)),
             // Getting files back doesn't wait.
-            JobKind::Restore { .. } => None,
+            JobKind::Restore { .. } | JobKind::Receive { .. } => None,
         }
     }
 
@@ -554,6 +558,30 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     fn order(&self, job: &Job, now: UnixTime) -> Result<WorkOrder, Failure> {
         let loaded = self.loaded()?;
+        if let JobKind::Receive { destination, .. } = &job.kind {
+            // A receive may read from any destination the other device's
+            // plans go to, with the read key that device sealed for this
+            // one: every destination's secrets go with it.
+            let destination = destination
+                .clone()
+                .or_else(|| loaded.config.destination.keys().next().cloned())
+                .ok_or_else(|| Failure::new("there is no destination to receive from"))?;
+            let storage_secrets = loaded
+                .config
+                .destination
+                .values()
+                .filter_map(|dest| dest.storage(&self.paths.home).ok())
+                .flat_map(|storage| storage.secrets().into_iter().cloned().collect::<Vec<_>>())
+                .collect();
+            return Ok(WorkOrder {
+                job: job.clone(),
+                device: self.shared.device().clone(),
+                destination,
+                password: None,
+                storage_secrets,
+                now,
+            });
+        }
         let destination =
             Self::destination_of(Some(&loaded), job).ok_or_else(|| match job.kind.plan() {
                 Some(plan) => ops::unknown_plan(&loaded.config, plan),
@@ -589,6 +617,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             Ok(JobResult::Run(summary)) => summary.run,
             _ => None,
         };
+        if let JobKind::Receive { receive, .. } = &job.kind {
+            self.receive_finished(receive, &result, cancelling);
+        }
         let plan_outcome = match &result {
             _ if cancelling => PlanOutcome::Cancelled,
             Ok(_) => PlanOutcome::Succeeded,
@@ -660,7 +691,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                     eprintln!("{}", shared_failed(&err).one_line());
                 }
             }
-            JobKind::Cleanup { .. } | JobKind::Restore { .. } => {}
+            JobKind::Cleanup { .. } | JobKind::Restore { .. } | JobKind::Receive { .. } => {}
         }
         self.notify_finished(id);
     }
@@ -891,6 +922,33 @@ impl<H: Host, R: Runner> Core<H, R> {
                         paths,
                         to,
                         overwrite,
+                    },
+                    JobPriority::Urgent,
+                ))
+            }
+            JobKind::Receive { receive, .. } => {
+                // A receive taken out of the config still runs, to remove
+                // the copies it left.
+                let from = match loaded.receive(&receive) {
+                    Some(rule) => rule.spec.from.clone(),
+                    None => match self
+                        .shared
+                        .receive_status(&receive)
+                        .map_err(|e| shared_failed(&e))?
+                    {
+                        Some(status) => status.device,
+                        None => {
+                            return Err(Failure::new(format!(
+                                "there is no receive `{receive}`; `sietch receive ls` lists them"
+                            )));
+                        }
+                    },
+                };
+                let destination = self.receive_destination(&from);
+                Ok((
+                    JobKind::Receive {
+                        receive,
+                        destination,
                     },
                     JobPriority::Urgent,
                 ))

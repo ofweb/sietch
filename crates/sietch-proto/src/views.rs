@@ -207,6 +207,7 @@ pub enum JobResult {
     Run(RunSummary),
     Cleanup(PlanCleanup),
     Restore(RestoreSummary),
+    Receive(crate::ReceiveSummary),
 }
 
 impl JobResult {
@@ -214,6 +215,7 @@ impl JobResult {
     pub fn is_incomplete(&self) -> bool {
         match self {
             Self::Run(run) => run.backup.errors > 0 || !run.unreadable.is_empty(),
+            Self::Receive(receive) => !receive.failed.is_empty(),
             Self::Cleanup(_) | Self::Restore(_) => false,
         }
     }

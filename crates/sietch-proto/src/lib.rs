@@ -11,6 +11,7 @@ mod catalog;
 mod changes;
 mod devices;
 mod inbox;
+mod receiving;
 mod results;
 mod rules;
 #[cfg(feature = "ts")]
@@ -30,6 +31,7 @@ pub use catalog::{
 pub use changes::Change;
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
 pub use inbox::{InboxItem, InboxView};
+pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};
 pub use results::{
     BackupSummary, CleanupSummary, DumpFormat, DumpSummary, RestoreSummary, SnapshotInfo,
 };
