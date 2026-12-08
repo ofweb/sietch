@@ -642,23 +642,40 @@ match = { all = ["glob:/home/kid/School/**", "newer:1y"] }
 into  = "~/Family/School"
 ```
 
+As built in M8 ([ADR 0016](docs/adr/0016-receiving.md)):
+
 - **Receive rules use the rule language** on the other device's catalog:
-  paths, kinds, sizes and ages. Matchers that need the other device's disk
-  (`marker:`, `gitignored`) can't be used.
+  paths (written in full: `~` would be this computer's home), kinds, sizes
+  and ages. Matchers that need the other device's disk (`marker:`,
+  `gitignored`) can't be used. A receive starts from exactly one folder, and
+  two receives can't share a folder here.
 - **`into`** replaces the match's literal folder (`/home/anna/Pictures/family`)
   with the local folder.
-- **One-off copies** ("copy this folder to this computer", `sietch copy
-  desktop:/home/anna/Taxes/2025 ~/Taxes`) are receives that don't follow
-  later versions.
-- **A receive job** syncs the catalog, works out which copies are missing or
-  out of date, and restores them from the newest snapshot that has them.
-- **Copies are read-only** and recorded in the catalog (`received`), so the UI
-  can show where they came from and the walk leaves them out of this device's
-  backups.
-- **A receive never overwrites a local file** it didn't put there; it
-  reports the clash instead. Copies the rules no longer want are removed.
-- Exactly what happens on a clash, and whether a changed copy becomes a new
-  local file, is an open question.
+- **`sietch receive add desktop:/home/anna/Pictures ~/Pictures`** writes the
+  rule (`--name`, `--match` for more); `receive ls`, `receive run [name]`
+  and `receive rm <name> [--keep]` follow. In the UI: Files → "Copy to this
+  computer…" → "Keep it up to date", and the "Received here" list on
+  Devices.
+- **One-off copies** (`sietch copy desktop:/home/anna/Taxes/2025 ~/Taxes`,
+  or "Copy to this computer…" → "Once") restore the file or folder from the
+  latest run that has it, into the folder under its own name, and never over
+  a file of the same name.
+- **The daemon queues a receive** when it is new or its rule changed, when
+  the other device has a newer run, or 15 minutes after a failure. The job
+  restores what's missing or newer from each plan's latest run into
+  `<into>/.sietch-receiving` and renames each copy into place. It works with
+  the other device off.
+- **Copies are read-only** and recorded in `received` in `shared.db` (local
+  to this device), so the UI shows them and backups leave them out, with the
+  folders that hold only copies.
+- **A receive never overwrites a file it didn't put there.** A file of this
+  computer's own in the way, or a copy changed here, is left alone and shows
+  in the inbox; a changed copy stops being a copy. A file already there that
+  is the wanted version is adopted; a copy deleted here is fetched again.
+  Copies the rule no longer wants are deleted.
+- **Stopping a receive** deletes its copies (only them), or with `--keep`
+  ("Keep them") leaves them as ordinary files. A turned-off receive
+  (`enabled = false`) keeps its copies as they are.
 
 ---
 
@@ -1070,8 +1087,6 @@ See [ROADMAP.md](ROADMAP.md).
 
 - **Mass-change detection**: which signals, which thresholds, and how a held
   run is released.
-- **Receive clashes**: what happens when a copy's path holds a local file, or
-  someone edits a copy.
 - **Google Drive sign-in from the web UI**: `sietch dest sign-in` runs on the
   computer being signed in, since Google redirects to `127.0.0.1`; how the
   web UI does it from another computer is open.
@@ -1145,3 +1160,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-07 | M6 is done. The UI moves ahead: M10 (status), then M7, M11 (rules), M8 and M9 each with their screens. The daemon serves the UI on `127.0.0.1:7457`; `sietch ui` signs a browser in with a one-time link that sets a cookie derived from the device key, and Host and Origin are checked. One `POST /api/request` route takes the socket's envelope; `/api/events` sends every change to every tab, with no topics. A missing `sietch.toml` is an empty config, so a new computer is set up from the UI (`plans add`, `inbox` and `ui` are new commands). The UI is tested with Playwright against the real binary. See [ADR 0013](docs/adr/0013-web-ui-api-and-sign-in.md). |
 | 2026-12-07 | M10 is done. M7: runs are the unit of time for browsing (`ls --run`); compare takes two runs of one plan and calls a file changed when its catalog version is different; `dump` and `/api/download` stream a file, or a folder as zip or tar, without staging, and a download is allowed by `Sec-Fetch-Site` instead of `Origin`; `restore --in-place` needs paths and `--yes` or a prompt. See [ADR 0014](docs/adr/0014-getting-things-back.md). |
 | 2026-12-07 | M7 is done. M11: the rule engine runs in the browser as WebAssembly (`sietch-wasm`, three exports, JSON in and out); `preview` and `explain` take staged config files; a save that makes a passing rule test fail is refused; config history is `.history/<n>.json` with each file's text from before, not a git repository, and going back is itself a change. See [ADR 0015](docs/adr/0015-rules-in-the-browser.md). |
+| 2026-12-08 | M11 is done. M8: receives are `[[receive]]` rules matched against the other device's catalog, starting from one folder that `into` replaces; the daemon keeps them up to date from the other device's backups, so it can be off. A receive never writes over a file it didn't put there: a file in the way, or a copy changed here, is left alone and reported in the inbox, and a changed copy stops being a copy. Copies are read-only, recorded only on this device, and left out of its backups with the folders holding only copies. One-off copies are flat restores. See [ADR 0016](docs/adr/0016-receiving.md). |
