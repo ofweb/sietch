@@ -26,3 +26,4 @@ four-digit number and add a row to the index below.
 | [0014](0014-getting-things-back.md) | Browsing runs, comparing, downloading and restoring in place | accepted | 2026-12-07 |
 | [0015](0015-rules-in-the-browser.md) | Rules in the browser, saving through tests, and config history | accepted | 2026-12-07 |
 | [0016](0016-receiving.md) | Receiving: copies of other devices' files, from their backups | accepted | 2026-12-08 |
+| [0017](0017-held-runs-and-alerts.md) | Held runs, alerts as records, checks and notifications | accepted | 2026-12-08 |

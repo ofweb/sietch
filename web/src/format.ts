@@ -41,6 +41,26 @@ export function count(n: number, noun: string, plural = `${noun}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? noun : plural}`;
 }
 
+/** A message as a sentence: what the daemon says carries no full stop. */
+export function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/** The folder every one of `paths` is in. */
+export function commonFolder(paths: string[]): string {
+  const [first, ...rest] = paths;
+  if (first === undefined) return "/";
+  let parts = first.split("/").slice(0, -1);
+  for (const path of rest) {
+    const other = path.split("/");
+    let i = 0;
+    while (i < parts.length && parts[i] === other[i]) i += 1;
+    parts = parts.slice(0, i);
+  }
+  return parts.join("/") || "/";
+}
+
 export function nextRun(next: Next, now: UnixTime): string {
   switch (next.kind) {
     case "manual":
@@ -83,5 +103,7 @@ export function jobTitle(kind: JobKind): string {
       return kind.flat ? `Copy from ${kind.device ?? "this computer"}` : "Restore files";
     case "receive":
       return `Receive ${kind.receive}`;
+    case "check":
+      return `Check ${kind.destination}${kind.read_data ? ", reading everything back" : ""}`;
   }
 }

@@ -330,9 +330,12 @@ computers, and each is its own.
   snapshot of each of the last 7 days that have one, judged per device
   (host), and only among the plan's own snapshots. A retention that keeps
   nothing is a config error, not a way to delete everything.
-- **Held runs**: a run where a large share of files changed or became
-  unreadable is published as **held** and raises an alert. Cleanup keeps
-  every snapshot before a held run until you release it.
+- **Held runs**: a run where at least `[safety] share` percent (50) of the
+  plan's files changed, went or became unreadable since its last run, and
+  at least `[safety] files` (20) of them, is published as **held** and
+  raises an alert. Cleanup keeps every snapshot before a held run until its
+  device releases it (`sietch runs release`, or from the Inbox, which shows
+  what changed). See [ADR 0017](docs/adr/0017-held-runs-and-alerts.md).
 - **Same chunker everywhere**: every destination of a setup is created with
   the same chunker parameters, so equal files get equal chunks (and an equal
   content hash in the catalog) in every destination, and snapshots can be
@@ -441,6 +444,15 @@ destination = "usb"
 schedule    = "daily 03:00"
 retention   = { daily = 14, weekly = 8, monthly = 24, yearly = 5 }
 when        = { ac_power = true }
+ping        = "op://sietch/healthchecks/usb-daily"   # or an https:// URL
+
+# when a run is held (ADR 0017); these are the defaults
+[safety]
+share = 50                             # percent of the plan's files
+files = 20                             # and at least this many
+
+[notify]
+desktop = true                         # alerts as desktop notifications
 ```
 
 ---
@@ -942,33 +954,33 @@ throughput then. No remote storage provider is compiled in meanwhile.
 
 ## Notifications
 
-Events → **inbox** → routing rules → channels.
+Problems → **alerts** → the **inbox** and notifications
+([ADR 0017](docs/adr/0017-held-runs-and-alerts.md)).
 
-- **An inbox in the UI** is where everything lands first: one item per
-  (kind, subject). A new event of the same kind for the same plan **updates
-  the unread item instead of adding another**. Items carry **inline
-  actions**: retry a job, open the log, release a held run, unlock secrets.
-  A `recovered` event marks the item resolved.
-- **Alerts are shared**: a device publishes its alerts as records, so every
-  computer's inbox shows every device's problems.
-- **Per kind**: show only in the inbox, or also notify. Failures, `held`,
-  `stale` and `secret.unavailable` notify by default.
-- **Events**:
-  - `job.failed`, `job.succeeded` (opt-in), `run.held`
-  - `plan.stale`, `device.stale` (no run in N × the interval, seen by the
-    other devices)
-  - `secret.unavailable`, `check.failed`, `quota.low`, `receive.clash`
-- **Channels**:
-  - Desktop notifications (freedesktop D-Bus) on the computer where it is
-    seen. Every computer can notify about every device it reads.
-  - Plugins (later): ntfy (shipped), email/SMTP, Pushover, Gotify, Matrix,
-    Discord/Slack webhooks; Web Push to a phone with the phone milestone.
-- **Routing**: match on event, severity, device or plan → channels.
-  Includes a dedupe window, "recovered" follow-ups, quiet hours, and an
-  optional daily digest.
-- **Dead-man's switch**: if every computer is off, nobody notices. Every plan
-  can ping a **healthchecks.io**-style URL after each success, so silence
-  raises an alert from outside.
+- **Alerts are records**: each device publishes its problems as rows of the
+  shared `alert` table, one per kind and subject, so every computer's inbox
+  shows every device's problems. A repeat of an open alert counts it
+  (`count`, `last_at`) instead of adding another; fixing the problem
+  resolves it; one that comes back starts again.
+- **Kinds so far**: `plan_failed` (resolved by the next success),
+  `run_held` (resolved by a release) and `check_failed` (resolved by a
+  passing check). Stale plans and devices, broken config and receives that
+  need looking at come from status, as before.
+- **The inbox** lists them, held runs first, with **inline actions**:
+  release a held run (with what changed), back up a failing plan now, check
+  a destination again, try a receive again. Only the device a problem is on
+  can act on it; others say who can.
+- **Desktop notifications** (freedesktop, on the session bus) for alerts
+  that are new or came back, on every computer that reads them, for every
+  device. `[notify] desktop = false` turns them off.
+- **Dead-man's switch**: if every computer is off, nobody notices. A plan's
+  `ping` (a URL or a secret reference to one) is POSTed after every run, and
+  `<url>/fail` with the error after a failure, as healthchecks.io takes
+  them, so silence raises an alert from outside.
+- **Later, as plugins**: other channels (ntfy shipped, email, Pushover,
+  Gotify, Matrix, webhooks; Web Push with the phone milestone), routing on
+  kind, device or plan, quiet hours and a daily digest; more kinds such as
+  `secret.unavailable` and `quota.low`.
 
 ---
 
@@ -1085,8 +1097,6 @@ See [ROADMAP.md](ROADMAP.md).
 
 ## Open questions
 
-- **Mass-change detection**: which signals, which thresholds, and how a held
-  run is released.
 - **Google Drive sign-in from the web UI**: `sietch dest sign-in` runs on the
   computer being signed in, since Google redirects to `127.0.0.1`; how the
   web UI does it from another computer is open.
@@ -1161,3 +1171,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-07 | M10 is done. M7: runs are the unit of time for browsing (`ls --run`); compare takes two runs of one plan and calls a file changed when its catalog version is different; `dump` and `/api/download` stream a file, or a folder as zip or tar, without staging, and a download is allowed by `Sec-Fetch-Site` instead of `Origin`; `restore --in-place` needs paths and `--yes` or a prompt. See [ADR 0014](docs/adr/0014-getting-things-back.md). |
 | 2026-12-07 | M7 is done. M11: the rule engine runs in the browser as WebAssembly (`sietch-wasm`, three exports, JSON in and out); `preview` and `explain` take staged config files; a save that makes a passing rule test fail is refused; config history is `.history/<n>.json` with each file's text from before, not a git repository, and going back is itself a change. See [ADR 0015](docs/adr/0015-rules-in-the-browser.md). |
 | 2026-12-08 | M11 is done. M8: receives are `[[receive]]` rules matched against the other device's catalog, starting from one folder that `into` replaces; the daemon keeps them up to date from the other device's backups, so it can be off. A receive never writes over a file it didn't put there: a file in the way, or a copy changed here, is left alone and reported in the inbox, and a changed copy stops being a copy. Copies are read-only, recorded only on this device, and left out of its backups with the folders holding only copies. One-off copies are flat restores. See [ADR 0016](docs/adr/0016-receiving.md). |
+| 2026-12-08 | M8 is done. M9: a run that changed or lost at least half its plan's files (and at least 20; `[safety]`) is held, as a shared row in the same record as the run; cleanup keeps every snapshot before an unreleased held run, and only its device releases it. Alerts are shared rows, one per kind and subject, counted and resolved; the inbox is built from them. Each device checks its own repositories weekly; desktop notifications go out on every computer for alerts that are new or came back; plans can ping a healthchecks URL. Records move to schema 3. See [ADR 0017](docs/adr/0017-held-runs-and-alerts.md). |
