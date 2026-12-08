@@ -2,7 +2,7 @@
 //! the device it receives from, from that device's backups, so it works
 //! with that device off.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -10,7 +10,7 @@ use sietch_catalog::{Held, InTheWay, OnDisk, Step, Wanted};
 use sietch_config::{Loaded, Receive};
 use sietch_proto::{Failure, InTheWayReason, ReceiveSummary, Unreadable};
 use sietch_repo::RestoreHow;
-use sietch_rules::{EvalContext, FileKind, FileMeta, MarkerSet};
+use sietch_rules::{EvalContext, FileKind, FileMeta, MarkerSet, is_within};
 use sietch_store::Shared;
 use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
 
@@ -257,6 +257,38 @@ impl Doing<'_> {
     }
 }
 
+/// Takes the copies out of a backup's `paths`, and the folders in a
+/// receive's folder that hold only copies: a folder there stays only on the
+/// way to something of this device's own.
+pub fn skip_copies(paths: &mut Vec<String>, copies: &HashSet<String>, intos: &[&str]) {
+    if copies.is_empty() && intos.is_empty() {
+        return;
+    }
+    let inside = |path: &str| intos.iter().any(|into| is_within(path, into));
+    let parent = |path: &str| path.rsplit_once('/').map(|(up, _)| up.to_owned());
+    // With the copies, so a folder of only copies isn't taken for empty.
+    let parents: HashSet<String> = paths
+        .iter()
+        .filter(|path| inside(path))
+        .filter_map(|path| parent(path))
+        .collect();
+    paths.retain(|path| !copies.contains(path));
+    let mut keep = HashSet::new();
+    for leaf in paths
+        .iter()
+        .filter(|path| inside(path) && !parents.contains(path.as_str()))
+    {
+        let mut at = Some(leaf.clone());
+        while let Some(path) = at.filter(|path| inside(path)) {
+            at = parent(&path);
+            if !keep.insert(path) {
+                break;
+            }
+        }
+    }
+    paths.retain(|path| !inside(path) || keep.contains(path));
+}
+
 /// Does the receive called `name`. A receive no longer in the config
 /// removes the copies it left.
 pub fn receive(
@@ -342,4 +374,41 @@ pub fn receive(
     }
     doing.summary.in_the_way.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(doing.summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backups_skip_copies_and_folders_of_only_copies() {
+        let mut paths: Vec<String> = [
+            "/h/Documents",
+            "/h/Documents/mine.txt",
+            "/h/Documents/desk",
+            "/h/Documents/desk/a.jpg",
+            "/h/Documents/desk/trip",
+            "/h/Documents/desk/trip/c.jpg",
+            "/h/Documents/desk/odd",
+            "/h/Documents/desk/odd/mine.jpg",
+            "/h/Documents/desk/empty",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let copies: HashSet<String> = ["/h/Documents/desk/a.jpg", "/h/Documents/desk/trip/c.jpg"]
+            .map(str::to_owned)
+            .into();
+        skip_copies(&mut paths, &copies, &["/h/Documents/desk"]);
+        assert_eq!(
+            paths,
+            [
+                "/h/Documents",
+                "/h/Documents/mine.txt",
+                "/h/Documents/desk",
+                "/h/Documents/desk/odd",
+                "/h/Documents/desk/odd/mine.jpg",
+                "/h/Documents/desk/empty",
+            ]
+        );
+    }
 }

@@ -176,9 +176,8 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             let copies = open_shared(&input.data_dir, input.device.clone())?
                 .copy_targets()
                 .map_err(|err| crate::failure("the shared database failed", &err))?;
-            if !copies.is_empty() {
-                selection.paths.retain(|path| !copies.contains(path));
-            }
+            let intos: Vec<&str> = loaded.receives.iter().map(|r| r.into.as_str()).collect();
+            crate::receiving::skip_copies(&mut selection.paths, &copies, &intos);
             if selection.paths.is_empty() {
                 return Err(Failure::new(format!(
                     "plan `{plan}` selects nothing to back up; `sietch preview --plan {plan}` \
