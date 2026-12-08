@@ -182,6 +182,8 @@ function answerFor(request: Request) {
       return "joined" as const;
     case "device_remove":
       return "devices" as const;
+    case "run_release":
+      return "released" as const;
     default:
       return "ok" as const;
   }

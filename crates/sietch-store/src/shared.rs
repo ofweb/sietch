@@ -15,21 +15,23 @@ use rusqlite::session::{ChangesetIter, ConflictAction, Session};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sietch_catalog::{
-    ChainHash, ContentHash, Current, EncryptionKey, FileChanges, FileKind, Header, Kind, Listed,
-    Peer, PublicKey, PublicKeys, Removed, is_checkpoint,
+    ChainHash, ContentHash, Current, EncryptionKey, FileChanges, FileKind, Header, Hold, Kind,
+    Listed, Peer, PublicKey, PublicKeys, Removed, is_checkpoint,
 };
-use sietch_proto::{CatalogEntry, Failure, FileVersion, RunView};
+use sietch_proto::{AlertKind, CatalogEntry, Failure, FileVersion, HeldRun, RunView};
 use sietch_sched::History;
 use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
 
+mod alerts;
 mod received;
 
+pub use alerts::CheckStatus;
 pub use received::ReceiveStatus;
 
 /// The version of the shared tables that records carry. Tables only grow
 /// (ADR 0006); a record with a newer schema is refused until sietch is
 /// updated.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// The shared tables, in the order a checkpoint copies them. Each one's
 /// primary key starts with the device that owns the row.
@@ -40,6 +42,8 @@ const SHARED_TABLES: &[&str] = &[
     "file_version",
     "peer",
     "config_file",
+    "held_run",
+    "alert",
 ];
 
 const MIGRATIONS: &[&str] = &[
@@ -191,6 +195,51 @@ CREATE TABLE receive_status (
     finished_at     INTEGER NOT NULL,
     seen_run        INTEGER,
     summary         TEXT,
+    error           TEXT
+);
+",
+    // Safety and notifications (M9).
+    r"
+-- Runs held for changing or losing a large share of their plan's files
+-- (ADR 0017), until their device releases them.
+CREATE TABLE held_run (
+    device          TEXT    NOT NULL,
+    run             INTEGER NOT NULL,
+    plan            TEXT    NOT NULL,
+    files_changed   INTEGER NOT NULL,
+    files_removed   INTEGER NOT NULL,
+    files_before    INTEGER NOT NULL,
+    released_at     INTEGER,
+    PRIMARY KEY (device, run)
+) WITHOUT ROWID;
+-- Each device's problems: one per kind and subject, counted while it lasts.
+CREATE TABLE alert (
+    device          TEXT    NOT NULL,
+    kind            TEXT    NOT NULL,
+    subject         TEXT    NOT NULL,
+    first_at        INTEGER NOT NULL,
+    last_at         INTEGER NOT NULL,
+    count           INTEGER NOT NULL,
+    resolved_at     INTEGER,
+    -- JSON: what went wrong, for alerts that carry it.
+    error           TEXT,
+    PRIMARY KEY (device, kind, subject)
+) WITHOUT ROWID;
+-- Not shared: the alerts this computer told its person about, by when each
+-- began, so one that comes back is told again.
+CREATE TABLE alert_notified (
+    device          TEXT    NOT NULL,
+    kind            TEXT    NOT NULL,
+    subject         TEXT    NOT NULL,
+    first_at        INTEGER NOT NULL,
+    PRIMARY KEY (device, kind, subject)
+);
+-- Not shared: when this device first knew each destination and last
+-- checked its repository there.
+CREATE TABLE check_status (
+    destination     TEXT    PRIMARY KEY,
+    known_at        INTEGER NOT NULL,
+    checked_at      INTEGER,
     error           TEXT
 );
 ",
@@ -1152,8 +1201,15 @@ fn file_version(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileVersion> {
     })
 }
 
+// Runs with whether each is held: a subquery, so callers filter on `device`
+// and `plan` as they would on `run`.
 const RUN_COLUMNS: &str = "SELECT run, plan, destination, snapshot, started_at, finished_at,
-            outcome, files, bytes, files_new, files_changed, files_removed FROM run";
+            outcome, files, bytes, files_new, files_changed, files_removed,
+            held, held_changed, held_removed, held_before, released_at
+     FROM (SELECT r.*, h.run IS NOT NULL AS held, h.files_changed AS held_changed,
+                  h.files_removed AS held_removed, h.files_before AS held_before,
+                  h.released_at
+           FROM run r LEFT JOIN held_run h ON h.device = r.device AND h.run = r.run)";
 
 fn run_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunView> {
     Ok(RunView {
@@ -1169,6 +1225,18 @@ fn run_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunView> {
         files_new: from_sql_u64(row.get(9)?),
         files_changed: from_sql_u64(row.get(10)?),
         files_removed: from_sql_u64(row.get(11)?),
+        held: if row.get(12)? {
+            Some(HeldRun {
+                hold: Hold {
+                    changed: from_sql_u64(row.get(13)?),
+                    removed: from_sql_u64(row.get(14)?),
+                    before: from_sql_u64(row.get(15)?),
+                },
+                released_at: row.get::<_, Option<i64>>(16)?.map(UnixTime::from_secs),
+            })
+        } else {
+            None
+        },
     })
 }
 
@@ -1350,7 +1418,8 @@ impl Writer<'_> {
     }
 
     /// Records how a run of `plan` that started at `started` ended: a
-    /// success resets the failures, a failure adds one.
+    /// success resets the failures and resolves the plan's alert, a failure
+    /// adds one and raises it.
     pub fn plan_ran(
         &self,
         plan: &PlanId,
@@ -1358,17 +1427,21 @@ impl Writer<'_> {
         outcome: &PlanOutcome,
         run: Option<u64>,
     ) -> Result<(), SharedError> {
+        let at = started;
         let (device, plan, started) = (self.device.as_str(), plan.as_str(), started.as_secs());
         match outcome {
-            PlanOutcome::Succeeded => self.tx.execute(
-                "INSERT INTO plan_status (device, plan, last_attempt_at, last_success_at,
-                                          failures, last_run, error)
-                 VALUES (?1, ?2, ?3, ?3, 0, ?4, NULL)
-                 ON CONFLICT (device, plan) DO UPDATE SET last_attempt_at = ?3,
-                     last_success_at = ?3, failures = 0,
-                     last_run = COALESCE(?4, last_run), error = NULL",
-                params![device, plan, started, run.map(sql_u64)],
-            ),
+            PlanOutcome::Succeeded => {
+                self.tx.execute(
+                    "INSERT INTO plan_status (device, plan, last_attempt_at, last_success_at,
+                                              failures, last_run, error)
+                     VALUES (?1, ?2, ?3, ?3, 0, ?4, NULL)
+                     ON CONFLICT (device, plan) DO UPDATE SET last_attempt_at = ?3,
+                         last_success_at = ?3, failures = 0,
+                         last_run = COALESCE(?4, last_run), error = NULL",
+                    params![device, plan, started, run.map(sql_u64)],
+                )?;
+                self.resolve(AlertKind::PlanFailed, plan, at)
+            }
             PlanOutcome::Failed(failure) => {
                 let error = serde_json::to_string(failure).map_err(|err| SharedError::Corrupt {
                     what: "plan error",
@@ -1380,15 +1453,18 @@ impl Writer<'_> {
                      ON CONFLICT (device, plan) DO UPDATE SET last_attempt_at = ?3,
                          failures = failures + 1, error = ?4",
                     params![device, plan, started, error],
-                )
+                )?;
+                self.raise(AlertKind::PlanFailed, plan, Some(failure), at)
             }
-            PlanOutcome::Cancelled => self.tx.execute(
-                "INSERT INTO plan_status (device, plan, last_attempt_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (device, plan) DO UPDATE SET last_attempt_at = ?3",
-                params![device, plan, started],
-            ),
-        }?;
-        Ok(())
+            PlanOutcome::Cancelled => {
+                self.tx.execute(
+                    "INSERT INTO plan_status (device, plan, last_attempt_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (device, plan) DO UPDATE SET last_attempt_at = ?3",
+                    params![device, plan, started],
+                )?;
+                Ok(())
+            }
+        }
     }
 
     /// Lists `device` as paired with this one, or takes it back after a

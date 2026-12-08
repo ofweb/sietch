@@ -3139,6 +3139,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "ureq",
 ]
 
 [[package]]

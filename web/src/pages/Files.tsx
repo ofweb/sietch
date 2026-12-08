@@ -810,6 +810,7 @@ export function Files() {
               {allRuns.map((r) => (
                 <option key={r.run} value={r.run}>
                   Run {r.run} · {r.plan} · {absolute(r.started_at)}
+                  {r.held && !r.held.released_at ? " · held" : ""}
                 </option>
               ))}
             </select>

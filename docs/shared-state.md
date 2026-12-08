@@ -183,32 +183,40 @@ CREATE TABLE pin (device TEXT PRIMARY KEY, signing BLOB NOT NULL,
 
 People (who owns which device) are left for the web UI.
 
-### Later: written by each device
+### Safety: written by each device (schema 3)
 
 ```sql
--- Files this device holds as copies of another device's files. The scanner
--- leaves them out of the device's own backups.
-CREATE TABLE received (
-    device          TEXT NOT NULL,
-    path            TEXT NOT NULL,
-    from_device     TEXT NOT NULL,
-    from_plan       TEXT NOT NULL,
-    from_path       TEXT NOT NULL,
-    from_run        INTEGER NOT NULL,
-    PRIMARY KEY (device, path)
+-- Runs held for changing or losing a large share of their plan's files
+-- (ADR 0017). Only the device that made the run releases it.
+CREATE TABLE held_run (
+    device          TEXT    NOT NULL,
+    run             INTEGER NOT NULL,
+    plan            TEXT    NOT NULL,
+    files_changed   INTEGER NOT NULL,
+    files_removed   INTEGER NOT NULL,
+    files_before    INTEGER NOT NULL,
+    released_at     INTEGER,
+    PRIMARY KEY (device, run)
 ) WITHOUT ROWID;
-
--- Things a person should see: failures, held backups, a full disk.
+-- Things a person should see, one row per kind and subject, counted while
+-- they last: plan_failed (a plan), run_held (a run), check_failed (a
+-- destination). One that comes back after it was resolved starts again.
 CREATE TABLE alert (
-    device          TEXT NOT NULL,
-    alert           INTEGER NOT NULL,
-    raised_at       INTEGER NOT NULL,
-    kind            TEXT NOT NULL,        -- failed | stale | held | disk_full | ...
-    message         TEXT NOT NULL,
+    device          TEXT    NOT NULL,
+    kind            TEXT    NOT NULL,
+    subject         TEXT    NOT NULL,
+    first_at        INTEGER NOT NULL,
+    last_at         INTEGER NOT NULL,
+    count           INTEGER NOT NULL,
     resolved_at     INTEGER,
-    PRIMARY KEY (device, alert)
+    error           TEXT,                 -- JSON, for alerts that carry one
+    PRIMARY KEY (device, kind, subject)
 ) WITHOUT ROWID;
 ```
+
+Copies a receive put here (`received`, M8), the alerts this computer has
+shown as notifications (`alert_notified`) and when it last checked each
+destination (`check_status`) stay on the device and are never in a record.
 
 From the experiment, 200,000 files cost about 2.7 MB for the first record and
 kilobytes per day after that. A large change (a device's first catalog) is one

@@ -208,6 +208,24 @@ pub enum JobResult {
     Cleanup(PlanCleanup),
     Restore(RestoreSummary),
     Receive(crate::ReceiveSummary),
+    Check(CheckSummary),
+}
+
+/// How a check of this device's repository in a destination went: it
+/// passed, or the job failed with what it found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CheckSummary {
+    pub destination: DestinationId,
+    pub snapshots: u64,
+    /// Every pack was read back, not only the index and the snapshots'
+    /// structure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_data: bool,
+    /// Things that are odd but don't harm what's stored, such as data no
+    /// snapshot uses that cleanup hasn't marked yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl JobResult {
@@ -216,7 +234,7 @@ impl JobResult {
         match self {
             Self::Run(run) => run.backup.errors > 0 || !run.unreadable.is_empty(),
             Self::Receive(receive) => !receive.failed.is_empty(),
-            Self::Cleanup(_) | Self::Restore(_) => false,
+            Self::Cleanup(_) | Self::Restore(_) | Self::Check(_) => false,
         }
     }
 }
@@ -232,6 +250,10 @@ pub struct RunSummary {
     /// The run's number in the catalog: this device's runs count up from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<u64>,
+    /// The run changed or lost a large share of the plan's files, so it's
+    /// held: cleanup keeps everything before it until it's released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<sietch_catalog::Hold>,
     /// Paths the walk couldn't read, so the snapshot is without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<Unreadable>,

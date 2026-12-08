@@ -79,6 +79,37 @@ pub fn activation_socket() -> std::io::Result<Option<std::os::unix::net::UnixLis
     }
 }
 
+/// Where notifications go instead of the desktop, for tests: each is
+/// appended to this file as a line, title and body split by a tab.
+pub const NOTIFY_LOG_ENV: &str = "SIETCH_NOTIFY_LOG";
+
+/// Shows a desktop notification, through the freedesktop notification
+/// service on Linux. Does nothing where there's none; blocks until it's
+/// shown, so call it off the daemon's core.
+pub fn notify(title: &str, body: &str) {
+    if let Some(log) = std::env::var_os(NOTIFY_LOG_ENV) {
+        use std::io::Write;
+        let line = |text: &str| text.replace(['\t', '\n'], " ");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = writeln!(file, "{}\t{}", line(title), line(body));
+        }
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            runtime.block_on(linux::notify(title, body));
+        }
+    }
+}
+
 /// Tells systemd the service is ready (`Type=notify`). Does nothing outside
 /// systemd.
 pub fn notify_ready() {
@@ -118,9 +149,39 @@ pub fn notify_watchdog() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::collections::HashMap;
     use std::time::Duration;
 
     use zbus::OwnedVariant;
+    use zbus::Variant;
+
+    /// A notification through the session bus, as `notify-send` sends it.
+    pub async fn notify(title: &str, body: &str) {
+        let send = async {
+            let bus = zbus::Connection::session().await.ok()?;
+            let hints: HashMap<&str, Variant<'_>> = HashMap::new();
+            bus.call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(
+                    "sietch",
+                    0u32,
+                    "",
+                    title,
+                    body,
+                    Vec::<&str>::new(),
+                    hints,
+                    -1i32,
+                ),
+            )
+            .await
+            .ok()
+        };
+        // Nobody showing notifications must not stall the daemon.
+        let _ = tokio::time::timeout(Duration::from_secs(5), send).await;
+    }
 
     /// NetworkManager's `NMMetered`: 1 yes, 2 no, 3 guessed yes, 4 guessed
     /// no, 0 unknown.

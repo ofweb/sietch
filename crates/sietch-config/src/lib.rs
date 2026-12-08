@@ -42,6 +42,64 @@ pub struct Config {
     pub test: Vec<TestSpec>,
     #[serde(default)]
     pub receive: Vec<ReceiveSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety: Option<SafetyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<NotifyConfig>,
+}
+
+/// When a run is held: at least `share` percent of the plan's files
+/// changed or went since its last run, and at least `files` of them
+/// ([ADR 0017](../../docs/adr/0017-held-runs-and-alerts.md)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafetyConfig {
+    #[serde(default = "SafetyConfig::default_share")]
+    pub share: u8,
+    #[serde(default = "SafetyConfig::default_files")]
+    pub files: u64,
+}
+
+impl SafetyConfig {
+    const fn default_share() -> u8 {
+        50
+    }
+
+    const fn default_files() -> u64 {
+        20
+    }
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            share: Self::default_share(),
+            files: Self::default_files(),
+        }
+    }
+}
+
+/// How this computer tells its person about alerts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyConfig {
+    /// New alerts, and alerts that come back, as desktop notifications.
+    #[serde(default = "NotifyConfig::default_desktop")]
+    pub desktop: bool,
+}
+
+impl NotifyConfig {
+    const fn default_desktop() -> bool {
+        true
+    }
+}
+
+impl Default for NotifyConfig {
+    fn default() -> Self {
+        Self {
+            desktop: Self::default_desktop(),
+        }
+    }
 }
 
 /// This device, as the other devices of the setup know it.
@@ -63,6 +121,10 @@ pub struct DestinationConfig {
     /// `sietch dest password` shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<SecretRef>,
+    /// How often this device checks its repository there: weekly if not
+    /// set; `manual` checks only when asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Schedule>,
     /// Everything else belongs to the plugin, which validates it.
     #[serde(flatten)]
     pub settings: toml::Table,
@@ -91,6 +153,16 @@ pub struct GdriveConfig {
 
 /// The folder a `gdrive` destination uses when its config names none.
 pub const GDRIVE_FOLDER: &str = "sietch";
+
+/// How often a destination is checked when its config doesn't say.
+pub const CHECK_DEFAULT: Schedule = Schedule::Every(7 * 24 * 60 * 60);
+
+impl DestinationConfig {
+    /// How often this device checks its repository there.
+    pub fn check_schedule(&self) -> Schedule {
+        self.check.unwrap_or(CHECK_DEFAULT)
+    }
+}
 
 impl Storage {
     /// The secrets reaching this storage takes.
@@ -196,6 +268,41 @@ pub struct PlanConfig {
     /// Which snapshots cleanup keeps. Without it, cleanup removes nothing.
     #[serde(default)]
     pub retention: Option<Retention>,
+    /// Pinged after each run: the URL on success, the URL with `/fail` on
+    /// failure, as healthchecks.io takes them. A secret reference keeps the
+    /// URL out of the config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ping: Option<Ping>,
+}
+
+/// Where a plan's runs are reported: a URL, or a secret reference to one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Ping {
+    Url(String),
+    Secret(SecretRef),
+}
+
+impl TryFrom<String> for Ping {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        if text.starts_with("https://") || text.starts_with("http://") {
+            return Ok(Self::Url(text));
+        }
+        SecretRef::new(text)
+            .map(Self::Secret)
+            .map_err(|err| format!("`ping` must be an http(s) URL or a secret reference: {err}"))
+    }
+}
+
+impl From<Ping> for String {
+    fn from(ping: Ping) -> Self {
+        match ping {
+            Ping::Url(url) => url,
+            Ping::Secret(secret) => secret.into(),
+        }
+    }
 }
 
 /// One config file's name (as shown in messages) and text.
@@ -398,6 +505,23 @@ impl Config {
                     )));
                 }
                 config.device.id = Some(id);
+            }
+            if let Some(safety) = part.safety {
+                if let Some(first) = defined_in.insert("safety".to_owned(), source.name) {
+                    problems.push(file_only(format!("`[safety]` is already set in {first}")));
+                }
+                if safety.share > 100 {
+                    problems.push(file_only(
+                        "`[safety] share` is a percent, from 0 (hold nothing) to 100".to_owned(),
+                    ));
+                }
+                config.safety = Some(safety);
+            }
+            if let Some(notify) = part.notify {
+                if let Some(first) = defined_in.insert("notify".to_owned(), source.name) {
+                    problems.push(file_only(format!("`[notify]` is already set in {first}")));
+                }
+                config.notify = Some(notify);
             }
             for (id, dest) in part.destination {
                 if let Some(first) = defined_in.insert(format!("destination.{id}"), source.name) {

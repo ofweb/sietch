@@ -21,6 +21,18 @@ since_run: number, since: UnixTime, };
 
 export type Change = { "change": "status" } | { "change": "queue" } | { "change": "devices" } | { "change": "destinations" } | { "change": "config" } | { "change": "progress", job: JobId, progress: ProgressView, } | { "change": "lagged" };
 
+export type CheckSummary = { destination: DestinationId, snapshots: number, 
+/**
+ * Every pack was read back, not only the index and the snapshots'
+ * structure.
+ */
+read_data?: boolean, 
+/**
+ * Things that are odd but don't harm what's stored, such as data no
+ * snapshot uses that cleanup hasn't marked yet.
+ */
+warnings?: Array<string>, };
+
 export type Checked = { 
 /**
  * Empty when the config doesn't load.
@@ -208,13 +220,41 @@ snapshot: string, destination: DestinationId,
  */
 until_run?: number | null, until?: UnixTime | null, };
 
+export type HeldRun = { 
+/**
+ * Released: cleanup goes by the plan's retention again.
+ */
+released_at?: UnixTime | null, changed: number, removed: number, 
+/**
+ * The files the plan had before the run.
+ */
+before: number, };
+
+export type Hold = { changed: number, removed: number, 
+/**
+ * The files the plan had before the run.
+ */
+before: number, };
+
 export type InTheWay = { path: string, why: InTheWayReason, };
 
 export type InTheWayReason = "not_ours" | "changed";
 
-export type InboxItem = { "kind": "config_problem", device: DeviceId, problem: Failure, } | { "kind": "plan_failed", device: DeviceId, plan: PlanId, failures: number, last_success?: UnixTime | null, error?: Failure | null, } | { "kind": "plan_stale", device: DeviceId, plan: PlanId, last_success?: UnixTime | null, } | { "kind": "receive_failed", receive: string, from: DeviceId, at?: UnixTime | null, error: Failure, } | { "kind": "receive_in_the_way", receive: string, from: DeviceId, in_the_way?: Array<InTheWay>, failed?: Array<Unreadable>, } | { "kind": "device_stale", device: DeviceId, seen_at?: UnixTime | null, };
+export type InboxItem = { "kind": "config_problem", device: DeviceId, problem: Failure, } | { "kind": "plan_failed", device: DeviceId, plan: PlanId, 
+/**
+ * When the first of these failures was.
+ */
+since: UnixTime, failures: number, last_success?: UnixTime | null, error?: Failure | null, } | { "kind": "run_held", device: DeviceId, plan: PlanId, run: number, started_at: UnixTime, changed: number, removed: number, 
+/**
+ * The files the plan had before the run.
+ */
+before: number, } | { "kind": "check_failed", device: DeviceId, destination: DestinationId, at: UnixTime, error?: Failure | null, } | { "kind": "plan_stale", device: DeviceId, plan: PlanId, last_success?: UnixTime | null, } | { "kind": "receive_failed", receive: string, from: DeviceId, at?: UnixTime | null, error: Failure, } | { "kind": "receive_in_the_way", receive: string, from: DeviceId, in_the_way?: Array<InTheWay>, failed?: Array<Unreadable>, } | { "kind": "device_stale", device: DeviceId, seen_at?: UnixTime | null, };
 
 export type InboxView = { now: UnixTime, 
+/**
+ * The device answering: only it can release its held runs.
+ */
+device: DeviceId, 
 /**
  * The most pressing first: broken config, failing plans, then stale
  * ones.
@@ -243,11 +283,16 @@ flat?: boolean, } | { "kind": "receive", receive: string,
  * The destination it reads from first: where the other device's
  * newest run is.
  */
-destination?: DestinationId | null, };
+destination?: DestinationId | null, } | { "kind": "check", destination: DestinationId, 
+/**
+ * Read every pack back, not only the index and the snapshots'
+ * structure.
+ */
+read_data?: boolean, };
 
 export type JobPriority = "urgent" | "normal" | "background";
 
-export type JobResult = { "result": "run" } & RunSummary | { "result": "cleanup" } & PlanCleanup | { "result": "restore" } & RestoreSummary | { "result": "receive" } & ReceiveSummary;
+export type JobResult = { "result": "run" } & RunSummary | { "result": "cleanup" } & PlanCleanup | { "result": "restore" } & RestoreSummary | { "result": "receive" } & ReceiveSummary | { "result": "check" } & CheckSummary;
 
 export type JobState = "waiting" | "running" | "succeeded" | "incomplete" | "failed" | "cancelled";
 
@@ -287,7 +332,12 @@ flat?: boolean, } | { "kind": "receive", receive: string,
  * The destination it reads from first: where the other device's
  * newest run is.
  */
-destination?: DestinationId | null, });
+destination?: DestinationId | null, } | { "kind": "check", destination: DestinationId, 
+/**
+ * Read every pack back, not only the index and the snapshots'
+ * structure.
+ */
+read_data?: boolean, });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 
@@ -319,6 +369,11 @@ rule: RuleRef | null,
 plans: Array<PlanId> | null, included: Totals, left_out: Totals, not_walked?: boolean, collapsed?: boolean, error: string | null, children?: Array<NodeView>, };
 
 export type PlanCleanup = { plan: PlanId, destination: DestinationId, retention: Retention, kept: Array<SnapshotInfo>, removed: Array<SnapshotInfo>, 
+/**
+ * Snapshots the retention doesn't keep, kept because they're from
+ * before a held run that isn't released yet.
+ */
+held?: Array<SnapshotInfo>, 
 /**
  * Data no snapshot uses any more, marked now and deleted by a cleanup
  * a day or more later: a backup running meanwhile may still be about
@@ -453,7 +508,7 @@ run?: number | null, } | { "request": "runs", plan?: PlanId | null,
 /**
  * This device if not given.
  */
-device?: DeviceId | null, } | { "request": "compare", path: string, from: number, to: number, 
+device?: DeviceId | null, } | { "request": "run_release", run: number, } | { "request": "compare", path: string, from: number, to: number, 
 /**
  * This device if not given.
  */
@@ -524,7 +579,7 @@ chunker_params_from?: DestinationId | null, } | { "response": "config_changed", 
  * Destinations that couldn't be read; the others' snapshots are
  * still listed.
  */
-problems?: Array<Failure>, } | { "response": "synced", destinations: Array<DestinationSync>, } | { "response": "listing", device: DeviceId, path: string, entries: Array<CatalogEntry>, } | { "response": "history", device: DeviceId, path: string, versions: Array<FileVersion>, } | { "response": "runs", device: DeviceId, runs: Array<RunView>, } | { "response": "compared" } & Comparison | { "response": "dumped" } & DumpSummary | { "response": "invited", device: DeviceId, invite: string, } | { "response": "joined", device: DeviceId, inviter: DeviceId, file: string, } | { "response": "password", destination: DestinationId, device: DeviceId, 
+problems?: Array<Failure>, } | { "response": "synced", destinations: Array<DestinationSync>, } | { "response": "listing", device: DeviceId, path: string, entries: Array<CatalogEntry>, } | { "response": "history", device: DeviceId, path: string, versions: Array<FileVersion>, } | { "response": "runs", device: DeviceId, runs: Array<RunView>, } | { "response": "released", run: RunView, } | { "response": "compared" } & Comparison | { "response": "dumped" } & DumpSummary | { "response": "invited", device: DeviceId, invite: string, } | { "response": "joined", device: DeviceId, inviter: DeviceId, file: string, } | { "response": "password", destination: DestinationId, device: DeviceId, 
 /**
  * Where the repository is, for `restic -r`.
  */
@@ -569,6 +624,11 @@ export type RunSummary = { plan: PlanId, destination: DestinationId,
  */
 run?: number | null, 
 /**
+ * The run changed or lost a large share of the plan's files, so it's
+ * held: cleanup keeps everything before it until it's released.
+ */
+held?: Hold | null, 
+/**
  * Paths the walk couldn't read, so the snapshot is without them.
  */
 unreadable?: Array<Unreadable>, snapshot: string, parent: string | null, host: string, paths: Array<string>, files_new: number, files_changed: number, files_unmodified: number, dirs: number, 
@@ -598,7 +658,11 @@ run: number, plan: PlanId, destination: DestinationId, snapshot: string, started
 /**
  * Some files couldn't be read, so the snapshot is without them.
  */
-partial?: boolean, files: number, size: ByteSize, files_new: number, files_changed: number, files_removed: number, };
+partial?: boolean, files: number, size: ByteSize, files_new: number, files_changed: number, files_removed: number, 
+/**
+ * Held for changing or losing a large share of the plan's files.
+ */
+held?: HeldRun | null, };
 
 export type SecretRef = string;
 

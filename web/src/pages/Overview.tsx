@@ -14,7 +14,7 @@ import {
   type Tone,
 } from "../components/ui";
 import { absolute, bytes, count, nextRun, relative, waitingBecause } from "../format";
-import { useAct, useDevices, useStatus } from "../queries";
+import { useAct, useDevices, useInbox, useStatus } from "../queries";
 import { Link } from "../router";
 
 function planState(plan: PlanView, now: UnixTime): { tone?: Tone; text: string } {
@@ -50,10 +50,13 @@ function PlanRow({
   plan,
   status,
   ownDevice,
+  held,
 }: {
   plan: PlanView;
   status: StatusView;
   ownDevice: boolean;
+  /** Its runs that are held and not released yet. */
+  held: number[];
 }) {
   const act = useAct();
   const state = planState(plan, status.now);
@@ -64,6 +67,11 @@ function PlanRow({
         <div className="row" style={{ gap: 10 }}>
           <span className="item-title">{plan.plan}</span>
           <Chip tone={state.tone}>{state.text}</Chip>
+          {held.length > 0 && (
+            <Link to="/inbox" className="chip" data-tone="bad" data-testid="held-chip">
+              {held.length === 1 ? `Run ${held[0]} held` : `${held.length} runs held`}
+            </Link>
+          )}
         </div>
         <div className="item-sub">
           to {plan.destination} · {plan.schedule}
@@ -101,7 +109,7 @@ function PlanRow({
   );
 }
 
-function DeviceCard({ device }: { device: DeviceView }) {
+function DeviceCard({ device, held }: { device: DeviceView; held: Map<string, number[]> }) {
   const status = useStatus(device.this ? null : device.device);
   const now = status.data?.now;
   return (
@@ -153,6 +161,7 @@ function DeviceCard({ device }: { device: DeviceView }) {
               plan={plan}
               status={status.data}
               ownDevice={Boolean(device.this)}
+              held={held.get(`${device.device}/${plan.plan}`) ?? []}
             />
           ))}
         </ul>
@@ -184,6 +193,13 @@ function Welcome() {
 
 export function Overview() {
   const devices = useDevices();
+  const inbox = useInbox();
+  const held = new Map<string, number[]>();
+  for (const item of inbox.data?.items ?? []) {
+    if (item.kind !== "run_held") continue;
+    const key = `${item.device}/${item.plan}`;
+    held.set(key, [...(held.get(key) ?? []), item.run]);
+  }
   const own = useStatus(null);
   const list = devices.data?.devices.filter((d) => !d.removed_at) ?? [];
   list.sort((a, b) => Number(Boolean(b.this)) - Number(Boolean(a.this)) || a.device.localeCompare(b.device));
@@ -205,7 +221,7 @@ export function Overview() {
         {devices.isError && (
           <ErrorNotice error={devices.error} retry={() => void devices.refetch()} />
         )}
-        {noPlans ? <Welcome /> : list.map((device) => <DeviceCard key={device.device} device={device} />)}
+        {noPlans ? <Welcome /> : list.map((device) => <DeviceCard key={device.device} device={device} held={held} />)}
       </div>
     </>
   );

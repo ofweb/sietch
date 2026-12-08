@@ -10,8 +10,8 @@ use sietch_catalog::FileKind;
 use sietch_config::Loaded;
 use sietch_proto::{
     Change, Comparison, Difference, DumpFormat, Event, Failure, FileDifference, FileVersion,
-    InboxItem, InboxView, JobResult, JobState, JobView, PlanView, ProgressView, QueueView, Reply,
-    Request, Response, StatusView,
+    JobResult, JobState, JobView, PlanView, ProgressView, QueueView, Reply, Request, Response,
+    StatusView,
 };
 use sietch_sched::{
     Cancelled, Conditions, Job, JobKind, Pushed, Queue, Unmet, cleanup_due, next_run, plan_is_stale,
@@ -29,6 +29,7 @@ use crate::web::UiAuth;
 use crate::{Paths, config};
 
 mod receiving;
+mod safety;
 mod setup;
 
 /// How many finished jobs the queue view shows.
@@ -453,6 +454,8 @@ impl<H: Host, R: Runner> Core<H, R> {
             }
         }
         self.queue_receives(now);
+        self.queue_checks(now);
+        self.notify_alerts();
         self.start_jobs();
     }
 
@@ -508,6 +511,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             JobKind::Restore { destination, .. } | JobKind::Receive { destination, .. } => {
                 destination.clone()
             }
+            JobKind::Check { destination, .. } => Some(destination.clone()),
         }
     }
 
@@ -516,8 +520,9 @@ impl<H: Host, R: Runner> Core<H, R> {
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
                 .and_then(|p| p.when.unmet(conditions)),
-            // Getting files back doesn't wait.
-            JobKind::Restore { .. } | JobKind::Receive { .. } => None,
+            // Getting files back doesn't wait, and a check reads little
+            // without `read_data`.
+            JobKind::Restore { .. } | JobKind::Receive { .. } | JobKind::Check { .. } => None,
         }
     }
 
@@ -617,8 +622,14 @@ impl<H: Host, R: Runner> Core<H, R> {
             Ok(JobResult::Run(summary)) => summary.run,
             _ => None,
         };
-        if let JobKind::Receive { receive, .. } = &job.kind {
-            self.receive_finished(receive, &result, cancelling);
+        match &job.kind {
+            JobKind::Receive { receive, .. } => {
+                self.receive_finished(receive, &result, cancelling);
+            }
+            JobKind::Check { destination, .. } => {
+                self.check_finished(destination, &result, cancelling);
+            }
+            _ => {}
         }
         let plan_outcome = match &result {
             _ if cancelling => PlanOutcome::Cancelled,
@@ -660,6 +671,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 }) {
                     eprintln!("{}", shared_failed(&err).one_line());
                 }
+                self.ping(plan, &plan_outcome);
                 let config = self
                     .config
                     .loaded
@@ -691,8 +703,12 @@ impl<H: Host, R: Runner> Core<H, R> {
                     eprintln!("{}", shared_failed(&err).one_line());
                 }
             }
-            JobKind::Cleanup { .. } | JobKind::Restore { .. } | JobKind::Receive { .. } => {}
+            JobKind::Cleanup { .. }
+            | JobKind::Restore { .. }
+            | JobKind::Receive { .. }
+            | JobKind::Check { .. } => {}
         }
+        self.notify_alerts();
         self.notify_finished(id);
     }
 
@@ -927,6 +943,16 @@ impl<H: Host, R: Runner> Core<H, R> {
                     },
                     JobPriority::Urgent,
                 ))
+            }
+            JobKind::Check {
+                ref destination, ..
+            } => {
+                if !config.destination.contains_key(destination) {
+                    return Err(Failure::new(format!(
+                        "there is no destination `{destination}`"
+                    )));
+                }
+                Ok((kind.clone(), JobPriority::Normal))
             }
             JobKind::Receive { receive, .. } => {
                 // A receive taken out of the config still runs, to remove
@@ -1176,6 +1202,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                     .map_err(|e| shared_failed(&e))?;
                 Ok(Some(Response::Runs { device, runs }))
             }
+            Request::RunRelease { run } => self.run_release(run).map(Some),
             Request::Compare {
                 path,
                 from,
@@ -1261,78 +1288,6 @@ impl<H: Host, R: Runner> Core<H, R> {
                 Ok(Some(Response::UiLink { url: ui.link()? }))
             }
         }
-    }
-
-    /// What needs looking at: this device's config, and every device's
-    /// failing and overdue plans and silence.
-    fn inbox(&self) -> Result<InboxView, Failure> {
-        let devices = self.devices()?;
-        let mut problems = Vec::new();
-        let mut failing = Vec::new();
-        let mut stale = Vec::new();
-        for device in devices.devices.iter().filter(|d| d.removed_at.is_none()) {
-            if device.stale {
-                stale.push(InboxItem::DeviceStale {
-                    device: device.device.clone(),
-                    seen_at: device.seen_at,
-                });
-            }
-            let status = if device.this {
-                self.status()
-            } else {
-                self.remote_status(device.device.clone())
-            };
-            let Ok(status) = status else { continue };
-            if let Some(problem) = status.config_problem.clone() {
-                problems.push(InboxItem::ConfigProblem {
-                    device: device.device.clone(),
-                    problem,
-                });
-            }
-            for plan in status.plans {
-                if plan.failures > 0 {
-                    failing.push(InboxItem::PlanFailed {
-                        device: device.device.clone(),
-                        plan: plan.plan.clone(),
-                        failures: plan.failures,
-                        last_success: plan.last_success,
-                        error: plan.last_error.clone(),
-                    });
-                } else if plan.stale {
-                    stale.push(InboxItem::PlanStale {
-                        device: device.device.clone(),
-                        plan: plan.plan.clone(),
-                        last_success: plan.last_success,
-                    });
-                }
-            }
-        }
-        for receive in self.receives()?.receives {
-            if let Some(error) = receive.error {
-                failing.push(InboxItem::ReceiveFailed {
-                    receive: receive.name,
-                    from: receive.from,
-                    at: receive.last_at,
-                    error,
-                });
-            } else if let Some(last) = receive
-                .last
-                .filter(|last| !last.in_the_way.is_empty() || !last.failed.is_empty())
-            {
-                failing.push(InboxItem::ReceiveInTheWay {
-                    receive: receive.name,
-                    from: receive.from,
-                    in_the_way: last.in_the_way,
-                    failed: last.failed,
-                });
-            }
-        }
-        problems.extend(failing);
-        problems.extend(stale);
-        Ok(InboxView {
-            now: devices.now,
-            items: problems,
-        })
     }
 
     fn listing(
@@ -1503,6 +1458,7 @@ fn request_changes(request: &Request) -> &'static [Change] {
             Change::Destinations,
         ],
         Request::Invite { .. } | Request::DeviceRemove { .. } => &[Change::Devices],
+        Request::RunRelease { .. } => &[Change::Status, Change::Devices],
         Request::Status { .. }
         | Request::Queue
         | Request::Wait { .. }

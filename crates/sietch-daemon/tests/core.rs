@@ -56,6 +56,7 @@ impl World {
                     JobKind::Cleanup { plan, .. } => format!("cleanup {plan}"),
                     JobKind::Restore { snapshot, .. } => format!("restore {snapshot}"),
                     JobKind::Receive { receive, .. } => format!("receive {receive}"),
+                    JobKind::Check { destination, .. } => format!("check {destination}"),
                 };
                 (order.job.id.get(), name)
             })
@@ -241,6 +242,7 @@ fn summary(name: &str) -> JobResult {
             errors: 0,
         },
         run: None,
+        held: None,
         unreadable: Vec::new(),
     })
 }
@@ -298,6 +300,7 @@ fn plans_run_on_schedule_and_catch_up_once_after_sleep() {
             cleanup: sietch_proto::CleanupSummary {
                 kept: vec![],
                 removed: vec![],
+                held: vec![],
                 marked: ByteSize::from_bytes(0),
                 deleted: ByteSize::from_bytes(0),
                 dry_run: false,

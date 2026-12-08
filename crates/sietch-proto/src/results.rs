@@ -86,6 +86,10 @@ pub struct DumpSummary {
 pub struct CleanupSummary {
     pub kept: Vec<SnapshotInfo>,
     pub removed: Vec<SnapshotInfo>,
+    /// Snapshots the retention doesn't keep, kept because they're from
+    /// before a held run that isn't released yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<SnapshotInfo>,
     /// Data no snapshot uses any more, marked now and deleted by a cleanup
     /// a day or more later: a backup running meanwhile may still be about
     /// to use it.

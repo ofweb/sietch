@@ -11,6 +11,7 @@ mod keys;
 mod peers;
 mod receive;
 mod record;
+mod safety;
 
 pub use compare::{Differs, compare};
 pub use diff::{ContentHash, Counts, Current, FileChanges, FileKind, Listed, diff};
@@ -24,3 +25,4 @@ pub use record::{
     CHECKPOINT_EVERY, ChainHash, Header, Kind, NONCE_LEN, RecordError, file_name, is_checkpoint,
     open, parse_file_name, seal,
 };
+pub use safety::{Hold, HoldRule, hold};

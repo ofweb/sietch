@@ -44,6 +44,14 @@ pub fn describe(kind: &JobKind) -> String {
         } => format!("restore from `{device}`'s snapshot `{snapshot}`"),
         JobKind::Restore { snapshot, .. } => format!("restore from snapshot `{snapshot}`"),
         JobKind::Receive { receive, .. } => format!("receive `{receive}`"),
+        JobKind::Check {
+            destination,
+            read_data: false,
+        } => format!("check `{destination}`"),
+        JobKind::Check {
+            destination,
+            read_data: true,
+        } => format!("check `{destination}`, reading everything back"),
     }
 }
 
@@ -153,6 +161,21 @@ fn show_finished(env: &Env, job: &JobView) {
         (Some(JobResult::Cleanup(cleanup)), _) => show_cleanup(cleanup),
         (Some(JobResult::Restore(restore)), _) => show_restore(env, job, restore),
         (Some(JobResult::Receive(receive)), _) => show_receive(env, receive),
+        (Some(JobResult::Check(check)), _) => {
+            println!(
+                "Checked this device's repository in `{}`: {} whole{}.",
+                check.destination,
+                count(check.snapshots, "snapshot"),
+                if check.read_data {
+                    ", every pack read back"
+                } else {
+                    ""
+                }
+            );
+            for warning in &check.warnings {
+                println!("  note: {warning}");
+            }
+        }
         (None, Some(failure)) => {
             eprintln!("error: job {} couldn't {}", job.id, describe(&job.kind));
             eprintln!("  caused by: {}", failure.message);
@@ -198,6 +221,16 @@ fn show_run(env: &Env, run: &RunSummary) {
             "  couldn't read {}: {}",
             tilde(&entry.path, &env.home),
             entry.error
+        );
+    }
+    if let Some(held) = &run.held {
+        println!(
+            "  held: {} of the plan's {} files changed or went ({}%), so cleanup keeps every \
+             snapshot before this one until `sietch runs release {}`",
+            held.changed + held.removed,
+            held.before,
+            held.percent(),
+            run.run.unwrap_or_default()
         );
     }
 }
@@ -257,6 +290,12 @@ fn show_cleanup(report: &PlanCleanup) {
             "  {} {}",
             short(&snap.id),
             crate::snapshots_cmd::local_time(snap.time)
+        );
+    }
+    if !summary.held.is_empty() {
+        println!(
+            "Kept {} more from before a held run, until it's released.",
+            count(summary.held.len() as u64, "snapshot")
         );
     }
     if !summary.dry_run {

@@ -70,6 +70,20 @@ pub struct RunView {
     pub files_new: u64,
     pub files_changed: u64,
     pub files_removed: u64,
+    /// Held for changing or losing a large share of the plan's files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<HeldRun>,
+}
+
+/// Why a run is held, and whether it was released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HeldRun {
+    #[serde(flatten)]
+    pub hold: sietch_catalog::Hold,
+    /// Released: cleanup goes by the plan's retention again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<UnixTime>,
 }
 
 /// How a path differs between two runs.

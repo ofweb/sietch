@@ -51,17 +51,6 @@ and finds what tests miss, but no milestone depends on it.
 The milestones after the web UI each bring their own screens, mocked up
 first and reviewed as screenshots in the pull request.
 
-- **M9: Safety and notifications.** Mass-change detection (a run where a large
-  share of files changed or became unreadable is held and raises an alert),
-  alerts as records, the inbox (deduplicated, with actions), scheduled checks
-  (each device of its own repositories), desktop notifications and
-  healthchecks pings. With its screens: the Inbox's alerts and actions. (Local
-  destinations can't protect against ransomware; add-only storage comes with
-  storage plugins in M12.)
-  *Done when:* a test overwrites a folder with random bytes on A: the run is
-  held, B's inbox shows the alert, and cleanup keeps every snapshot before the
-  held run until it is released; a failing plan raises one inbox item, not one
-  per run; and a fake healthchecks server receives the pings.
 - **M12: Plugins and remote storage.** The WASM plugin host, the SDK, a
   template and a test host; the `storage` world and the B2 plugin with
   add-only keys per device; 1Password and ntfy become shipped plugins;
@@ -99,6 +88,23 @@ first and reviewed as screenshots in the pull request.
 - **Photo ingest.** iCloud Photos and Google Takeout, as plugins.
 
 ## Done
+
+- **M9: Safety and notifications.** A run where at least half the plan's
+  files changed, went or became unreadable is held, and cleanup keeps every
+  snapshot before it until it's released
+  ([ADR 0017](docs/adr/0017-held-runs-and-alerts.md)). Alerts are records
+  every device reads, one per problem, counted and resolved; the inbox is
+  built from them and shows a held run's changes before releasing it. Each
+  device checks its own repositories weekly; new alerts show as desktop
+  notifications on every computer; plans ping a healthchecks URL. New:
+  `[safety]`, `[notify]`, `ping` on plans, `check` on destinations,
+  `sietch runs release`, `sietch dest check`; the Inbox's release and check
+  actions and a held chip on the Overview. A test overwrites a folder with
+  random bytes on A: the run is held, B's inbox shows it, and cleanup keeps
+  the earlier snapshots until it's released; a plan failing three times is
+  one inbox item and one notification; a fake healthchecks server gets every
+  ping; a scheduled check passes and a damaged repository fails one.
+  Playwright releases a held run from the Inbox.
 
 - **M8: Receiving.** `[[receive]]` rules keep copies of another device's
   files here, from its backups, so it can be off; `sietch copy` takes a file

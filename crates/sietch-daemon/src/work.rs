@@ -1,5 +1,5 @@
-//! Doing a job: a backup, a cleanup, a restore or a receive. Runs in a worker process,
-//! so cancelling a job can stop it at once.
+//! Doing a job: a backup, a cleanup, a restore, a receive or a check. Runs
+//! in a worker process, so cancelling a job can stop it at once.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use sietch_config::Loaded;
-use sietch_proto::{Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Unreadable};
+use sietch_proto::{
+    CheckSummary, Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Unreadable,
+};
 use sietch_repo::{BackupRequest, Progress, Repo, RestoreHow};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
@@ -126,13 +128,24 @@ fn plan_config<'a>(
         .ok_or_else(|| Failure::new(format!("there is no plan `{plan}` in the config")))
 }
 
+/// When a run is held, as the config's `[safety]` says.
+fn hold_rule(loaded: &Loaded) -> sietch_catalog::HoldRule {
+    let safety = loaded.config.safety.unwrap_or_default();
+    sietch_catalog::HoldRule {
+        share: safety.share,
+        files: safety.files,
+    }
+}
+
 /// Records a run in the catalog: the files its snapshot holds that the
-/// plan's last run didn't, and the ones it no longer holds.
+/// plan's last run didn't, and the ones it no longer holds. A run that
+/// changed or lost too much of the plan is held in the same record.
 fn catalog(
     input: &WorkerInput,
     repo: Repo,
-    summary: &RunSummary,
+    summary: &mut RunSummary,
     finished: UnixTime,
+    rule: sietch_catalog::HoldRule,
 ) -> Result<u64, Failure> {
     let listed = repo
         .listing(&summary.backup.snapshot)
@@ -150,9 +163,17 @@ fn catalog(
         finished_at: finished,
         partial: summary.backup.errors > 0 || !summary.unreadable.is_empty(),
     };
+    let hold = sietch_catalog::hold(&changes.counts, rule);
     let (number, _) = shared
-        .commit(finished, |writer| writer.add_run(&run, &changes))
+        .commit(finished, |writer| {
+            let number = writer.add_run(&run, &changes)?;
+            if let Some(hold) = &hold {
+                writer.hold_run(number, &summary.plan, hold, finished)?;
+            }
+            Ok(number)
+        })
         .map_err(stored)?;
+    summary.held = hold;
     Ok(number)
 }
 
@@ -204,6 +225,7 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                 destination: dest.clone(),
                 backup,
                 run: None,
+                held: None,
                 unreadable: selection
                     .unreadable
                     .into_iter()
@@ -212,15 +234,16 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             };
             let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
             let finished = UnixTime::from_secs(input.now.as_secs().saturating_add(elapsed));
-            summary.run = Some(
-                catalog(input, repo, &summary, finished).map_err(|f| Failure {
+            let rule = hold_rule(&loaded);
+            summary.run = Some(catalog(input, repo, &mut summary, finished, rule).map_err(
+                |f| Failure {
                     message: format!(
                         "plan `{plan}` is backed up as snapshot {}, but it can't go in the catalog",
                         summary.backup.snapshot
                     ),
                     causes: std::iter::once(f.message).chain(f.causes).collect(),
-                })?,
-            );
+                },
+            )?);
             Ok(JobResult::Run(summary))
         }
         JobKind::Cleanup { plan, dry_run } => {
@@ -229,10 +252,21 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                     "plan `{plan}` has no retention, so cleanup would remove nothing"
                 ))
             })?;
+            // A held run keeps everything before it, until it's released.
+            let held_since = open_shared(&input.data_dir, input.device.clone())?
+                .held_since(&input.device, plan)
+                .map_err(|err| crate::failure("the shared database failed", &err))?;
             // The repository is this device's own; the host filter keeps a
             // snapshot some other computer wrote into it out of reach.
             open(input, &loaded, None)?
-                .cleanup(plan, input.device.as_str(), &retention, input.now, *dry_run)
+                .cleanup(
+                    plan,
+                    input.device.as_str(),
+                    &retention,
+                    input.now,
+                    *dry_run,
+                    held_since,
+                )
                 .map(|cleanup| {
                     JobResult::Cleanup(PlanCleanup {
                         plan: plan.clone(),
@@ -269,6 +303,28 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             .map_err(|err| crate::failure(format!("can't restore `{snapshot}`"), &err)),
         JobKind::Receive { receive, .. } => {
             crate::receiving::receive(input, &loaded, receive).map(JobResult::Receive)
+        }
+        JobKind::Check {
+            destination,
+            read_data,
+        } => {
+            let checked = open(input, &loaded, None)?
+                .check(*read_data)
+                .map_err(|err| crate::failure(format!("can't check `{destination}`"), &err))?;
+            if !checked.errors.is_empty() {
+                return Err(Failure {
+                    message: format!(
+                        "the check of this device's repository in `{destination}` found problems"
+                    ),
+                    causes: checked.errors,
+                });
+            }
+            Ok(JobResult::Check(CheckSummary {
+                destination: destination.clone(),
+                snapshots: checked.snapshots,
+                read_data: *read_data,
+                warnings: checked.warnings,
+            }))
         }
     }
 }
