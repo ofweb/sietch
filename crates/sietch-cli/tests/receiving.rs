@@ -161,6 +161,31 @@ fn read_only(path: &Path) -> bool {
     fs::metadata(path).unwrap().permissions().mode() & 0o222 == 0
 }
 
+/// What the inbox says the receive left alone: each file's name and why.
+fn in_the_way(device: &Device) -> Vec<(String, String)> {
+    let inbox = device.json(&["inbox"]);
+    let item = inbox["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "receive_in_the_way")
+        .unwrap_or_else(|| panic!("{inbox:#}"));
+    let mut reported: Vec<(String, String)> = item["in_the_way"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let path = entry["path"].as_str().unwrap();
+            (
+                path.rsplit('/').next().unwrap().to_owned(),
+                entry["why"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    reported.sort();
+    reported
+}
+
 #[test]
 fn copies_of_another_device_follow_it_while_it_is_off() {
     let dir = tempfile::tempdir().unwrap();
@@ -233,8 +258,20 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
         .collect();
     assert_eq!(names, ["mine.txt"], "{own:#}");
 
+    // A copy changed here stops being a copy: it is left alone, reported,
+    // and backed up as the laptop's own. No new run of the desk's is known
+    // yet, so only this run looks at it.
+    let c = into.join("trip/c.jpg");
+    fs::set_permissions(&c, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&c, "c, changed on the laptop").unwrap();
+    laptop.sietch(&["receive", "run", "photos", "--wait"]);
+    assert_eq!(in_the_way(&laptop), pairs(&[("c.jpg", "changed")]));
+    laptop.sietch(&["run", "docs", "--wait"]);
+    let trip = laptop.json(&["ls", into.join("trip").to_str().unwrap()]);
+    assert_eq!(trip.as_array().unwrap().len(), 1, "{trip:#}");
+
     // The desk changes a picture, deletes one and adds one. Here, a file of
-    // the laptop's own is where the new one would go, and a copy is changed.
+    // the laptop's own is where the new one would go.
     let desk_daemon = desk.daemon();
     fs::write(desk.root.join("clock"), (T + 3600).to_string()).unwrap();
     fs::write(desk.picture("a.jpg"), "a, second and longer").unwrap();
@@ -244,9 +281,6 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
     desk.sync();
     drop(desk_daemon);
     fs::write(into.join("d.jpg"), "the laptop's own d").unwrap();
-    let c = into.join("trip/c.jpg");
-    fs::set_permissions(&c, fs::Permissions::from_mode(0o644)).unwrap();
-    fs::write(&c, "c, changed on the laptop").unwrap();
     laptop.sync();
     laptop.sietch(&["receive", "run", "photos", "--wait"]);
     assert_eq!(
@@ -257,35 +291,9 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
             ("trip/c.jpg", "c, changed on the laptop"),
         ])
     );
-    let inbox = laptop.json(&["inbox"]);
-    let item = inbox["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["kind"] == "receive_in_the_way")
-        .unwrap_or_else(|| panic!("{inbox:#}"));
-    let mut reported: Vec<(String, String)> = item["in_the_way"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| {
-            (
-                entry["path"]
-                    .as_str()
-                    .unwrap()
-                    .rsplit('/')
-                    .next()
-                    .unwrap()
-                    .to_owned(),
-                entry["why"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    reported.sort();
     assert_eq!(
-        reported,
-        pairs(&[("c.jpg", "changed"), ("d.jpg", "not_ours")]),
-        "{inbox:#}"
+        in_the_way(&laptop),
+        pairs(&[("c.jpg", "not_ours"), ("d.jpg", "not_ours")])
     );
 
     // A folder, once, under its own name.
