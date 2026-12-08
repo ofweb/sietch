@@ -6,6 +6,10 @@ import { expect, go, shot, test } from "./fixtures";
 test("change the rules, see what they pick, and go back", async ({ page, world, signIn }, info) => {
   const config = () => readFileSync(join(world.laptop.root, "config/sietch.toml"), "utf8");
   const original = config();
+  // Earlier specs may have changed the config too (receiving does).
+  const before = (JSON.parse(world.laptop.sietch("config", "history", "--json")) as unknown[])
+    .length;
+  const saved = before + 1;
   await signIn(page, world.laptop);
   await go(page, "Rules");
 
@@ -51,9 +55,9 @@ test("change the rules, see what they pick, and go back", async ({ page, world, 
   await review.getByLabel("Describe the change").fill("Leave the taxes out");
   await shot(page, info, "rules-review");
   await review.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("Saved as change #1")).toBeVisible();
+  await expect(page.getByText(`Saved as change #${saved}`)).toBeVisible();
   await expect.poll(config).toContain('"glob:~/Documents/taxes/**"');
-  await expect(page.getByTestId("change-1")).toContainText("Leave the taxes out");
+  await expect(page.getByTestId(`change-${saved}`)).toContainText("Leave the taxes out");
 
   // Moving a rule is staged too.
   await page.getByRole("button", { name: "Move no taxes up" }).click();
@@ -78,13 +82,13 @@ test("change the rules, see what they pick, and go back", async ({ page, world, 
   await expect(tests.getByText("Passes")).toBeVisible();
 
   // Undo puts the config back as it was, and is itself a change.
-  await page.getByTestId("change-1").getByRole("button", { name: "Go back" }).click();
-  const undo = page.getByRole("dialog", { name: "Go back to before #1?" });
+  await page.getByTestId(`change-${saved}`).getByRole("button", { name: "Go back" }).click();
+  const undo = page.getByRole("dialog", { name: `Go back to before #${saved}?` });
   await undo.getByRole("button", { name: "Go back" }).click();
   await expect(undo).toBeHidden();
   await expect.poll(config).toBe(original);
   await expect(rules.getByRole("listitem")).toHaveCount(2);
-  await expect(page.getByTestId("change-2")).toBeVisible();
+  await expect(page.getByTestId(`change-${saved + 1}`)).toBeVisible();
   await expect(page.getByTestId("explanation")).not.toContainText("no taxes");
   await expect(totals).toContainText("Backed up: 3 files");
   await shot(page, info, "rules-history");

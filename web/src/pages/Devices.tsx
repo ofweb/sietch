@@ -1,9 +1,10 @@
 // The computers paired with this one: when each was last heard from,
-// inviting a new one, and taking a lost one out.
+// inviting a new one, and taking a lost one out; and what this computer
+// receives from them.
 
 import { useEffect, useRef, useState } from "react";
 
-import type { DeviceView, UnixTime } from "../api.generated";
+import type { DeviceView, ReceiveView, UnixTime } from "../api.generated";
 import {
   Button,
   Chip,
@@ -15,8 +16,180 @@ import {
   PageHead,
   Skeleton,
 } from "../components/ui";
-import { absolute, count, relative } from "../format";
-import { useAct, useDevices } from "../queries";
+import { absolute, bytes, count, relative } from "../format";
+import { useAct, useConfig, useDevices, useReceives } from "../queries";
+import { Link } from "../router";
+
+/** `path` with this computer's home as `~`. */
+function tilde(path: string, home: string): string {
+  if (home && (path === home || path.startsWith(`${home}/`))) return `~${path.slice(home.length)}`;
+  return path;
+}
+
+function ReceiveRow({
+  receive,
+  now,
+  home,
+}: {
+  receive: ReceiveView;
+  now: UnixTime;
+  home: string;
+}) {
+  const act = useAct();
+  const [stopping, setStopping] = useState(false);
+  const [keep, setKeep] = useState(false);
+  const last = receive.last;
+  const attention = (last?.in_the_way?.length ?? 0) + (last?.failed?.length ?? 0);
+  return (
+    <li data-testid={`receive-${receive.name}`}>
+      <Icon name="download" />
+      <div className="item-main">
+        <div className="row">
+          <span className="item-title">{receive.name}</span>
+          {!receive.enabled && <Chip>Off</Chip>}
+          {receive.error && <Chip tone="bad">Failed</Chip>}
+          {!receive.error && attention > 0 && (
+            <Chip tone="warn">{count(attention, "file")} to look at</Chip>
+          )}
+        </div>
+        <div className="item-sub">
+          <span className="mono" style={{ overflowWrap: "anywhere" }}>
+            {receive.from}:{receive.folder}
+          </span>{" "}
+          →{" "}
+          <span className="mono" style={{ overflowWrap: "anywhere" }}>
+            {tilde(receive.into, home)}
+          </span>
+        </div>
+        <div className="item-sub">
+          {count(receive.copies, "copy", "copies")} · {bytes(receive.bytes)}
+          {receive.last_at ? (
+            <span title={absolute(receive.last_at)}>
+              {" "}
+              · {receive.error ? "tried" : "brought up to date"} {relative(receive.last_at, now)}
+            </span>
+          ) : (
+            " · not fetched yet"
+          )}
+        </div>
+        {receive.error && (
+          <div className="item-sub" style={{ color: "var(--bad)" }}>
+            {receive.error.message}
+          </div>
+        )}
+      </div>
+      <div className="row" style={{ gap: 6 }}>
+        <Button
+          size="small"
+          busy={act.isPending && !stopping}
+          onClick={() =>
+            act.mutate({
+              request: "enqueue",
+              job: { kind: "receive", receive: receive.name },
+              wait: false,
+            })
+          }
+        >
+          <Icon name="retry" />
+          Update now
+        </Button>
+        <Button kind="danger" size="small" onClick={() => setStopping(true)}>
+          Stop receiving
+        </Button>
+      </div>
+      <Confirm
+        open={stopping}
+        title={`Stop receiving ${receive.name}?`}
+        confirm={keep ? "Stop, keep the copies" : "Stop and delete the copies"}
+        danger={!keep}
+        busy={act.isPending}
+        onCancel={() => setStopping(false)}
+        onConfirm={() =>
+          act.mutate(
+            { request: "receive_remove", name: receive.name, keep },
+            { onSettled: () => setStopping(false) },
+          )
+        }
+      >
+        <p>
+          {receive.from}&rsquo;s files stay backed up where they are. The{" "}
+          {count(receive.copies, "copy", "copies")} in{" "}
+          <span className="mono">{tilde(receive.into, home)}</span>:
+        </p>
+        <div className="choices">
+          <label className="choice">
+            <input type="radio" name="stop-receive" checked={!keep} onChange={() => setKeep(false)} />
+            <span>
+              <strong>Delete them</strong>
+              <br />
+              <span className="small muted">
+                Files of this computer&rsquo;s own in that folder stay.
+              </span>
+            </span>
+          </label>
+          <label className="choice">
+            <input type="radio" name="stop-receive" checked={keep} onChange={() => setKeep(true)} />
+            <span>
+              <strong>Keep them</strong>
+              <br />
+              <span className="small muted">
+                As ordinary files of this computer&rsquo;s, which it backs up.
+              </span>
+            </span>
+          </label>
+        </div>
+      </Confirm>
+    </li>
+  );
+}
+
+/** What this computer keeps copies of, from the others. */
+function Received({ others }: { others: number }) {
+  const receives = useReceives();
+  const config = useConfig();
+  const home = config.data?.home ?? "";
+  const list = receives.data?.receives ?? [];
+  return (
+    <section className="card" aria-label="Received here">
+      <div className="card-head">
+        <Icon name="download" />
+        <h2>Received here</h2>
+      </div>
+      {receives.isPending ? (
+        <div className="card-body">
+          <Skeleton lines={2} />
+        </div>
+      ) : receives.isError ? (
+        <div className="card-body">
+          <ErrorNotice error={receives.error} retry={() => void receives.refetch()} />
+        </div>
+      ) : list.length === 0 ? (
+        <Empty icon="download" title="Nothing received yet">
+          {others > 0 ? (
+            <>
+              Keep copies of another computer&rsquo;s folder here, up to date with its backups
+              even while it&rsquo;s off: in <Link to="/files">Files</Link>, pick its folder and
+              choose Copy to this computer.
+            </>
+          ) : (
+            "Once another computer has joined, its folders can be copied here and kept up to date."
+          )}
+        </Empty>
+      ) : (
+        <ul className="list">
+          {list.map((receive) => (
+            <ReceiveRow
+              key={receive.name}
+              receive={receive}
+              now={receives.data.now}
+              home={home}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 function InviteDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const act = useAct();
@@ -237,6 +410,7 @@ export function Devices() {
             </ul>
           </section>
         )}
+        {devices.data && <Received others={list.filter((d) => !d.this && !d.removed_at).length} />}
       </div>
       <InviteDialog open={inviting} onClose={() => setInviting(false)} />
     </>
