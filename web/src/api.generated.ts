@@ -208,7 +208,11 @@ snapshot: string, destination: DestinationId,
  */
 until_run?: number | null, until?: UnixTime | null, };
 
-export type InboxItem = { "kind": "config_problem", device: DeviceId, problem: Failure, } | { "kind": "plan_failed", device: DeviceId, plan: PlanId, failures: number, last_success?: UnixTime | null, error?: Failure | null, } | { "kind": "plan_stale", device: DeviceId, plan: PlanId, last_success?: UnixTime | null, } | { "kind": "device_stale", device: DeviceId, seen_at?: UnixTime | null, };
+export type InTheWay = { path: string, why: InTheWayReason, };
+
+export type InTheWayReason = "not_ours" | "changed";
+
+export type InboxItem = { "kind": "config_problem", device: DeviceId, problem: Failure, } | { "kind": "plan_failed", device: DeviceId, plan: PlanId, failures: number, last_success?: UnixTime | null, error?: Failure | null, } | { "kind": "plan_stale", device: DeviceId, plan: PlanId, last_success?: UnixTime | null, } | { "kind": "receive_failed", receive: string, from: DeviceId, at?: UnixTime | null, error: Failure, } | { "kind": "receive_in_the_way", receive: string, from: DeviceId, in_the_way?: Array<InTheWay>, failed?: Array<Unreadable>, } | { "kind": "device_stale", device: DeviceId, seen_at?: UnixTime | null, };
 
 export type InboxView = { now: UnixTime, 
 /**
@@ -229,11 +233,21 @@ device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | nu
  * Write into a folder that isn't empty, over the files there: `/`
  * with this restores in place.
  */
-overwrite?: boolean, };
+overwrite?: boolean, 
+/**
+ * Each path goes straight into `to` under its own name, not at its
+ * full path below it: a copy of a file or folder.
+ */
+flat?: boolean, } | { "kind": "receive", receive: string, 
+/**
+ * The destination it reads from first: where the other device's
+ * newest run is.
+ */
+destination?: DestinationId | null, };
 
 export type JobPriority = "urgent" | "normal" | "background";
 
-export type JobResult = { "result": "run" } & RunSummary | { "result": "cleanup" } & PlanCleanup | { "result": "restore" } & RestoreSummary;
+export type JobResult = { "result": "run" } & RunSummary | { "result": "cleanup" } & PlanCleanup | { "result": "restore" } & RestoreSummary | { "result": "receive" } & ReceiveSummary;
 
 export type JobState = "waiting" | "running" | "succeeded" | "incomplete" | "failed" | "cancelled";
 
@@ -263,7 +277,17 @@ device?: DeviceId | null, plan?: PlanId | null, destination?: DestinationId | nu
  * Write into a folder that isn't empty, over the files there: `/`
  * with this restores in place.
  */
-overwrite?: boolean, });
+overwrite?: boolean, 
+/**
+ * Each path goes straight into `to` under its own name, not at its
+ * full path below it: a copy of a file or folder.
+ */
+flat?: boolean, } | { "kind": "receive", receive: string, 
+/**
+ * The destination it reads from first: where the other device's
+ * newest run is.
+ */
+destination?: DestinationId | null, });
 
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 
@@ -356,6 +380,48 @@ waiting: Array<JobView>,
  */
 finished: Array<JobView>, };
 
+export type ReceiveSummary = { receive: string, from: DeviceId, 
+/**
+ * Copies restored: new ones and newer versions.
+ */
+fetched: number, fetched_bytes: ByteSize, 
+/**
+ * Files already there as the wanted version, now kept as copies.
+ */
+adopted: number, 
+/**
+ * Copies the rule no longer wants, deleted.
+ */
+removed: number, in_the_way?: Array<InTheWay>, 
+/**
+ * Copies that couldn't be fetched or removed, and why.
+ */
+failed?: Array<Unreadable>, 
+/**
+ * The other device's newest run this caught up with.
+ */
+seen_run?: number | null, };
+
+export type ReceiveView = { name: string, from: DeviceId, 
+/**
+ * The folder on the other device it starts from.
+ */
+folder: string, 
+/**
+ * Where the copies go here.
+ */
+into: string, 
+/**
+ * The matcher as written.
+ */
+matcher: string, enabled: boolean, copies: number, bytes: ByteSize, 
+/**
+ * When it last finished, and how.
+ */
+last_at?: UnixTime | null, last?: ReceiveSummary | null, error?: Failure | null, };
+
+export type ReceivesView = { now: UnixTime, receives: Array<ReceiveView>, };
+
 export type Reply = { "event": Event } | { "done": Response } | { "error": Failure };
 
 export type Request = { "request": "status", device?: DeviceId | null, } | { "request": "queue" } | { "request": "enqueue", job: JobKind, 
@@ -437,7 +503,17 @@ schedule: string,
 /**
  * Such as `~/Documents`.
  */
-folders?: Array<string>, } | { "request": "inbox" } | { "request": "ui_link" };
+folders?: Array<string>, } | { "request": "receive_list" } | { "request": "receive_add", name: string, from: DeviceId, 
+/**
+ * Starting from one folder of `from`'s, like
+ * `glob:/home/anna/Pictures/**`.
+ */
+match: MatcherSpec, 
+/**
+ * The folder here that takes the place of the one the match starts
+ * from: absolute, or below `~/`.
+ */
+into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" };
 
 export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
 /**
@@ -452,7 +528,7 @@ problems?: Array<Failure>, } | { "response": "synced", destinations: Array<Desti
 /**
  * Where the repository is, for `restic -r`.
  */
-location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "ui_link", url: string, } | { "response": "ok" };
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "ok" };
 
 export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
 

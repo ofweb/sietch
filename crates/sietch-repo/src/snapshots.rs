@@ -32,6 +32,16 @@ pub(crate) fn info(snap: &SnapshotFile) -> SnapshotInfo {
     }
 }
 
+/// How a restore writes into its folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestoreHow {
+    /// Write over files that are there.
+    pub overwrite: bool,
+    /// Each path goes straight into the folder under its own name, instead
+    /// of at its full original path below it.
+    pub flat: bool,
+}
+
 impl Repo {
     /// The repository's snapshots, oldest first; only `plan`'s if given.
     pub fn snapshots(&self, plan: Option<&PlanId>) -> Result<Vec<SnapshotInfo>, RepoError> {
@@ -47,10 +57,11 @@ impl Repo {
 
     /// Restores `paths` (all of the snapshot if none) from the snapshot
     /// `which` (an id, a unique id prefix, or `latest`, of `plan` if given)
-    /// into `to`, each at its full original path below it. Unless
-    /// `overwrite`, `to` must be empty or not exist yet, so nothing is
-    /// overwritten; with it, files that differ are replaced and nothing
-    /// else is removed.
+    /// into `to`, each at its full original path below it, or under its
+    /// own name with `flat`. Unless `overwrite`, nothing is written over:
+    /// `to` must be empty or not exist yet, or with `flat` nothing of the
+    /// same name may be in it; with it, files that differ are replaced and
+    /// nothing else is removed.
     ///
     /// Contents, modification times, modes and symlinks are restored;
     /// ownership isn't, so the files belong to whoever restores them.
@@ -60,10 +71,11 @@ impl Repo {
         plan: Option<&PlanId>,
         paths: &[String],
         to: &Path,
-        overwrite: bool,
+        how: RestoreHow,
     ) -> Result<RestoreSummary, RepoError> {
+        let RestoreHow { overwrite, flat } = how;
         let not_empty = std::fs::read_dir(to).map(|mut dir| dir.next().is_some());
-        if !overwrite && matches!(not_empty, Ok(true)) {
+        if !overwrite && !flat && matches!(not_empty, Ok(true)) {
             return Err(RepoError::TargetNotEmpty(to.to_path_buf()));
         }
         let snap = self
@@ -95,7 +107,22 @@ impl Repo {
             let node = repo
                 .node_from_snapshot_and_path(&snap, path)
                 .map_err(|_| RepoError::NotInSnapshot(path.clone()))?;
-            let target: PathBuf = to.join(path.trim_start_matches('/'));
+            let target: PathBuf = if flat {
+                let name = path
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    return Err(RepoError::NotInSnapshot(path.clone()));
+                }
+                to.join(name)
+            } else {
+                to.join(path.trim_start_matches('/'))
+            };
+            if flat && !overwrite && std::fs::symlink_metadata(&target).is_ok() {
+                return Err(RepoError::TargetExists(target));
+            }
             let dest = LocalDestination::new(&target.to_string_lossy(), true, !node.is_dir())
                 .map_err(failed)?;
             let ls = repo
@@ -178,7 +205,7 @@ mod tests {
         let summary = dest
             .open("pw")
             .unwrap()
-            .restore("latest", Some(&plan), &[], &to, false)
+            .restore("latest", Some(&plan), &[], &to, RestoreHow::default())
             .unwrap();
         assert_eq!(
             summary.files, 2,
@@ -211,7 +238,7 @@ mod tests {
                 None,
                 &[format!("{src_str}/taxes/scan.pdf")],
                 &one,
-                false,
+                RestoreHow::default(),
             )
             .unwrap();
         let scan = one
@@ -219,18 +246,58 @@ mod tests {
             .join("taxes/scan.pdf");
         assert_eq!(fs::read(scan).unwrap(), noise);
 
+        // Flat: a file and a folder straight into a folder with things in
+        // it, and never over what's there.
+        let flat = RestoreHow {
+            flat: true,
+            ..RestoreHow::default()
+        };
+        let mine = dir.path().join("mine");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("keep.txt"), "mine").unwrap();
+        let picked = [
+            format!("{src_str}/taxes/scan.pdf"),
+            format!("{src_str}/taxes"),
+        ];
+        let restored = dest
+            .open("pw")
+            .unwrap()
+            .restore("latest", None, &picked[..1], &mine, flat)
+            .unwrap();
+        assert_eq!(restored.files, 1);
+        assert_eq!(fs::read(mine.join("scan.pdf")).unwrap(), noise);
+        dest.open("pw")
+            .unwrap()
+            .restore("latest", None, &picked[1..], &mine, flat)
+            .unwrap();
+        assert_eq!(fs::read(mine.join("taxes/scan.pdf")).unwrap(), noise);
+        assert_eq!(fs::read_to_string(mine.join("keep.txt")).unwrap(), "mine");
+        let err = dest
+            .open("pw")
+            .unwrap()
+            .restore("latest", None, &picked[..1], &mine, flat)
+            .err()
+            .unwrap();
+        assert!(matches!(err, RepoError::TargetExists(_)), "{err}");
+
         // Nothing is restored over existing files.
         let err = dest
             .open("pw")
             .unwrap()
-            .restore("latest", None, &[], &to, false)
+            .restore("latest", None, &[], &to, RestoreHow::default())
             .err()
             .unwrap();
         assert!(matches!(err, RepoError::TargetNotEmpty(_)), "{err}");
         let err = dest
             .open("pw")
             .unwrap()
-            .restore("latest", Some(&other), &[], &dir.path().join("x"), false)
+            .restore(
+                "latest",
+                Some(&other),
+                &[],
+                &dir.path().join("x"),
+                RestoreHow::default(),
+            )
             .err()
             .unwrap();
         assert!(matches!(err, RepoError::NoSnapshot(_)), "{err}");

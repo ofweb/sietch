@@ -9,7 +9,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use sietch_config::Loaded;
 use sietch_proto::{Failure, JobResult, PlanCleanup, ProgressView, RunSummary, Unreadable};
-use sietch_repo::{BackupRequest, Progress, Repo};
+use sietch_repo::{BackupRequest, Progress, Repo, RestoreHow};
 use sietch_rules::EvalContext;
 use sietch_sched::JobKind;
 use sietch_store::{NewRun, Shared};
@@ -253,9 +253,19 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             paths,
             to,
             overwrite,
+            flat,
             ..
         } => open(input, &loaded, device.as_ref())?
-            .restore(snapshot, plan.as_ref(), paths, Path::new(to), *overwrite)
+            .restore(
+                snapshot,
+                plan.as_ref(),
+                paths,
+                Path::new(to),
+                RestoreHow {
+                    overwrite: *overwrite,
+                    flat: *flat,
+                },
+            )
             .map(JobResult::Restore)
             .map_err(|err| crate::failure(format!("can't restore `{snapshot}`"), &err)),
         JobKind::Receive { receive, .. } => {

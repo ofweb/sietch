@@ -873,6 +873,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 paths,
                 to,
                 overwrite,
+                flat,
             } => {
                 // Another device's plans are in the settings it published.
                 let plan_destination = |plan: &PlanId| match &device {
@@ -922,6 +923,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                         paths,
                         to,
                         overwrite,
+                        flat,
                     },
                     JobPriority::Urgent,
                 ))
@@ -931,18 +933,23 @@ impl<H: Host, R: Runner> Core<H, R> {
                 // the copies it left.
                 let from = match loaded.receive(&receive) {
                     Some(rule) => rule.spec.from.clone(),
-                    None => match self
-                        .shared
-                        .receive_status(&receive)
-                        .map_err(|e| shared_failed(&e))?
-                    {
-                        Some(status) => status.device,
-                        None => {
+                    None => {
+                        let failed = |e: sietch_store::SharedError| shared_failed(&e);
+                        if !self
+                            .shared
+                            .receive_names()
+                            .map_err(failed)?
+                            .contains(&receive)
+                        {
                             return Err(Failure::new(format!(
                                 "there is no receive `{receive}`; `sietch receive ls` lists them"
                             )));
                         }
-                    },
+                        self.shared
+                            .receive_status(&receive)
+                            .map_err(failed)?
+                            .map_or_else(|| self.shared.device().clone(), |status| status.device)
+                    }
                 };
                 let destination = self.receive_destination(&from);
                 Ok((
@@ -1238,6 +1245,14 @@ impl<H: Host, R: Runner> Core<H, R> {
                     ops::plan_add(paths, &plan, &destination, &schedule, &folders, now)
                 })
             }
+            Request::ReceiveList => self.receives().map(|view| Some(Response::Receives(view))),
+            Request::ReceiveAdd {
+                name,
+                from,
+                matcher,
+                into,
+            } => self.receive_add(reply, Self::receive_spec(name, from, matcher, into)),
+            Request::ReceiveRemove { name, keep } => self.receive_remove(reply, name, keep),
             Request::Inbox => self.inbox().map(|view| Some(Response::Inbox(view))),
             Request::UiLink => {
                 let ui = self.ui.as_ref().ok_or_else(|| {
@@ -1290,6 +1305,26 @@ impl<H: Host, R: Runner> Core<H, R> {
                         last_success: plan.last_success,
                     });
                 }
+            }
+        }
+        for receive in self.receives()?.receives {
+            if let Some(error) = receive.error {
+                failing.push(InboxItem::ReceiveFailed {
+                    receive: receive.name,
+                    from: receive.from,
+                    at: receive.last_at,
+                    error,
+                });
+            } else if let Some(last) = receive
+                .last
+                .filter(|last| !last.in_the_way.is_empty() || !last.failed.is_empty())
+            {
+                failing.push(InboxItem::ReceiveInTheWay {
+                    receive: receive.name,
+                    from: receive.from,
+                    in_the_way: last.in_the_way,
+                    failed: last.failed,
+                });
             }
         }
         problems.extend(failing);
@@ -1489,6 +1524,9 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::Preview { .. }
         | Request::Explain { .. }
         | Request::PlanAdd { .. }
+        | Request::ReceiveList
+        | Request::ReceiveAdd { .. }
+        | Request::ReceiveRemove { .. }
         | Request::Inbox
         | Request::UiLink => &[],
     }

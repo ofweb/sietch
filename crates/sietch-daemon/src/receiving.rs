@@ -9,6 +9,7 @@ use std::time::UNIX_EPOCH;
 use sietch_catalog::{Held, InTheWay, OnDisk, Step, Wanted};
 use sietch_config::{Loaded, Receive};
 use sietch_proto::{Failure, InTheWayReason, ReceiveSummary, Unreadable};
+use sietch_repo::RestoreHow;
 use sietch_rules::{EvalContext, FileKind, FileMeta, MarkerSet};
 use sietch_store::Shared;
 use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
@@ -192,13 +193,19 @@ impl Doing<'_> {
         let sources: Vec<String> = wants.iter().map(|w| w.source.clone()).collect();
         let restored =
             open_in(self.input, self.loaded, &destination, Some(self.from)).and_then(|repo| {
-                repo.restore(&run.snapshot, None, &sources, &staging, false)
-                    .map_err(|err| {
-                        crate::failure(
-                            format!("can't restore from `{}`'s run {}", self.from, run.run),
-                            &err,
-                        )
-                    })
+                repo.restore(
+                    &run.snapshot,
+                    None,
+                    &sources,
+                    &staging,
+                    RestoreHow::default(),
+                )
+                .map_err(|err| {
+                    crate::failure(
+                        format!("can't restore from `{}`'s run {}", self.from, run.run),
+                        &err,
+                    )
+                })
             });
         if let Err(error) = restored {
             let _ = std::fs::remove_dir_all(&staging);

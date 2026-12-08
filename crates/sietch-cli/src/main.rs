@@ -13,6 +13,7 @@ mod files;
 mod jobs;
 mod preview_cmd;
 mod queue_cmd;
+mod receive_cmd;
 mod rules_cmd;
 mod run_cmd;
 mod snapshots_cmd;
@@ -106,6 +107,12 @@ enum Command {
     /// Add plans.
     #[command(subcommand)]
     Plans(ui_cmd::PlansCommand),
+    /// Keep copies of another device's files here, up to date with its
+    /// backups; list and stop receives.
+    Receive(receive_cmd::ReceiveArgs),
+    /// Copy a file or folder of another device's here, once, from its
+    /// latest backup.
+    Copy(receive_cmd::CopyArgs),
     /// Does one job for the daemon; not for people.
     #[command(hide = true)]
     Worker,
@@ -139,6 +146,8 @@ impl Command {
             Self::Ui(args) => args.request(),
             Self::Inbox(args) => args.request(),
             Self::Plans(command) => command.request(),
+            Self::Receive(args) => args.request(home)?,
+            Self::Copy(args) => args.test_request(home)?,
             Self::Explain(args) => args.request(home)?,
             Self::Preview(args) => args.request(home)?,
             Self::Daemon(_) | Self::Rules(_) | Self::Worker => return Ok(None),
@@ -240,6 +249,8 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
         Command::Ui(args) => ui_cmd::ui(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Inbox(args) => ui_cmd::inbox(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Plans(command) => ui_cmd::plans(&env, &command).map(|()| ExitCode::SUCCESS),
+        Command::Receive(args) => receive_cmd::run(&env, &args),
+        Command::Copy(args) => receive_cmd::copy(&env, &args),
         Command::Worker => unreachable!("handled above"),
     }
 }
@@ -324,6 +335,11 @@ mod tests {
             "explain ~/docs/a.txt",
             "plans add docs --dest usb --schedule hourly --folder ~/Documents",
             "inbox",
+            "receive ls",
+            "receive add desk:/home/anna/Pictures ~/Pictures --name photos --match name:*.jpg",
+            "receive rm photos --keep",
+            "receive run photos --wait",
+            "copy desk:/home/anna/a.pdf ~/Downloads --wait",
             "ui --no-browser",
         ];
         let mut covered = std::collections::BTreeSet::new();

@@ -32,6 +32,12 @@ pub fn describe(kind: &JobKind) -> String {
             dry_run: true,
         } => format!("check what cleaning up plan `{plan}` would remove"),
         JobKind::Restore {
+            device: Some(device),
+            paths,
+            flat: true,
+            ..
+        } => format!("copy {} from `{device}`", paths.join(", ")),
+        JobKind::Restore {
             snapshot,
             device: Some(device),
             ..

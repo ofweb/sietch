@@ -284,6 +284,28 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         folders: Vec<String>,
     },
+    /// Copies of other devices' files kept on this one, and how they are.
+    ReceiveList,
+    /// Adds a receive to this device's config: copies of what `matcher`
+    /// picks among `from`'s files, kept up to date in `into`.
+    ReceiveAdd {
+        name: String,
+        from: DeviceId,
+        /// Starting from one folder of `from`'s, like
+        /// `glob:/home/anna/Pictures/**`.
+        #[serde(rename = "match")]
+        matcher: sietch_rules::MatcherSpec,
+        /// The folder here that takes the place of the one the match starts
+        /// from: absolute, or below `~/`.
+        into: String,
+    },
+    /// Takes a receive out of the config. Its copies are deleted, unless
+    /// `keep`: then they stay as ordinary files of this device's.
+    ReceiveRemove {
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keep: bool,
+    },
     /// What needs looking at, on every device.
     Inbox,
     /// A link that signs a browser in to the web UI, once, for a few
@@ -329,6 +351,9 @@ impl Request {
         "preview",
         "explain",
         "plan_add",
+        "receive_list",
+        "receive_add",
+        "receive_remove",
         "inbox",
         "ui_link",
     ];
@@ -368,6 +393,9 @@ impl Request {
             Self::Preview { .. } => "preview",
             Self::Explain { .. } => "explain",
             Self::PlanAdd { .. } => "plan_add",
+            Self::ReceiveList => "receive_list",
+            Self::ReceiveAdd { .. } => "receive_add",
+            Self::ReceiveRemove { .. } => "receive_remove",
             Self::Inbox => "inbox",
             Self::UiLink => "ui_link",
         }
@@ -462,6 +490,7 @@ pub enum Response {
     Preview(sietch_rules::PreviewView),
     Explained(ExplainView),
     Inbox(InboxView),
+    Receives(ReceivesView),
     UiLink {
         url: String,
     },

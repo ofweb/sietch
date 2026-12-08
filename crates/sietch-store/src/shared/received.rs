@@ -2,7 +2,7 @@
 //! and the copies this device holds and how each receive went. The copies
 //! and statuses are this device's alone and never published.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 use sietch_catalog::{Current, Held, Listed};
@@ -97,6 +97,18 @@ impl Shared {
         let rows = stmt
             .query_map([], |row| row.get(0))?
             .collect::<Result<HashSet<String>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every receive this device has copies or a status of, configured
+    /// or not.
+    pub fn receive_names(&self) -> Result<BTreeSet<String>, SharedError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT receive FROM receive_status UNION SELECT DISTINCT receive FROM received",
+        )?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<BTreeSet<String>, _>>()?;
         Ok(rows)
     }
 
@@ -266,6 +278,14 @@ mod tests {
                 .contains("/home/u/Photos/a.jpg")
         );
         shared.forget_copy("/home/u/Photos/a.jpg").unwrap();
+        assert_eq!(
+            shared
+                .receive_names()
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["photos"]
+        );
         assert_eq!(shared.copies("photos").unwrap(), [held("b.jpg", 5)]);
 
         let summary = ReceiveSummary {
@@ -295,5 +315,6 @@ mod tests {
         shared.forget_receive("photos").unwrap();
         assert!(shared.copies("photos").unwrap().is_empty());
         assert_eq!(shared.receive_status("photos").unwrap(), None);
+        assert!(shared.receive_names().unwrap().is_empty());
     }
 }

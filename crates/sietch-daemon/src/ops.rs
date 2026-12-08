@@ -351,6 +351,54 @@ pub fn plan_add(
     edit(paths, main, &new, format!("Added plan `{plan}`"), now)
 }
 
+/// Adds `receive` to the main config file; the config load checks it, and
+/// that it doesn't share a folder with another.
+pub fn receive_add(
+    paths: &Paths,
+    receive: &sietch_config::ReceiveSpec,
+    now: UnixTime,
+) -> Result<Response, Failure> {
+    let files = read_sources(&paths.config_dir, &paths.home)?;
+    if files
+        .iter()
+        .any(|(_, text)| sietch_config::defines_receive(text, &receive.name))
+    {
+        return Err(Failure::new(format!(
+            "receive `{}` already exists; nothing changed",
+            receive.name
+        )));
+    }
+    let (main, text) = &files[0];
+    let new = sietch_config::add_receive(text, receive).map_err(edit_failed)?;
+    edit(
+        paths,
+        main,
+        &new,
+        format!("Receiving `{}` from `{}`", receive.name, receive.from),
+        now,
+    )
+}
+
+pub fn receive_remove(paths: &Paths, name: &str, now: UnixTime) -> Result<Response, Failure> {
+    let files = read_sources(&paths.config_dir, &paths.home)?;
+    let (path, text) = files
+        .iter()
+        .find(|(_, text)| sietch_config::defines_receive(text, name))
+        .ok_or_else(|| {
+            Failure::new(format!(
+                "there is no receive `{name}`; `sietch receive ls` lists them"
+            ))
+        })?;
+    let new = sietch_config::remove_receive(text, name).map_err(edit_failed)?;
+    edit(
+        paths,
+        path,
+        &new,
+        format!("Stopped receiving `{name}`"),
+        now,
+    )
+}
+
 pub fn dest_remove(paths: &Paths, id: &DestinationId, now: UnixTime) -> Result<Response, Failure> {
     let files = read_sources(&paths.config_dir, &paths.home)?;
     let config = load(&paths.config_dir, &paths.home, &files, None)?.config;

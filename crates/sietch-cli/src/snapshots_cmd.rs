@@ -149,6 +149,7 @@ impl RestoreArgs {
             paths,
             to: to.to_string_lossy().into_owned(),
             overwrite: self.in_place,
+            flat: false,
         };
         Ok(crate::jobs::enqueue(job, None, self.wait))
     }

@@ -80,6 +80,8 @@ export function jobTitle(kind: JobKind): string {
     case "cleanup":
       return `${kind.dry_run ? "Preview cleanup of" : "Clean up"} ${kind.plan}`;
     case "restore":
-      return "Restore files";
+      return kind.flat ? `Copy from ${kind.device ?? "this computer"}` : "Restore files";
+    case "receive":
+      return `Receive ${kind.receive}`;
   }
 }

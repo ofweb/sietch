@@ -24,7 +24,7 @@ impl<H: Host, R: Runner> Core<H, R> {
     }
 
     /// Every device whose records count here.
-    fn trusted(&self) -> Result<BTreeMap<DeviceId, Trusted>, Failure> {
+    pub(super) fn trusted(&self) -> Result<BTreeMap<DeviceId, Trusted>, Failure> {
         let failed = |err: sietch_store::SharedError| shared_failed(&err);
         Ok(sietch_catalog::trust(
             self.shared.device(),

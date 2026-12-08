@@ -30,4 +30,5 @@ pub use readers::ReaderKey;
 pub use records::{DeviceRecords, JOIN_FILE, PUBLIC_KEY_FILE, READERS_DIR, RECORDS_DIR};
 pub use repo::{ChunkerParams, Destination, Repo, RepoError, State};
 pub use sietch_proto::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
+pub use snapshots::RestoreHow;
 pub use storage::{Entry, Storage, StorageError, StorageInfo, StoragePath, Within};

@@ -74,5 +74,6 @@ pub struct ReceiveView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReceivesView {
+    pub now: UnixTime,
     pub receives: Vec<ReceiveView>,
 }

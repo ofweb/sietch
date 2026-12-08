@@ -39,6 +39,10 @@ pub enum JobKind {
         /// with this restores in place.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         overwrite: bool,
+        /// Each path goes straight into `to` under its own name, not at its
+        /// full path below it: a copy of a file or folder.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flat: bool,
     },
     /// Bring a receive's copies up to date with the device it receives
     /// from: fetch, update and remove them.

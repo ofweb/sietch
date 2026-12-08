@@ -101,6 +101,39 @@ pub fn inbox(env: &Env, args: &InboxArgs) -> Result<(), Exn<CliError>> {
                 "{device}: plan `{plan}` is overdue ({})",
                 since(*last_success)
             ),
+            InboxItem::ReceiveFailed {
+                receive,
+                from,
+                at,
+                error,
+            } => println!(
+                "receive `{receive}` from `{from}` failed{}: {}",
+                at.map(|t| format!(" {}", relative(t, inbox.now)))
+                    .unwrap_or_default(),
+                error.one_line()
+            ),
+            InboxItem::ReceiveInTheWay {
+                receive,
+                from,
+                in_the_way,
+                failed,
+            } => {
+                println!("receive `{receive}` from `{from}` needs looking at:");
+                for entry in in_the_way {
+                    println!(
+                        "  left {} alone: {}",
+                        sietch_rules::tilde(&entry.path, &env.home),
+                        crate::jobs::in_the_way(entry.why)
+                    );
+                }
+                for entry in failed {
+                    println!(
+                        "  couldn't receive {}: {}",
+                        sietch_rules::tilde(&entry.path, &env.home),
+                        entry.error
+                    );
+                }
+            }
             InboxItem::DeviceStale { device, seen_at } => println!(
                 "{device}: not heard from {}",
                 seen_at.map_or_else(
