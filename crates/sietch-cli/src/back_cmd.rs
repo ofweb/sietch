@@ -1,7 +1,7 @@
 //! `sietch runs`, `sietch compare` and `sietch dump`: getting things back
 //! from any run of any device.
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use exn::Exn;
 use sietch_catalog::FileKind;
 use sietch_proto::{Difference, DumpFormat, Request, Response};
@@ -13,7 +13,10 @@ use crate::table::Table;
 use crate::{CliError, Env};
 
 #[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct RunsArgs {
+    #[command(subcommand)]
+    pub command: Option<RunsCommand>,
     /// Only this plan's runs.
     #[arg(long)]
     plan: Option<PlanId>,
@@ -25,16 +28,49 @@ pub struct RunsArgs {
     pub json: bool,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum RunsCommand {
+    /// Release a held run: cleanup goes by the plan's retention again, and
+    /// its alert is resolved. Only the device that made the run can.
+    Release(ReleaseArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReleaseArgs {
+    /// The run, as `sietch runs` numbers it.
+    pub run: u64,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
 impl RunsArgs {
     pub fn request(&self) -> Request {
-        Request::Runs {
-            plan: self.plan.clone(),
-            device: self.device.clone(),
+        match &self.command {
+            Some(RunsCommand::Release(args)) => Request::RunRelease { run: args.run },
+            None => Request::Runs {
+                plan: self.plan.clone(),
+                device: self.device.clone(),
+            },
         }
     }
 }
 
 pub fn runs(env: &Env, args: &RunsArgs) -> Result<(), Exn<CliError>> {
+    if let Some(RunsCommand::Release(release)) = &args.command {
+        let response = answer(env, args.request())?;
+        let Response::Released { run } = response else {
+            return Err(unexpected(&response));
+        };
+        if release.json {
+            return crate::print_json(&run);
+        }
+        println!(
+            "Released run {} of plan `{}`: cleanup goes by the plan's retention again.",
+            run.run, run.plan
+        );
+        return Ok(());
+    }
     let response = answer(env, args.request())?;
     let Response::Runs { device, runs } = response else {
         return Err(unexpected(&response));
@@ -50,12 +86,17 @@ pub fn runs(env: &Env, args: &RunsArgs) -> Result<(), Exn<CliError>> {
         "RUN", "PLAN", "STARTED", "DEST", "FILES", "SIZE", "NEW", "CHANGED", "REMOVED", "SNAPSHOT",
     ]);
     for run in &runs {
+        let mut number = run.run.to_string();
+        if run.partial {
+            number.push_str(" (partial)");
+        }
+        match run.held {
+            Some(held) if held.released_at.is_none() => number.push_str(" (held)"),
+            Some(_) => number.push_str(" (released)"),
+            None => {}
+        }
         table.row([
-            if run.partial {
-                format!("{} (partial)", run.run)
-            } else {
-                run.run.to_string()
-            },
+            number,
             run.plan.to_string(),
             local_time(run.started_at),
             run.destination.to_string(),

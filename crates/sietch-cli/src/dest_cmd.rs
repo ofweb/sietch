@@ -33,6 +33,39 @@ pub enum DestCommand {
     /// Print the password that opens a device's repository in a
     /// destination, and where it is, for plain restic.
     Password(PasswordArgs),
+    /// Check this device's repository in a destination: that everything it
+    /// holds is there. Destinations are checked weekly on their own (`check`
+    /// in the destination's config).
+    Check(CheckArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct CheckArgs {
+    /// The destination, as named in the config.
+    pub destination: DestinationId,
+    /// Read every pack back too, not only the index and the snapshots'
+    /// structure. Reads everything stored.
+    #[arg(long)]
+    pub read_data: bool,
+    /// Follow the check to the end.
+    #[arg(long)]
+    pub wait: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl CheckArgs {
+    pub fn request(&self) -> Request {
+        crate::jobs::enqueue(
+            sietch_sched::JobKind::Check {
+                destination: self.destination.clone(),
+                read_data: self.read_data,
+            },
+            None,
+            self.wait,
+        )
+    }
 }
 
 #[derive(Debug, Args)]
@@ -163,6 +196,7 @@ impl DestCommand {
                 destination: args.destination.clone(),
                 device: args.device.clone(),
             },
+            Self::Check(args) => args.request(),
         })
     }
 
@@ -173,6 +207,7 @@ impl DestCommand {
             Self::Add(args) => args.json,
             Self::Rm(args) => args.json,
             Self::Password(args) => args.json,
+            Self::Check(args) => args.json,
             Self::SignIn(_) => false,
         }
     }

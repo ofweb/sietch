@@ -53,6 +53,15 @@ pub enum JobKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<DestinationId>,
     },
+    /// Check this device's own repository in a destination: that what it
+    /// holds is all there and reads back as it was written.
+    Check {
+        destination: DestinationId,
+        /// Read every pack back, not only the index and the snapshots'
+        /// structure.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        read_data: bool,
+    },
 }
 
 impl JobKind {
@@ -61,7 +70,7 @@ impl JobKind {
         match self {
             Self::Run { plan } | Self::Cleanup { plan, .. } => Some(plan),
             Self::Restore { plan, .. } => plan.as_ref(),
-            Self::Receive { .. } => None,
+            Self::Receive { .. } | Self::Check { .. } => None,
         }
     }
 
@@ -69,7 +78,7 @@ impl JobKind {
     /// of a plan that's already waiting to run would back up the same files.
     fn coalesces_with(&self, waiting: &Self) -> bool {
         match (self, waiting) {
-            (Self::Run { .. } | Self::Cleanup { .. }, _) => self == waiting,
+            (Self::Run { .. } | Self::Cleanup { .. } | Self::Check { .. }, _) => self == waiting,
             (Self::Restore { .. }, _) => false,
             (Self::Receive { receive, .. }, Self::Receive { receive: other, .. }) => {
                 receive == other

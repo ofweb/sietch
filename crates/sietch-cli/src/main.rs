@@ -225,6 +225,9 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
     match command {
         Command::Cleanup(args) => cleanup_cmd::run(&env, &args),
         Command::Daemon(args) => daemon_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Dest(dest_cmd::DestCommand::Check(args)) => {
+            jobs::queue(&env, args.request(), args.json)
+        }
         Command::Dest(command) => dest_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
@@ -320,6 +323,8 @@ mod tests {
             "ls ~/docs --plan docs --device desk",
             "ls ~/docs --run 3",
             "runs --plan docs --device desk",
+            "runs release 3",
+            "dest check usb --read-data --wait",
             "compare ~/docs --from 1 --to 3 --device desk",
             "dump latest ~/docs -o docs.zip --format zip --device desk --dest nas",
             "history /home/u/docs/a.txt",

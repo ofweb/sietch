@@ -26,11 +26,11 @@ use sietch_types::{DestinationId, DeviceId, JobId, JobPriority, PlanId, PluginId
 
 pub use catalog::{
     CatalogEntry, Comparison, DestinationSync, DeviceSync, Difference, FileDifference, FileVersion,
-    RunView,
+    HeldRun, RunView,
 };
 pub use changes::Change;
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
-pub use inbox::{InboxItem, InboxView};
+pub use inbox::{Alert, AlertKind, InboxItem, InboxView};
 pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};
 pub use results::{
     BackupSummary, CleanupSummary, DumpFormat, DumpSummary, RestoreSummary, SnapshotInfo,
@@ -42,8 +42,8 @@ pub use rules::{
 #[cfg(feature = "ts")]
 pub use typescript::typescript;
 pub use views::{
-    DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView, ProgressView,
-    QueueView, RunSummary, StatusView, Unreadable,
+    CheckSummary, DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView,
+    ProgressView, QueueView, RunSummary, StatusView, Unreadable,
 };
 
 /// The protocol version. A client and daemon with different versions refuse
@@ -169,6 +169,11 @@ pub enum Request {
         /// This device if not given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<DeviceId>,
+    },
+    /// Releases one of this device's held runs: cleanup goes by the plan's
+    /// retention again, and its alert is resolved.
+    RunRelease {
+        run: u64,
     },
     /// What changed below `path` (or in that one file) between two runs of
     /// a plan, from the catalog.
@@ -337,6 +342,7 @@ impl Request {
         "sync",
         "ls",
         "runs",
+        "run_release",
         "compare",
         "dump",
         "history",
@@ -379,6 +385,7 @@ impl Request {
             Self::Sync => "sync",
             Self::Ls { .. } => "ls",
             Self::Runs { .. } => "runs",
+            Self::RunRelease { .. } => "run_release",
             Self::Compare { .. } => "compare",
             Self::Dump { .. } => "dump",
             Self::History { .. } => "history",
@@ -458,6 +465,10 @@ pub enum Response {
     Runs {
         device: DeviceId,
         runs: Vec<RunView>,
+    },
+    /// A held run, now released.
+    Released {
+        run: RunView,
     },
     Compared(Comparison),
     Dumped(DumpSummary),

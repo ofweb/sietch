@@ -82,6 +82,7 @@ pub fn inbox(env: &Env, args: &InboxArgs) -> Result<(), Exn<CliError>> {
                 failures,
                 last_success,
                 error,
+                ..
             } => {
                 let error = error
                     .as_ref()
@@ -91,6 +92,42 @@ pub fn inbox(env: &Env, args: &InboxArgs) -> Result<(), Exn<CliError>> {
                     "{device}: plan `{plan}` failed {} ({}){error}",
                     crate::count(u64::from(*failures), "time"),
                     since(*last_success)
+                );
+            }
+            InboxItem::RunHeld {
+                device,
+                plan,
+                run,
+                started_at,
+                hold,
+            } => {
+                let release = if device == &inbox.device {
+                    format!("`sietch runs release {run}` releases it")
+                } else {
+                    format!("`{device}` can release it")
+                };
+                println!(
+                    "{device}: run {run} of plan `{plan}` ({}) is held: {} of {} files changed \
+                     or went ({}%). Cleanup keeps every snapshot before it; {release}.",
+                    relative(*started_at, inbox.now),
+                    hold.changed + hold.removed,
+                    hold.before,
+                    hold.percent()
+                );
+            }
+            InboxItem::CheckFailed {
+                device,
+                destination,
+                at,
+                error,
+            } => {
+                let error = error
+                    .as_ref()
+                    .map(|e| format!(": {}", e.one_line()))
+                    .unwrap_or_default();
+                println!(
+                    "{device}: the check of `{destination}` failed {}{error}",
+                    relative(*at, inbox.now)
                 );
             }
             InboxItem::PlanStale {

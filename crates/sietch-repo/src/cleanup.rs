@@ -27,6 +27,9 @@ impl Repo {
     /// same name are theirs to clean up. Then the data only they
     /// used is marked, and data marked a day ago deleted: rustic's
     /// two-phase prune, safe while other devices back up (ADR 0005).
+    ///
+    /// Every snapshot from before `held_since`, when the plan's earliest
+    /// held run started, stays whatever the retention says (ADR 0017).
     pub fn cleanup(
         self,
         plan: &PlanId,
@@ -34,6 +37,7 @@ impl Repo {
         retention: &Retention,
         now: UnixTime,
         dry_run: bool,
+        held_since: Option<UnixTime>,
     ) -> Result<CleanupSummary, RepoError> {
         if retention == &Retention::default() {
             return Err(RepoError::KeepsNothing);
@@ -49,6 +53,7 @@ impl Repo {
         let mut summary = CleanupSummary {
             kept: Vec::new(),
             removed: Vec::new(),
+            held: Vec::new(),
             marked: ByteSize::ZERO,
             deleted: ByteSize::ZERO,
             dry_run,
@@ -58,15 +63,19 @@ impl Repo {
             .apply(snapshots, &now)
             .map_err(|err| self.error(&err))?
         {
+            let snapshot = info(&judged.snapshot);
             if judged.keep {
-                summary.kept.push(info(&judged.snapshot));
+                summary.kept.push(snapshot);
+            } else if held_since.is_some_and(|since| snapshot.time < since) {
+                summary.held.push(snapshot);
             } else {
                 remove.push(judged.snapshot.id);
-                summary.removed.push(info(&judged.snapshot));
+                summary.removed.push(snapshot);
             }
         }
         summary.kept.sort_by_key(|snap| snap.time);
         summary.removed.sort_by_key(|snap| snap.time);
+        summary.held.sort_by_key(|snap| snap.time);
         if dry_run {
             return Ok(summary);
         }
@@ -194,16 +203,29 @@ mod tests {
         let dry = dest
             .open("pw")
             .unwrap()
-            .cleanup(&plan, "laptop", &retention, now, true)
+            .cleanup(&plan, "laptop", &retention, now, true, None)
             .unwrap();
         assert_eq!(kept_times(&dry), expected);
         assert_eq!(dry.removed.len(), 39 - 5);
         assert_eq!(dest.open("pw").unwrap().snapshots(None).unwrap().len(), 41);
 
+        // A held run five days ago keeps everything before it.
+        let since = UnixTime::from_secs(NOON - 5 * DAY);
+        let held = dest
+            .open("pw")
+            .unwrap()
+            .cleanup(&plan, "laptop", &retention, now, true, Some(since))
+            .unwrap();
+        assert_eq!(kept_times(&held), expected);
+        let before = times.iter().filter(|&&t| t < since.as_secs()).count();
+        assert_eq!(held.held.len(), before);
+        assert!(held.held.iter().all(|snap| snap.time < since));
+        assert_eq!(held.removed.len(), 39 - 5 - before);
+
         let done = dest
             .open("pw")
             .unwrap()
-            .cleanup(&plan, "laptop", &retention, now, false)
+            .cleanup(&plan, "laptop", &retention, now, false, None)
             .unwrap();
         assert_eq!(kept_times(&done), expected);
         assert!(done.marked > ByteSize::ZERO, "unused data is marked");
@@ -247,6 +269,7 @@ mod tests {
                 &Retention::default(),
                 UnixTime::from_secs(NOON),
                 false,
+                None,
             )
             .err()
             .unwrap();
