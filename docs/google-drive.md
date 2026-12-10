@@ -21,8 +21,17 @@ yours, in a Google Cloud project only you use. It costs nothing.
    **Data Access**, add
    `.../auth/drive.file` only: "See, edit, create and delete only the
    specific Google Drive files you use with this app".
-4. Under **Audience**, **publish the app** (status "In production"). An app
-   left in "Testing" gets sign-ins that stop working after seven days.
+4. Under **Branding**, add what Google wants before it lets you publish.
+   sietch's own pages do:
+   - **Application home page**: `https://ofweb.github.io/sietch/`
+   - **Application privacy policy link**:
+     `https://ofweb.github.io/sietch/privacy.html`
+   - **Authorised domains**: `ofweb.github.io`
+
+   Save, then under **Audience**, **publish the app** (status "In
+   production"). Until these are filled in, **Publish app** is greyed out,
+   saying to complete the configuration on the Branding page. An app left in
+   "Testing" gets sign-ins that stop working after seven days.
    `drive.file` isn't a sensitive scope, so Google doesn't review the app;
    its sign-in page says it's unverified, which is expected for your own.
 5. **Clients → Create client** (or **Credentials → Create credentials →

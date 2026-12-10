@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sietch: backups for a household's computers</title>
+  <meta name="description" content="sietch backs up every computer in a household, on restic's format, and lets each of them see and get back the others' files.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header><img src="favicon.svg" alt=""><a href="./">sietch</a></header>
+
+  <h1>Backups for a household's computers</h1>
+  <p class="lead">Each computer backs up what its rules pick, on a schedule, to a disk, a NAS or Google Drive. Every computer can see every other computer's files, history and health, and get them back.</p>
+
+  <ul>
+    <li><strong>Versions you can go back to</strong>: every file as it was at each backup, and what changed between two of them.</li>
+    <li><strong>Rules for what's backed up</strong>, tested before they're saved, in a web UI or in the config.</li>
+    <li><strong>Safety</strong>: a backup where half the files suddenly changed is held, and nothing from before it is cleaned up until you say so.</li>
+    <li><strong>Open format</strong>: backups are plain <a href="https://restic.net">restic</a> repositories, encrypted on your computer.</li>
+    <li><strong>No server and no account</strong>: sietch runs on your computers and talks only to the places you back up to.</li>
+  </ul>
+
+  <h2>Get it</h2>
+  <p>sietch is young: Linux only for now, and built from source. The <a href="https://github.com/ofweb/sietch#readme">README</a> says how to try it without touching anything and how to install it. Backing up to Google Drive is set up as in <a href="https://github.com/ofweb/sietch/blob/main/docs/google-drive.md">docs/google-drive.md</a>.</p>
+
+  <footer>
+    <a href="https://github.com/ofweb/sietch">Source on GitHub</a> ·
+    <a href="privacy.html">Privacy policy</a>
+  </footer>
+</main>
+</body>
+</html>

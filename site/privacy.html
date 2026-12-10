@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy · sietch</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header><img src="favicon.svg" alt=""><a href="./">sietch</a></header>
+
+  <h1>Privacy policy</h1>
+  <p class="lead">sietch is a backup program that runs on your own computers. It has no server, no account and no analytics. Nobody behind sietch receives any of your data.</p>
+
+  <h2>What sietch does with Google Drive</h2>
+  <p>When you back up to Google Drive, you sign in to Google and allow sietch the <code>drive.file</code> permission: "See, edit, create and delete only the specific Google Drive files you use with this app". With it, sietch:</p>
+  <ul>
+    <li>creates one folder in your My Drive (<code>sietch</code> unless you name another) and keeps your backups in it;</li>
+    <li>reads, writes and deletes only the files it created there, to back up, check, clean up and get files back;</li>
+    <li>can't see, read or change anything else in your Drive.</li>
+  </ul>
+  <p>It doesn't read your name, your email address or anything else about your Google account.</p>
+
+  <h2>Where your data goes</h2>
+  <ul>
+    <li><strong>Your backups</strong> are encrypted on your computer before they're uploaded, as restic repositories. Google stores them in your Drive; only your computers hold the keys. The folder names sietch makes, which are your computers' names, aren't encrypted.</li>
+    <li><strong>The sign-in token</strong> Google gives sietch is printed for you to keep, for example in your password manager. sietch doesn't write it to disk or send it anywhere but to Google.</li>
+    <li><strong>Nothing else.</strong> sietch only talks to Google's sign-in and Drive services, and to any other destination or health-check address you put in its config yourself.</li>
+  </ul>
+  <p>sietch's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Google user data isn't shared with anyone, sold, or used for anything other than your backups.</p>
+
+  <h2>Removing access and deleting data</h2>
+  <ul>
+    <li>Take sietch's access away at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+    <li>Delete your backups by deleting sietch's folder in your Drive. What sietch's own cleanup removes goes to Drive's trash, which Google empties after 30 days.</li>
+  </ul>
+
+  <h2>Questions</h2>
+  <p>Ask in the project's <a href="https://github.com/ofweb/sietch/issues">issues on GitHub</a>. Changes to this policy are made in the open, in the <a href="https://github.com/ofweb/sietch/commits/main/site/privacy.html">project's history</a>.</p>
+
+  <footer>
+    <a href="./">sietch</a> ·
+    <a href="https://github.com/ofweb/sietch">Source on GitHub</a>
+  </footer>
+</main>
+</body>
+</html>
