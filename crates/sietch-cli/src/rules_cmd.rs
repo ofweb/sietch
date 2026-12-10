@@ -1,7 +1,7 @@
 //! `sietch rules ...`: list, reorder, enable and disable rules.
 
 use clap::{Args, Subcommand};
-use exn::{Exn, ResultExt};
+use er::*;
 use serde::Serialize;
 use std::process::ExitCode;
 
@@ -73,13 +73,13 @@ pub struct MvArgs {
     bottom: bool,
 }
 
-pub fn run(env: &Env, args: RulesArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn run(env: &Env, args: RulesArgs) -> ErResult<ExitCode, CliError> {
     let files = match &args.device {
         Some(device) => ConfigFiles::read_remote(env, device)?,
         None => env.read_config()?,
     };
     let command = args.command;
-    let done = |result: Result<(), Exn<CliError>>| result.map(|()| ExitCode::SUCCESS);
+    let done = |result: ErResult<(), CliError>| result.map(|()| ExitCode::SUCCESS);
     match command {
         RulesCommand::Ls { json } => {
             let loaded = files.load()?;
@@ -104,7 +104,7 @@ fn run_tests(env: &Env, loaded: &Loaded) -> Vec<TestOutcome> {
         .collect()
 }
 
-fn test(env: &Env, loaded: &Loaded, json: bool) -> Result<ExitCode, Exn<CliError>> {
+fn test(env: &Env, loaded: &Loaded, json: bool) -> ErResult<ExitCode, CliError> {
     let outcomes = run_tests(env, loaded);
     let failed = outcomes.iter().filter(|o| !o.passed).count();
     let code = if failed == 0 {
@@ -164,11 +164,11 @@ fn test(env: &Env, loaded: &Loaded, json: bool) -> Result<ExitCode, Exn<CliError
 }
 
 /// Finds a rule by position (`6`, `#6`) or name. Returns its index.
-pub fn find_rule(rules: &[RuleSpec], selector: &str) -> Result<usize, Exn<CliError>> {
+pub fn find_rule(rules: &[RuleSpec], selector: &str) -> ErResult<usize, CliError> {
     let digits = selector.strip_prefix('#').unwrap_or(selector);
     if let Ok(position) = digits.parse::<usize>() {
         if position == 0 || position > rules.len() {
-            exn::bail!(CliError::new(format!(
+            er_bail!(CliError::new(format!(
                 "there is no rule #{position}; positions go from 1 to {}",
                 rules.len()
             )));
@@ -178,7 +178,7 @@ pub fn find_rule(rules: &[RuleSpec], selector: &str) -> Result<usize, Exn<CliErr
     rules
         .iter()
         .position(|r| r.name.as_ref().is_some_and(|n| n.as_str() == selector))
-        .ok_or_else(|| Exn::new(CliError::new(format!("no rule is named `{selector}`"))))
+        .er(|| CliError::new(format!("no rule is named `{selector}`")))
 }
 
 pub fn label(rules: &[RuleSpec], idx: usize) -> String {
@@ -225,7 +225,7 @@ struct RuleRow<'a> {
     origin: &'a RuleOrigin,
 }
 
-fn list(loaded: &Loaded, json: bool) -> Result<(), Exn<CliError>> {
+fn list(loaded: &Loaded, json: bool) -> ErResult<(), CliError> {
     let rules = &loaded.config.rule;
     if json {
         let rows: Vec<RuleRow<'_>> = rules
@@ -282,13 +282,13 @@ fn write_checked(
     before: &Loaded,
     origin: &RuleOrigin,
     new_text: &str,
-) -> Result<(), Exn<CliError>> {
+) -> ErResult<(), CliError> {
     let path = files
         .path_named(&origin.at.file)
-        .ok_or_else(|| Exn::new(CliError::new("the rule's file has gone away")))?;
+        .er(|| CliError::new("the rule's file has gone away"))?;
     let after = files
         .load_with(Some((path, new_text)))
-        .or_raise(|| CliError::new("not saved: the change would break the config"))?;
+        .er(|| CliError::new("not saved: the change would break the config"))?;
 
     let was = run_tests(env, before);
     let now = run_tests(env, &after);
@@ -309,7 +309,7 @@ fn write_checked(
         })
         .collect();
     if !broken.is_empty() {
-        exn::bail!(CliError::new(format!(
+        er_bail!(CliError::new(format!(
             "not saved: the change would make rule tests fail:\n{}",
             files::indent(&broken.join("\n"))
         )));
@@ -317,7 +317,7 @@ fn write_checked(
     files.save(path, new_text)
 }
 
-fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>> {
+fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> ErResult<(), CliError> {
     let loaded = files.load()?;
     let rules = &loaded.config.rule;
     let from = find_rule(rules, &args.rule)?;
@@ -335,7 +335,7 @@ fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>
         let digits = wanted.strip_prefix('#').unwrap_or(wanted);
         match digits.parse::<usize>() {
             Ok(position) if (1..=rules.len()).contains(&position) => position - 1,
-            _ => exn::bail!(CliError::new(format!(
+            _ => er_bail!(CliError::new(format!(
                 "`{wanted}` isn't a position; use a number from 1 to {}",
                 rules.len()
             ))),
@@ -365,7 +365,7 @@ fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>
 
     let target = &loaded.rule_origins[to];
     if target.at.file != origin.at.file {
-        exn::bail!(CliError::new(format!(
+        er_bail!(CliError::new(format!(
             "{what} is in {}, so it can only move within that file (#{} to #{}); position #{} is in {}",
             origin.at.file,
             first + 1,
@@ -377,10 +377,10 @@ fn mv(env: &Env, files: &ConfigFiles, args: &MvArgs) -> Result<(), Exn<CliError>
 
     let path = files
         .path_named(&origin.at.file)
-        .ok_or_else(|| Exn::new(CliError::new("the rule's file has gone away")))?;
+        .er(|| CliError::new("the rule's file has gone away"))?;
     let text = files.text_of(path).unwrap_or_default();
     let new_text = sietch_config::move_rule(text, origin.index_in_file, target.index_in_file)
-        .or_raise(|| CliError::new(format!("can't edit {}", origin.at.file)))?;
+        .er(|| CliError::new(format!("can't edit {}", origin.at.file)))?;
     write_checked(env, files, &loaded, origin, &new_text)?;
     println!("Moved {what} to #{}.", to + 1);
     Ok(())
@@ -391,7 +391,7 @@ fn set_enabled(
     files: &ConfigFiles,
     selector: &str,
     enabled: bool,
-) -> Result<(), Exn<CliError>> {
+) -> ErResult<(), CliError> {
     let loaded = files.load()?;
     let rules = &loaded.config.rule;
     let idx = find_rule(rules, selector)?;
@@ -404,10 +404,10 @@ fn set_enabled(
     let origin = &loaded.rule_origins[idx];
     let path = files
         .path_named(&origin.at.file)
-        .ok_or_else(|| Exn::new(CliError::new("the rule's file has gone away")))?;
+        .er(|| CliError::new("the rule's file has gone away"))?;
     let text = files.text_of(path).unwrap_or_default();
     let new_text = sietch_config::set_rule_enabled(text, origin.index_in_file, enabled)
-        .or_raise(|| CliError::new(format!("can't edit {}", origin.at.file)))?;
+        .er(|| CliError::new(format!("can't edit {}", origin.at.file)))?;
     write_checked(env, files, &loaded, origin, &new_text)?;
     println!("{what} is now {state}.");
     Ok(())

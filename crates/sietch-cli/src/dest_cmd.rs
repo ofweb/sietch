@@ -1,12 +1,11 @@
 //! `sietch dest`: the places backups go.
 
 use clap::{Args, Subcommand};
-use exn::Exn;
+use er::*;
 use sietch_proto::{Request, Response};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use exn::ResultExt as _;
 use sietch_config::Storage;
 use sietch_repo::{DriveEndpoints, SignIn};
 use sietch_types::{DestinationId, DeviceId, PluginId, SecretRef};
@@ -213,7 +212,7 @@ impl DestCommand {
     }
 }
 
-pub fn run(env: &Env, command: &DestCommand) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, command: &DestCommand) -> ErResult<(), CliError> {
     let request = match command {
         DestCommand::SignIn(args) => return sign_in(env, args),
         command => command
@@ -300,28 +299,27 @@ pub fn run(env: &Env, command: &DestCommand) -> Result<(), Exn<CliError>> {
 
 /// Signs in to Google Drive here, where the browser is: the token never
 /// passes through the daemon, and sietch never writes it anywhere.
-fn sign_in(env: &Env, args: &SignInArgs) -> Result<(), Exn<CliError>> {
+fn sign_in(env: &Env, args: &SignInArgs) -> ErResult<(), CliError> {
     let loaded = env.read_config()?.load()?;
     let id = &args.destination;
     let dest = loaded
         .config
         .destination
         .get(id)
-        .ok_or_else(|| CliError::new(format!("there is no destination `{id}`")))?;
+        .er(|| CliError::new(format!("there is no destination `{id}`")))?;
     let storage = dest
         .storage(&env.home)
-        .map_err(|problem| CliError::new(format!("destination `{id}`: {problem}")))?;
+        .er_val(|problem: String| format!("destination `{id}`: {problem}"))?;
     let Storage::Gdrive(drive) = storage else {
-        return Err(CliError::new(format!(
+        er_bail!(CliError::new(format!(
             "destination `{id}` isn't in Google Drive: only `gdrive` destinations sign in"
-        ))
-        .into());
+        )));
     };
     let secret = sietch_secrets::Resolver::new(sietch_secrets::Env::process())
         .resolve(&drive.client_secret)
-        .or_raise(|| CliError::new(format!("can't read `{}`", drive.client_secret)))?;
-    let sign_in =
-        SignIn::start(DriveEndpoints::from_env(), &drive.client_id).map_err(CliError::new)?;
+        .er(|| CliError::new(format!("can't read `{}`", drive.client_secret)))?;
+    let sign_in = SignIn::start(DriveEndpoints::from_env(), &drive.client_id)
+        .er_val(|problem: String| problem)?;
     eprintln!(
         "Sign in to the Google account for `{id}`, and allow sietch to see the files it \
          creates:\n\n    {}\n",
@@ -332,7 +330,7 @@ fn sign_in(env: &Env, args: &SignInArgs) -> Result<(), Exn<CliError>> {
     }
     let token = sign_in
         .finish(secret.expose(), Duration::from_secs(300))
-        .map_err(CliError::new)?;
+        .er_val(|problem: String| problem)?;
     eprintln!(
         "Signed in. The token below lets this device reach `{id}`: keep it in your password \
          manager and point `token` at it (`token = \"op://...\"` in [destination.{id}]). sietch \

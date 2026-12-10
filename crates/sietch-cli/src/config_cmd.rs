@@ -6,7 +6,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use exn::{Exn, ResultExt};
+use er::*;
 use sietch_proto::{ConfigText, Request, Response};
 use sietch_types::DeviceId;
 
@@ -70,7 +70,7 @@ pub struct SetArgs {
 }
 
 impl ConfigCommand {
-    pub fn request(&self) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self) -> ErResult<Request, CliError> {
         Ok(match self {
             Self::Show(args) => Request::ConfigShow {
                 device: args.device.clone(),
@@ -79,12 +79,12 @@ impl ConfigCommand {
                 let text = match (&args.text, &args.file) {
                     (Some(text), _) => text.clone(),
                     (None, Some(file)) => std::fs::read_to_string(file)
-                        .or_raise(|| CliError::new(format!("can't read {}", file.display())))?,
+                        .er(|| CliError::new(format!("can't read {}", file.display())))?,
                     (None, None) => {
                         let mut text = String::new();
                         std::io::stdin()
                             .read_to_string(&mut text)
-                            .or_raise(|| CliError::new("can't read standard input"))?;
+                            .er(|| CliError::new("can't read standard input"))?;
                         text
                     }
                 };
@@ -104,14 +104,14 @@ impl ConfigCommand {
     }
 }
 
-pub fn run(env: &Env, command: &ConfigCommand) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, command: &ConfigCommand) -> ErResult<(), CliError> {
     let response = answer(env, command.request()?)?;
     match (command, response) {
         (ConfigCommand::Show(args), Response::Config(mut view)) => {
             if let Some(path) = &args.path {
                 view.files.retain(|file| &file.path == path);
                 if view.files.is_empty() {
-                    exn::bail!(CliError::new(format!("`{}` has no {path}", view.device)));
+                    er_bail!(CliError::new(format!("`{}` has no {path}", view.device)));
                 }
             }
             if args.json {

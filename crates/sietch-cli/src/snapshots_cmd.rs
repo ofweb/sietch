@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
-use exn::{Exn, ResultExt};
+use er::*;
 use sietch_proto::{Request, Response};
 use sietch_rules::tilde;
 use sietch_sched::JobKind;
 use sietch_types::{DestinationId, DeviceId, PlanId, UnixTime};
 
-use crate::client::{answer, exn, unexpected};
+use crate::client::{answer, failure, unexpected};
 use crate::table::Table;
 use crate::{CliError, Env};
 
@@ -80,7 +80,7 @@ impl SnapshotsArgs {
     }
 }
 
-pub fn snapshots(env: &Env, args: &SnapshotsArgs) -> Result<(), Exn<CliError>> {
+pub fn snapshots(env: &Env, args: &SnapshotsArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request())?;
     let Response::Snapshots {
         snapshots: listed,
@@ -92,7 +92,7 @@ pub fn snapshots(env: &Env, args: &SnapshotsArgs) -> Result<(), Exn<CliError>> {
     // With several destinations, one that's away doesn't hide the others'
     // snapshots.
     for problem in problems {
-        crate::warn(&exn(problem));
+        crate::warn(&failure(problem));
     }
     if args.json {
         return crate::print_json(&listed);
@@ -130,7 +130,7 @@ pub fn snapshots(env: &Env, args: &SnapshotsArgs) -> Result<(), Exn<CliError>> {
 
 impl RestoreArgs {
     /// The request, with paths made absolute against the current folder.
-    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<Request, CliError> {
         let mut paths = Vec::new();
         for path in &self.paths {
             paths.push(crate::explain_cmd::absolute(path, home)?);
@@ -138,7 +138,7 @@ impl RestoreArgs {
         // In place is the root: each path goes back where it was.
         let to = match &self.to {
             Some(to) => std::path::absolute(to)
-                .or_raise(|| CliError::new(format!("can't find the folder {}", to.display())))?,
+                .er(|| CliError::new(format!("can't find the folder {}", to.display())))?,
             None => PathBuf::from("/"),
         };
         let job = JobKind::Restore {
@@ -155,7 +155,7 @@ impl RestoreArgs {
     }
 }
 
-pub fn restore(env: &Env, args: &RestoreArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn restore(env: &Env, args: &RestoreArgs) -> ErResult<ExitCode, CliError> {
     let request = args.request(&env.home)?;
     if args.in_place && !args.yes && !confirm_in_place(&request)? {
         println!("Nothing was restored.");
@@ -166,7 +166,7 @@ pub fn restore(env: &Env, args: &RestoreArgs) -> Result<ExitCode, Exn<CliError>>
 
 /// Asks before files are written over; without a terminal to ask on,
 /// `--yes` must say so.
-fn confirm_in_place(request: &Request) -> Result<bool, Exn<CliError>> {
+fn confirm_in_place(request: &Request) -> ErResult<bool, CliError> {
     use std::io::{BufRead as _, IsTerminal as _, Write as _};
     let Request::Enqueue {
         job: JobKind::Restore { paths, .. },
@@ -176,9 +176,9 @@ fn confirm_in_place(request: &Request) -> Result<bool, Exn<CliError>> {
         return Ok(false);
     };
     if !std::io::stdin().is_terminal() {
-        return Err(Exn::new(CliError::new(
+        er_bail!(CliError::new(
             "--in-place writes over the files there now; add --yes to do it without asking",
-        )));
+        ));
     }
     println!("This restores, over what's there now:");
     for path in paths {

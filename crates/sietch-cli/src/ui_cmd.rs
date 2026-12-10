@@ -2,7 +2,7 @@
 //! what needs looking at, and a first plan.
 
 use clap::{Args, Subcommand};
-use exn::Exn;
+use er::*;
 use sietch_proto::{InboxItem, Request, Response};
 use sietch_types::{DestinationId, PlanId};
 
@@ -24,7 +24,7 @@ impl UiArgs {
 }
 
 /// Opens the web UI, signed in. The link works once, for a few minutes.
-pub fn ui(env: &Env, args: &UiArgs) -> Result<(), Exn<CliError>> {
+pub fn ui(env: &Env, args: &UiArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request())?;
     let Response::UiLink { url } = response else {
         return Err(unexpected(&response));
@@ -53,7 +53,7 @@ impl InboxArgs {
     }
 }
 
-pub fn inbox(env: &Env, args: &InboxArgs) -> Result<(), Exn<CliError>> {
+pub fn inbox(env: &Env, args: &InboxArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request())?;
     let Response::Inbox(inbox) = response else {
         return Err(unexpected(&response));
@@ -218,7 +218,7 @@ impl PlansCommand {
     }
 }
 
-pub fn plans(env: &Env, command: &PlansCommand) -> Result<(), Exn<CliError>> {
+pub fn plans(env: &Env, command: &PlansCommand) -> ErResult<(), CliError> {
     let response = answer(env, command.request())?;
     let Response::ConfigChanged { file } = response else {
         return Err(unexpected(&response));

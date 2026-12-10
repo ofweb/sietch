@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use clap::Args;
-use exn::Exn;
+use er::*;
 use sietch_proto::Request;
 use sietch_sched::JobKind;
 use sietch_types::PlanId;
@@ -36,6 +36,6 @@ impl CleanupArgs {
     }
 }
 
-pub fn run(env: &Env, args: &CleanupArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn run(env: &Env, args: &CleanupArgs) -> ErResult<ExitCode, CliError> {
     crate::jobs::queue(env, args.request(), args.json)
 }

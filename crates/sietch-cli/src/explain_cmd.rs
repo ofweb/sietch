@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use clap::Args;
-use exn::Exn;
+use er::*;
 use sietch_rules::{Explanation, RuleRef, Verdict, tilde};
 use sietch_walk::Walker;
 
@@ -22,30 +22,25 @@ pub struct ExplainArgs {
 
 /// Makes `path` absolute and normalised: `~` is the home folder, relative
 /// paths start at the current folder.
-pub fn absolute(path: &str, home: &str) -> Result<String, Exn<CliError>> {
+pub fn absolute(path: &str, home: &str) -> ErResult<String, CliError> {
     let expanded = sietch_rules::expand_home(path, home);
     let joined = if expanded.starts_with('/') {
         expanded
     } else {
-        let cwd = std::env::current_dir().map_err(|err| {
-            Exn::new(CliError::new(format!(
-                "can't find the current folder: {err}"
-            )))
-        })?;
+        let cwd = std::env::current_dir().er(|| CliError::new("can't find the current folder"))?;
         Path::new(&cwd)
             .join(expanded)
             .to_string_lossy()
             .into_owned()
     };
-    sietch_rules::normalize(&joined)
-        .ok_or_else(|| Exn::new(CliError::new(format!("`{path}` isn't a path"))))
+    sietch_rules::normalize(&joined).er(|| CliError::new(format!("`{path}` isn't a path")))
 }
 
 impl ExplainArgs {
     /// The daemon's `explain`, which the web UI uses; this command works it
     /// out here instead, so it needs no daemon.
     #[cfg(test)]
-    pub fn request(&self, home: &str) -> Result<sietch_proto::Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<sietch_proto::Request, CliError> {
         Ok(sietch_proto::Request::Explain {
             path: absolute(&self.path, home)?,
             files: Vec::new(),
@@ -53,7 +48,7 @@ impl ExplainArgs {
     }
 }
 
-pub fn run(env: &Env, args: &ExplainArgs) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, args: &ExplainArgs) -> ErResult<(), CliError> {
     let loaded = env.read_config()?.load()?;
     let engine = &loaded.engine;
     let path = absolute(&args.path, &env.home)?;

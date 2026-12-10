@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use clap::Args;
-use exn::Exn;
+use er::*;
 use sietch_rules::{
     Engine, FileKind, Outcome, Preview, PreviewNode, State, Totals, Verdict, tilde,
 };
@@ -35,7 +35,7 @@ impl PreviewArgs {
     /// The daemon's `preview`, which the web UI uses; this command works it
     /// out here instead, so it needs no daemon.
     #[cfg(test)]
-    pub fn request(&self, home: &str) -> Result<sietch_proto::Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<sietch_proto::Request, CliError> {
         Ok(sietch_proto::Request::Preview {
             paths: self
                 .paths
@@ -48,13 +48,13 @@ impl PreviewArgs {
     }
 }
 
-pub fn run(env: &Env, args: &PreviewArgs) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, args: &PreviewArgs) -> ErResult<(), CliError> {
     let loaded = env.read_config()?.load()?;
     let engine = &loaded.engine;
     let plan = match &args.plan {
         Some(plan) => Some(engine.plan_index(plan).ok_or_else(|| {
             let known: Vec<_> = engine.plans().iter().map(PlanId::as_str).collect();
-            Exn::new(CliError::new(format!(
+            er_new!(CliError::new(format!(
                 "there is no plan `{plan}`; plans: {}",
                 if known.is_empty() {
                     "none yet".to_owned()
