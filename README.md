@@ -154,3 +154,10 @@ Before changing anything, read [CLAUDE.md](CLAUDE.md), which covers the
 crate layout, pitfalls and the working agreement. Then read
 [DESIGN.md](DESIGN.md) for the words and how it works, and
 [docs/adr](docs/adr/README.md) for the decisions.
+
+## Licence
+
+sietch is free software under the [GNU Affero General Public License](LICENSE),
+version 3 or any later version. If you change it and let others use your
+changed version, including over a network through its web UI, you must offer
+them its source under the same licence.
