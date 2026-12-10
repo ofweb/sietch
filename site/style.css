@@ -1,0 +1,41 @@
+/* The web UI's colours (web/src/styles.css), for the project's pages. */
+:root {
+  --bg: #f6f3ee;
+  --surface: #ffffff;
+  --border: #e5dfd5;
+  --text: #1f1c18;
+  --text-2: #6a6258;
+  --accent: #b05e27;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161718;
+    --surface: #1f2022;
+    --border: #303236;
+    --text: #ecebe7;
+    --text-2: #a8a39b;
+    --accent: #e08b52;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+main { max-width: 44rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+header { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 2rem; }
+header img { width: 2rem; height: 2rem; }
+header a { color: var(--text); font-weight: 650; font-size: 1.25rem; text-decoration: none; }
+h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 0.5rem; }
+h2 { font-size: 1.2rem; margin: 2rem 0 0.5rem; }
+p, li { color: var(--text); }
+.lead { color: var(--text-2); font-size: 1.1rem; margin-top: 0; }
+a { color: var(--accent); }
+ul { padding-left: 1.25rem; }
+code { font: 0.9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 1rem 1.25rem; }
+footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--text-2); font-size: 0.9rem; }
+footer a { color: var(--text-2); }
