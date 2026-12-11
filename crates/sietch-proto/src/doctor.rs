@@ -1,7 +1,7 @@
 //! System health and redacted diagnostic reports (`sietch doctor` and the UI
 //! Diagnostics panel).
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 use sietch_types::UnixTime;
@@ -25,17 +25,54 @@ pub struct DoctorView {
     pub markdown: String,
 }
 
+/// Whether the daemon answered on its socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct DaemonHealth {
-    pub reachable: bool,
-    pub socket: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uptime_secs: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DaemonHealth {
+    Reachable {
+        socket: String,
+        uptime_secs: u64,
+        pid: u32,
+    },
+    Unreachable {
+        socket: String,
+        problem: String,
+    },
+}
+
+/// Domain state of a systemd user unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "state", content = "detail", rename_all = "kebab-case")]
+pub enum UnitState {
+    Active,
+    Listening,
+    Inactive,
+    Failed,
+    NotInstalled,
+    Unavailable,
+    Other(String),
+}
+
+impl UnitState {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Active => "active",
+            Self::Listening => "listening",
+            Self::Inactive => "inactive",
+            Self::Failed => "failed",
+            Self::NotInstalled => "not-installed",
+            Self::Unavailable => "unavailable",
+            Self::Other(other) => other.as_str(),
+        }
+    }
+}
+
+impl fmt::Display for UnitState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,10 +80,8 @@ pub struct DaemonHealth {
 pub struct SystemdHealth {
     /// Whether `systemctl --user` is available on this host.
     pub available: bool,
-    /// `active`, `inactive`, `failed`, `not-installed`, `unavailable`, ...
-    pub service_state: String,
-    /// `active`, `listening`, `inactive`, `failed`, `not-installed`, `unavailable`, ...
-    pub socket_state: String,
+    pub service_state: UnitState,
+    pub socket_state: UnitState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_exec_start: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,16 +99,33 @@ pub struct SystemdHealth {
     pub error: Option<String>,
 }
 
+/// State of this computer's configuration files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct ConfigHealth {
-    pub path: String,
-    pub exists: bool,
-    pub valid: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub problem: Option<Failure>,
-    pub destinations: u32,
-    pub plans: u32,
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ConfigHealth {
+    Unconfigured {
+        path: String,
+    },
+    Valid {
+        path: String,
+        destinations: u32,
+        plans: u32,
+    },
+    Invalid {
+        path: String,
+        problem: Failure,
+    },
+}
+
+impl ConfigHealth {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Unconfigured { path } | Self::Valid { path, .. } | Self::Invalid { path, .. } => {
+                path
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,11 +162,32 @@ pub struct ToolCheck {
 }
 
 impl DoctorView {
-    /// Populates `self.markdown` from the structured fields.
-    #[must_use]
-    pub fn with_markdown(mut self) -> Self {
-        self.markdown = self.format_markdown();
-        self
+    /// Builds a complete `DoctorView`, always computing its copyable Markdown
+    /// report so no half-built state can escape.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        checked_at: UnixTime,
+        binary_path: String,
+        version: String,
+        daemon: DaemonHealth,
+        systemd: SystemdHealth,
+        config: ConfigHealth,
+        credentials: CredsHealth,
+        tools: Vec<ToolCheck>,
+    ) -> Self {
+        let mut view = Self {
+            checked_at,
+            binary_path,
+            version,
+            daemon,
+            systemd,
+            config,
+            credentials,
+            tools,
+            markdown: String::new(),
+        };
+        view.markdown = view.format_markdown();
+        view
     }
 
     /// Formats a redacted, copyable Markdown summary suitable for bug reports.
@@ -124,29 +197,22 @@ impl DoctorView {
         let _ = writeln!(out);
         let _ = writeln!(out, "- **Version:** `{}`", self.version);
         let _ = writeln!(out, "- **Binary:** `{}`", self.binary_path);
-        let _ = writeln!(
-            out,
-            "- **Daemon:** {}",
-            if self.daemon.reachable {
-                let uptime = self
-                    .daemon
-                    .uptime_secs
-                    .map(format_uptime)
-                    .unwrap_or_else(|| "unknown".to_owned());
-                let pid = self
-                    .daemon
-                    .pid
-                    .map(|p| format!(", pid {p}"))
-                    .unwrap_or_default();
-                format!(
-                    "reachable (uptime {uptime}{pid}, socket `{}`)",
-                    self.daemon.socket
-                )
-            } else {
-                let problem = self.daemon.problem.as_deref().unwrap_or("not answering");
-                format!("unreachable (`{}`: {problem})", self.daemon.socket)
+        match &self.daemon {
+            DaemonHealth::Reachable {
+                socket,
+                uptime_secs,
+                pid,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "- **Daemon:** reachable (uptime {}, pid {pid}, socket `{socket}`)",
+                    format_uptime(*uptime_secs)
+                );
             }
-        );
+            DaemonHealth::Unreachable { socket, problem } => {
+                let _ = writeln!(out, "- **Daemon:** unreachable (`{socket}`: {problem})");
+            }
+        }
 
         let _ = writeln!(out);
         let _ = writeln!(out, "### Linux service & desktop");
@@ -208,22 +274,15 @@ impl DoctorView {
 
         let _ = writeln!(out);
         let _ = writeln!(out, "### Config");
-        let _ = writeln!(out, "- **Path:** `{}`", self.config.path);
-        let config_state = if !self.config.exists {
-            "not created yet (unconfigured)".to_owned()
-        } else if self.config.valid {
-            format!(
-                "valid ({} destinations, {} plans)",
-                self.config.destinations, self.config.plans
-            )
-        } else {
-            let err = self
-                .config
-                .problem
-                .as_ref()
-                .map(Failure::one_line)
-                .unwrap_or_else(|| "invalid".to_owned());
-            format!("invalid: {err}")
+        let _ = writeln!(out, "- **Path:** `{}`", self.config.path());
+        let config_state = match &self.config {
+            ConfigHealth::Unconfigured { .. } => "not created yet (unconfigured)".to_owned(),
+            ConfigHealth::Valid {
+                destinations,
+                plans,
+                ..
+            } => format!("valid ({destinations} destinations, {plans} plans)"),
+            ConfigHealth::Invalid { problem, .. } => format!("invalid: {}", problem.one_line()),
         };
         let _ = writeln!(out, "- **Status:** {config_state}");
 
@@ -272,6 +331,44 @@ impl DoctorView {
     }
 }
 
+/// Replaces occurrences of `home` (e.g. `/home/alice`) with `~` so usernames
+/// inside paths and stderr lines are redacted before entering diagnostics.
+pub fn redact_home(text: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    if home.is_empty() || home == "/" {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find(home) {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + home.len()..];
+        let boundary = after.is_empty()
+            || matches!(
+                after.as_bytes()[0],
+                b'/' | b' '
+                    | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b':'
+                    | b'"'
+                    | b'\''
+                    | b'`'
+                    | b')'
+                    | b','
+                    | b';'
+            );
+        if boundary {
+            out.push('~');
+        } else {
+            out.push_str(home);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Formats an uptime duration in seconds into a compact readable string.
 pub fn format_uptime(secs: u64) -> String {
     let days = secs / 86_400;
@@ -310,22 +407,33 @@ mod tests {
     }
 
     #[test]
+    fn redacts_home_paths_without_clobbering_similar_prefixes() {
+        assert_eq!(
+            redact_home("opening `/home/alice/.config/sietch` failed", "/home/alice"),
+            "opening `~/.config/sietch` failed"
+        );
+        assert_eq!(
+            redact_home("/home/alice2/file", "/home/alice"),
+            "/home/alice2/file"
+        );
+        assert_eq!(redact_home("/home/alice", "/home/alice"), "~");
+    }
+
+    #[test]
     fn markdown_includes_all_diagnostic_sections() {
-        let view = DoctorView {
-            checked_at: UnixTime::from_secs(1_700_000_000),
-            binary_path: "/usr/local/bin/sietch".into(),
-            version: "0.1.0".into(),
-            daemon: DaemonHealth {
-                reachable: true,
+        let view = DoctorView::new(
+            UnixTime::from_secs(1_700_000_000),
+            "/usr/local/bin/sietch".into(),
+            "0.1.0".into(),
+            DaemonHealth::Reachable {
                 socket: "/run/user/1000/sietch/sietch.sock".into(),
-                uptime_secs: Some(3665),
-                pid: Some(1234),
-                problem: None,
+                uptime_secs: 3665,
+                pid: 1234,
             },
-            systemd: SystemdHealth {
+            SystemdHealth {
                 available: true,
-                service_state: "active".into(),
-                socket_state: "listening".into(),
+                service_state: UnitState::Active,
+                socket_state: UnitState::Listening,
                 unit_exec_start: Some("/usr/local/bin/sietch".into()),
                 exec_start_matches: Some(true),
                 desktop_installed: true,
@@ -336,21 +444,18 @@ mod tests {
                 linger_note: "Backups run only while logged in.".into(),
                 error: None,
             },
-            config: ConfigHealth {
-                path: "/home/u/.config/sietch/sietch.toml".into(),
-                exists: true,
-                valid: true,
-                problem: None,
+            ConfigHealth::Valid {
+                path: "~/.config/sietch/sietch.toml".into(),
                 destinations: 1,
                 plans: 2,
             },
-            credentials: CredsHealth {
+            CredsHealth {
                 backend: "systemd-creds --user".into(),
                 status: CredsStatus::Tpm2AndHost,
                 detail: "Ready".into(),
                 stderr: None,
             },
-            tools: vec![ToolCheck {
+            vec![ToolCheck {
                 name: "systemd-creds".into(),
                 required: false,
                 found: true,
@@ -358,9 +463,7 @@ mod tests {
                 version: Some("systemd 262".into()),
                 note: None,
             }],
-            markdown: String::new(),
-        }
-        .with_markdown();
+        );
 
         assert!(view.markdown.contains("## Sietch Diagnostics"));
         assert!(view.markdown.contains("uptime 1h 1m, pid 1234"));

@@ -31,7 +31,6 @@ Applies to native secret resolution, all `secret-provider` and `storage` plugins
 ## Related records
 
 - [Onboarding and plugins](../../direction/onboarding-and-plugins.md)
-- [B-0001: Linux daemon bootstrap and diagnostics](../../features/B-0001/brief.md)
 - [B-0002: Native OS credential store and secret-provider onboarding](../../features/B-0002/brief.md)
 - [B-0003: Guided destination onboarding](../../features/B-0003/brief.md)
 - [B-0004: WASM plugin host, B2, and third-party plugins](../../features/B-0004/brief.md)

@@ -32,4 +32,3 @@ Applies to `sietch-daemon`, `sietch-cli`, `sietch-proto`, and systemd user units
 
 - [ADR-0001: One binary and three-layer crate layout](0001-one-binary-and-crate-layout.md)
 - [ADR-0013: Web UI API, sign-in and live updates](0013-web-ui-api-and-sign-in.md)
-- [B-0001: Linux daemon bootstrap and diagnostics](../../features/B-0001/brief.md)

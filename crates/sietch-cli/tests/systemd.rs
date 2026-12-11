@@ -341,14 +341,15 @@ fn doctor_reports_text_json_and_markdown_offline() {
     let out = sandbox.sietch(&["doctor", "--json"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json["daemon"]["reachable"], false);
-    assert_eq!(json["config"]["valid"], true);
+    assert_eq!(json["daemon"]["status"], "unreachable");
+    assert_eq!(json["config"]["status"], "valid");
     assert_eq!(json["config"]["destinations"], 1);
+    let md_field = json["markdown"].as_str().unwrap();
+    assert!(md_field.contains("## Sietch Diagnostics"));
+    let home_str = sandbox.0.join("home").to_string_lossy().into_owned();
     assert!(
-        json["markdown"]
-            .as_str()
-            .unwrap()
-            .contains("## Sietch Diagnostics")
+        !md_field.contains(&home_str),
+        "$HOME must be redacted to `~`: {md_field}"
     );
 
     let md = sandbox.sietch(&["doctor", "--markdown"]);
@@ -362,6 +363,15 @@ fn doctor_reports_text_json_and_markdown_offline() {
     let plain_text = text(&plain.stdout);
     assert!(plain_text.contains("Sietch diagnostics"), "{plain_text}");
     assert!(plain_text.contains("Linger:"), "{plain_text}");
+
+    // Empty conf.d/ without sietch.toml reports unconfigured (not invalid).
+    let empty_cfg = Sandbox::new("doctor-empty-confd");
+    let _ = fs::remove_file(empty_cfg.0.join("config/sietch.toml"));
+    fs::create_dir_all(empty_cfg.0.join("config/conf.d")).unwrap();
+    let out_empty = empty_cfg.sietch(&["doctor", "--json"]);
+    assert!(out_empty.status.success(), "{}", text(&out_empty.stderr));
+    let json_empty: serde_json::Value = serde_json::from_slice(&out_empty.stdout).unwrap();
+    assert_eq!(json_empty["config"]["status"], "unconfigured");
 }
 
 fn wait_for(path: &Path) {

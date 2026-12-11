@@ -25,7 +25,7 @@ pub use config::{load, read_sources};
 pub use core::{Core, CoreMsg, CoreSender, Replier};
 pub use device::{KEY_FILE, device_id, device_key};
 pub use host::{Host, SystemHost, TestHost};
-pub use paths::Paths;
+pub use paths::{PathSetup, Paths};
 pub use records::{RecordsCache, RecordsPass, RecordsReport};
 pub use runner::{ProcessRunner, Runner, WorkOrder};
 pub use server::{Client, ClientError};

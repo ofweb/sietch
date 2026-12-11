@@ -1288,12 +1288,16 @@ impl<H: Host, R: Runner> Core<H, R> {
                 let ui = self.ui.as_ref().ok_or_else(|| {
                     Failure::new("the web UI isn't running; the daemon's log says why")
                 })?;
-                let needs_setup = self.config.loaded.as_ref().is_none_or(|loaded| {
-                    loaded.config.destination.is_empty() && loaded.config.plan.is_empty()
-                });
-                let next = if needs_setup { "/setup" } else { "/" };
+                let landing = if self.config.problem.is_none()
+                    && self.config.loaded.as_ref().is_none_or(|loaded| {
+                        loaded.config.destination.is_empty() && loaded.config.plan.is_empty()
+                    }) {
+                    crate::web::Landing::Setup
+                } else {
+                    crate::web::Landing::Home
+                };
                 Ok(Some(Response::UiLink {
-                    url: ui.link(next)?,
+                    url: ui.link(landing)?,
                 }))
             }
             Request::Doctor => {
@@ -1303,12 +1307,10 @@ impl<H: Host, R: Runner> Core<H, R> {
                 let loaded = self.config.loaded.clone();
                 let config_problem = self.config.problem.clone();
                 self.off_core(reply, move |paths| {
-                    let daemon = sietch_proto::DaemonHealth {
-                        reachable: true,
+                    let daemon = sietch_proto::DaemonHealth::Reachable {
                         socket: paths.socket.to_string_lossy().into_owned(),
-                        uptime_secs: Some(uptime_secs),
-                        pid: Some(pid),
-                        problem: None,
+                        uptime_secs,
+                        pid,
                     };
                     Ok(Response::Doctor(crate::doctor::collect(
                         paths,

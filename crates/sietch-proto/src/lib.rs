@@ -33,7 +33,7 @@ pub use changes::Change;
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
 pub use doctor::{
     ConfigHealth, CredsHealth, CredsStatus, DaemonHealth, DoctorView, SystemdHealth, ToolCheck,
-    format_uptime,
+    UnitState, format_uptime, redact_home,
 };
 pub use inbox::{Alert, AlertKind, InboxItem, InboxView};
 pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};

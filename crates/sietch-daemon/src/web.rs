@@ -39,6 +39,22 @@ pub struct UiAuth {
     codes: Mutex<HashMap<String, (Instant, String)>>,
 }
 
+/// Where a one-time browser sign-in link redirects after authenticating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    Home,
+    Setup,
+}
+
+impl Landing {
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::Home => "/",
+            Self::Setup => "/setup",
+        }
+    }
+}
+
 impl UiAuth {
     pub fn new(addr: SocketAddr, session: String) -> Self {
         Self {
@@ -49,8 +65,8 @@ impl UiAuth {
     }
 
     /// A link that signs a browser in, once, for a few minutes, then lands
-    /// at `next` (e.g. `/` or `/setup`).
-    pub fn link(&self, next: &str) -> Result<String, Failure> {
+    /// at `landing`.
+    pub fn link(&self, landing: Landing) -> Result<String, Failure> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes)
             .map_err(|err| Failure::new(format!("can't make a sign-in link: {err}")))?;
@@ -59,7 +75,7 @@ impl UiAuth {
         codes.retain(|_, (expires, _)| *expires > Instant::now());
         codes.insert(
             code.clone(),
-            (Instant::now() + LINK_LIFETIME, next.to_owned()),
+            (Instant::now() + LINK_LIFETIME, landing.path().to_owned()),
         );
         Ok(format!("http://{}/login?code={code}", self.addr))
     }
@@ -485,7 +501,7 @@ mod tests {
     #[test]
     fn links_work_once() {
         let auth = UiAuth::new("127.0.0.1:7457".parse().unwrap(), "s".repeat(64));
-        let link = auth.link("/setup").unwrap();
+        let link = auth.link(Landing::Setup).unwrap();
         let code = link.split("code=").nth(1).unwrap();
         assert!(link.starts_with("http://127.0.0.1:7457/login?code="));
         assert_eq!(auth.redeem(code).as_deref(), Some("/setup"));

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import type { CredsStatus, DoctorView, ToolCheck } from "../api.generated";
+import type { CredsStatus, DoctorView, ToolCheck, UnitState } from "../api.generated";
 import {
   Button,
   Chip,
@@ -28,6 +28,10 @@ function formatUptime(secs: number): string {
   return `${rem}s`;
 }
 
+function unitStateText(unit: UnitState): string {
+  return unit.state === "other" ? unit.detail : unit.state;
+}
+
 function credsTone(status: CredsStatus): Tone {
   switch (status) {
     case "tpm2_and_host":
@@ -51,12 +55,12 @@ function credsLabel(status: CredsStatus): string {
 
 function systemdSummary(view: DoctorView): { tone: Tone; label: string } {
   if (!view.systemd.available) return { tone: "info", label: "Unavailable" };
-  if (view.systemd.service_state === "failed") return { tone: "bad", label: "Failed" };
+  if (view.systemd.service_state.state === "failed") return { tone: "bad", label: "Failed" };
   if (view.systemd.exec_start_matches === false || view.systemd.desktop_matches === false) {
     return { tone: "warn", label: "Path mismatch" };
   }
-  if (view.systemd.service_state === "active") return { tone: "ok", label: "Active" };
-  return { tone: "info", label: view.systemd.service_state };
+  if (view.systemd.service_state.state === "active") return { tone: "ok", label: "Active" };
+  return { tone: "info", label: unitStateText(view.systemd.service_state) };
 }
 
 function ToolRow({ tool }: { tool: ToolCheck }) {
@@ -120,7 +124,8 @@ export function Diagnostics() {
   const data = doctor.data;
   const systemd = systemdSummary(data);
   const foundTools = data.tools.filter((t) => t.found).length;
-  const unconfigured = !data.config.exists && data.config.destinations === 0 && data.config.plans === 0;
+  const unconfigured = data.config.status === "unconfigured";
+  const reachable = data.daemon.status === "reachable";
 
   return (
     <div className="stack">
@@ -139,7 +144,8 @@ export function Diagnostics() {
           </div>
         }
       >
-        Redacted system health report as seen by the daemon. Secret values are never included.
+        Redacted system health report as seen by the daemon. Home paths are shortened to{" "}
+        <code>~</code> and secret values are never included.
       </PageHead>
 
       {unconfigured && (
@@ -160,9 +166,7 @@ export function Diagnostics() {
           <Icon name="laptop" />
           <h2>Daemon and binary</h2>
           <span className="spacer" />
-          <Chip tone={data.daemon.reachable ? "ok" : "bad"}>
-            {data.daemon.reachable ? "Reachable" : "Unreachable"}
-          </Chip>
+          <Chip tone={reachable ? "ok" : "bad"}>{reachable ? "Reachable" : "Unreachable"}</Chip>
         </div>
         <ul className="list">
           <li>
@@ -177,32 +181,39 @@ export function Diagnostics() {
               <div className="item-title">Daemon</div>
               <div className="item-sub">
                 <span className="mono">{data.daemon.socket}</span>
-                {data.daemon.uptime_secs != null &&
-                  ` · uptime ${formatUptime(data.daemon.uptime_secs)}`}
-                {data.daemon.pid != null && ` · pid ${data.daemon.pid}`}
-                {data.daemon.problem && ` · ${data.daemon.problem}`}
+                {data.daemon.status === "reachable"
+                  ? ` · uptime ${formatUptime(data.daemon.uptime_secs)} · pid ${data.daemon.pid}`
+                  : ` · ${data.daemon.problem}`}
               </div>
             </div>
-            <Chip tone={data.daemon.reachable ? "ok" : "bad"}>
-              {data.daemon.reachable ? "Running" : "Stopped"}
-            </Chip>
+            <Chip tone={reachable ? "ok" : "bad"}>{reachable ? "Running" : "Stopped"}</Chip>
           </li>
           <li>
             <div className="item-main">
               <div className="item-title">Config</div>
               <div className="item-sub">
                 <span className="mono">{data.config.path}</span>
-                {!data.config.exists
+                {data.config.status === "unconfigured"
                   ? " · not created yet"
-                  : data.config.valid
+                  : data.config.status === "valid"
                     ? ` · ${count(data.config.destinations, "destination")}, ${count(data.config.plans, "plan")}`
-                    : data.config.problem
-                      ? ` · ${data.config.problem.message}`
-                      : " · invalid"}
+                    : ` · ${data.config.problem.message}`}
               </div>
             </div>
-            <Chip tone={!data.config.exists ? "info" : data.config.valid ? "ok" : "bad"}>
-              {!data.config.exists ? "Unconfigured" : data.config.valid ? "Valid" : "Invalid"}
+            <Chip
+              tone={
+                data.config.status === "unconfigured"
+                  ? "info"
+                  : data.config.status === "valid"
+                    ? "ok"
+                    : "bad"
+              }
+            >
+              {data.config.status === "unconfigured"
+                ? "Unconfigured"
+                : data.config.status === "valid"
+                  ? "Valid"
+                  : "Invalid"}
             </Chip>
           </li>
         </ul>
@@ -221,11 +232,11 @@ export function Diagnostics() {
               <div className="item-title">systemd user units</div>
               <div className="item-sub">
                 {data.systemd.available
-                  ? `sietch.service: ${data.systemd.service_state} · sietch.socket: ${data.systemd.socket_state}`
+                  ? `sietch.service: ${unitStateText(data.systemd.service_state)} · sietch.socket: ${unitStateText(data.systemd.socket_state)}`
                   : (data.systemd.error ?? "systemd user session is unavailable")}
               </div>
             </div>
-            <Chip tone={systemd.tone}>{data.systemd.service_state}</Chip>
+            <Chip tone={systemd.tone}>{unitStateText(data.systemd.service_state)}</Chip>
           </li>
           <li>
             <div className="item-main">

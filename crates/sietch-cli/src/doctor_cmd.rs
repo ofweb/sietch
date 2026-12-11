@@ -3,7 +3,9 @@
 use clap::Args;
 use er::*;
 use sietch_daemon::{Client, ClientError};
-use sietch_proto::{CredsStatus, DoctorView, Request, Response, format_uptime};
+use sietch_proto::{
+    ConfigHealth, CredsStatus, DaemonHealth, DoctorView, Request, Response, format_uptime,
+};
 
 use crate::client::{failure, unexpected};
 use crate::{CliError, Env, print_json};
@@ -46,27 +48,20 @@ pub fn run(env: &Env, args: &DoctorArgs) -> ErResult<(), CliError> {
 fn print_text(view: &DoctorView) {
     println!("Sietch diagnostics");
     println!("  Binary:   {} (v{})", view.binary_path, view.version);
-    if view.daemon.reachable {
-        let uptime = view
-            .daemon
-            .uptime_secs
-            .map(format_uptime)
-            .unwrap_or_else(|| "unknown".to_owned());
-        let pid = view
-            .daemon
-            .pid
-            .map(|p| format!(" (pid {p})"))
-            .unwrap_or_default();
-        println!(
-            "  Daemon:   reachable, uptime {uptime}{pid} ({})",
-            view.daemon.socket
-        );
-    } else {
-        let problem = view.daemon.problem.as_deref().unwrap_or("not answering");
-        println!(
-            "  Daemon:   unreachable ({}: {problem})",
-            view.daemon.socket
-        );
+    match &view.daemon {
+        DaemonHealth::Reachable {
+            socket,
+            uptime_secs,
+            pid,
+        } => {
+            println!(
+                "  Daemon:   reachable, uptime {} (pid {pid}) ({socket})",
+                format_uptime(*uptime_secs)
+            );
+        }
+        DaemonHealth::Unreachable { socket, problem } => {
+            println!("  Daemon:   unreachable ({socket}: {problem})");
+        }
     }
 
     println!("\nLinux service & desktop");
@@ -118,23 +113,25 @@ fn print_text(view: &DoctorView) {
     println!("  Linger:   {linger} — {}", view.systemd.linger_note);
 
     println!("\nConfig");
-    println!("  Path:     {}", view.config.path);
-    if !view.config.exists {
-        println!("  Status:   not created yet (unconfigured)");
-    } else if view.config.valid {
-        println!(
-            "  Status:   valid ({}, {})",
-            crate::count(u64::from(view.config.destinations), "destination"),
-            crate::count(u64::from(view.config.plans), "plan")
-        );
-    } else {
-        let err = view
-            .config
-            .problem
-            .as_ref()
-            .map(sietch_proto::Failure::one_line)
-            .unwrap_or_else(|| "invalid".to_owned());
-        println!("  Status:   invalid ({err})");
+    println!("  Path:     {}", view.config.path());
+    match &view.config {
+        ConfigHealth::Unconfigured { .. } => {
+            println!("  Status:   not created yet (unconfigured)");
+        }
+        ConfigHealth::Valid {
+            destinations,
+            plans,
+            ..
+        } => {
+            println!(
+                "  Status:   valid ({}, {})",
+                crate::count(u64::from(*destinations), "destination"),
+                crate::count(u64::from(*plans), "plan")
+            );
+        }
+        ConfigHealth::Invalid { problem, .. } => {
+            println!("  Status:   invalid ({})", problem.one_line());
+        }
     }
 
     println!("\nCredential store");

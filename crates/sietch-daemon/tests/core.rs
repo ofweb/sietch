@@ -148,7 +148,7 @@ impl Setup {
             home: "/home/u".to_owned(),
             data_dir: dir.path().join("data"),
             socket: dir.path().join("sietch.sock"),
-            custom_paths: true,
+            setup: sietch_daemon::PathSetup::Custom,
         };
         std::fs::create_dir_all(&paths.config_dir).unwrap();
         std::fs::create_dir_all(&paths.data_dir).unwrap();

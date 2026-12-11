@@ -5,9 +5,54 @@
 //! platform; live `systemctl`/`journalctl`/`loginctl`/`systemd-creds` probes
 //! run on Linux and degrade cleanly elsewhere.
 
+use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+/// Domain state of a systemd user unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnitState {
+    Active,
+    Listening,
+    Inactive,
+    Failed,
+    NotInstalled,
+    Unavailable,
+    Other(String),
+}
+
+impl UnitState {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "active" => Self::Active,
+            "listening" => Self::Listening,
+            "inactive" => Self::Inactive,
+            "failed" => Self::Failed,
+            "not-installed" => Self::NotInstalled,
+            "unavailable" => Self::Unavailable,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Active => "active",
+            Self::Listening => "listening",
+            Self::Inactive => "inactive",
+            Self::Failed => "failed",
+            Self::NotInstalled => "not-installed",
+            Self::Unavailable => "unavailable",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+}
+
+impl fmt::Display for UnitState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Result of running a short-lived system command (`systemctl`, `journalctl`,
 /// etc.).
@@ -38,8 +83,8 @@ pub struct SystemdProbe {
     pub available: bool,
     pub service_installed: bool,
     pub socket_installed: bool,
-    pub service_state: String,
-    pub socket_state: String,
+    pub service_state: UnitState,
+    pub socket_state: UnitState,
     pub unit_exec_start: Option<String>,
     pub exec_start_matches: Option<bool>,
     pub desktop_installed: bool,
@@ -110,24 +155,69 @@ pub fn icons_dir(home: &str) -> PathBuf {
     xdg_data_home(home).join("icons/hicolor/scalable/apps")
 }
 
-/// Formats an executable path for `ExecStart=` / `Exec=`, quoting it when it
-/// contains whitespace.
-pub fn format_exec_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if raw.chars().any(char::is_whitespace) {
+/// Formats an executable path for a systemd `ExecStart=` line, escaping `%`
+/// specifiers as `%%` and quoting whitespace/quotes/backslashes.
+pub fn format_systemd_exec(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('%', "%%");
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'))
+    {
         let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{escaped}\"")
     } else {
-        raw.into_owned()
+        raw
+    }
+}
+
+/// Formats an executable path for an XDG desktop entry `Exec=` line, escaping
+/// `%` field codes as `%%` and quoting/escaping `"`, `` ` ``, `$`, `\` per the
+/// Desktop Entry Specification.
+pub fn format_desktop_exec(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('%', "%%");
+    let needs_quote = raw.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '\\'
+                    | '$'
+                    | '`'
+                    | '>'
+                    | '<'
+                    | '~'
+                    | '|'
+                    | '&'
+                    | ';'
+                    | '*'
+                    | '?'
+                    | '#'
+                    | '('
+                    | ')'
+            )
+    });
+    if needs_quote {
+        let mut escaped = String::with_capacity(raw.len() + 2);
+        escaped.push('"');
+        for ch in raw.chars() {
+            if matches!(ch, '"' | '`' | '$' | '\\') {
+                escaped.push('\\');
+            }
+            escaped.push(ch);
+        }
+        escaped.push('"');
+        escaped
+    } else {
+        raw
     }
 }
 
 pub fn render_service_unit(template: &str, exe: &Path) -> String {
-    template.replace("/usr/bin/sietch", &format_exec_path(exe))
+    template.replace("/usr/bin/sietch", &format_systemd_exec(exe))
 }
 
 pub fn render_desktop_entry(template: &str, exe: &Path) -> String {
-    template.replace("/usr/bin/sietch", &format_exec_path(exe))
+    template.replace("/usr/bin/sietch", &format_desktop_exec(exe))
 }
 
 /// Extracts the executable path from a systemd `ExecStart=` line.
@@ -327,8 +417,8 @@ pub fn probe_systemd(home: &str, running_exe: &Path) -> SystemdProbe {
             available: false,
             service_installed,
             socket_installed,
-            service_state: "unavailable".to_owned(),
-            socket_state: "unavailable".to_owned(),
+            service_state: UnitState::Unavailable,
+            socket_state: UnitState::Unavailable,
             unit_exec_start,
             exec_start_matches,
             desktop_installed,
@@ -346,22 +436,22 @@ pub fn probe_systemd(home: &str, running_exe: &Path) -> SystemdProbe {
         let mut available = true;
         let mut error = None;
 
-        let query_unit = |unit: &str, installed: bool| -> (String, Option<String>) {
+        let query_unit = |unit: &str, installed: bool| -> (UnitState, Option<String>) {
             match run_command("systemctl", &["--user", "is-active", unit]) {
                 Ok(report) => {
-                    let state = report.stdout.trim().to_owned();
+                    let state = report.stdout.trim();
                     let err = report.stderr.trim().to_owned();
                     if state.is_empty() && !err.is_empty() {
-                        ("unavailable".to_owned(), Some(err))
+                        (UnitState::Unavailable, Some(err))
                     } else if !installed && (state.is_empty() || state == "inactive") {
-                        ("not-installed".to_owned(), None)
+                        (UnitState::NotInstalled, None)
                     } else if state.is_empty() {
-                        ("unknown".to_owned(), None)
+                        (UnitState::Other("unknown".to_owned()), None)
                     } else {
-                        (state, None)
+                        (UnitState::parse(state), None)
                     }
                 }
-                Err(io_err) => ("unavailable".to_owned(), Some(io_err.to_string())),
+                Err(io_err) => (UnitState::Unavailable, Some(io_err.to_string())),
             }
         };
 
@@ -599,14 +689,18 @@ mod tests {
     }
 
     #[test]
-    fn formats_exec_path_with_and_without_spaces() {
+    fn formats_exec_paths_for_systemd_and_desktop_separately() {
         assert_eq!(
-            format_exec_path(Path::new("/usr/local/bin/sietch")),
+            format_systemd_exec(Path::new("/usr/local/bin/sietch")),
             "/usr/local/bin/sietch"
         );
         assert_eq!(
-            format_exec_path(Path::new("/opt/my tools/sietch")),
-            "\"/opt/my tools/sietch\""
+            format_systemd_exec(Path::new("/opt/100% tools/sietch")),
+            "\"/opt/100%% tools/sietch\""
+        );
+        assert_eq!(
+            format_desktop_exec(Path::new("/opt/$HOME/100% tools/sietch")),
+            "\"/opt/\\$HOME/100%% tools/sietch\""
         );
     }
 }

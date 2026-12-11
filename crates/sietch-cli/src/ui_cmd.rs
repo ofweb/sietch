@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use er::*;
-use sietch_daemon::{Client, ClientError};
+use sietch_daemon::{Client, ClientError, PathSetup};
 use sietch_proto::{InboxItem, Request, Response};
 use sietch_types::{DestinationId, PlanId};
 
@@ -37,7 +37,7 @@ pub fn ui(env: &Env, args: &UiArgs) -> ErResult<(), CliError> {
     let url = match request_ui_link(env, args.request()) {
         Ok(url) => url,
         Err(LinkError::NotRunning(socket_display)) => {
-            if env.paths.custom_paths {
+            if env.paths.setup == PathSetup::Custom {
                 return Err(er_new!(CliError::new(format!(
                     "no daemon answers at {socket_display}"
                 ))));
@@ -121,7 +121,7 @@ fn bootstrap_and_link(env: &Env, args: &UiArgs, interactive: bool) -> ErResult<S
             }
         }
         install_units_and_desktop(env, true)?;
-    } else if probe.service_state == "failed" {
+    } else if probe.service_state == sietch_os::UnitState::Failed {
         eprintln!("sietch.service is in `failed` state (leaving existing unit files untouched).");
         if let Ok(status) = sietch_os::run_command(
             "systemctl",

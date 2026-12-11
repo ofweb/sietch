@@ -71,7 +71,7 @@ path: string, text: string,
  */
 edited_at?: UnixTime | null, };
 
-export type ConfigHealth = { path: string, exists: boolean, valid: boolean, problem?: Failure | null, destinations: number, plans: number, };
+export type ConfigHealth = { "status": "unconfigured", path: string, } | { "status": "valid", path: string, destinations: number, plans: number, } | { "status": "invalid", path: string, problem: Failure, };
 
 export type ConfigText = { 
 /**
@@ -93,7 +93,7 @@ export type CredsHealth = { backend: string, status: CredsStatus, detail: string
 
 export type CredsStatus = "tpm2_and_host" | "host_key_only" | "unavailable";
 
-export type DaemonHealth = { reachable: boolean, socket: string, uptime_secs?: number | null, pid?: number | null, problem?: string | null, };
+export type DaemonHealth = { "status": "reachable", socket: string, uptime_secs: number, pid: number, } | { "status": "unreachable", socket: string, problem: string, };
 
 export type DestinationId = string;
 
@@ -722,15 +722,7 @@ export type SystemdHealth = {
 /**
  * Whether `systemctl --user` is available on this host.
  */
-available: boolean, 
-/**
- * `active`, `inactive`, `failed`, `not-installed`, `unavailable`, ...
- */
-service_state: string, 
-/**
- * `active`, `listening`, `inactive`, `failed`, `not-installed`, `unavailable`, ...
- */
-socket_state: string, unit_exec_start?: string | null, exec_start_matches?: boolean | null, desktop_installed: boolean, icon_installed: boolean, desktop_exec?: string | null, desktop_matches?: boolean | null, linger?: boolean | null, linger_note: string, error?: string | null, };
+available: boolean, service_state: UnitState, socket_state: UnitState, unit_exec_start?: string | null, exec_start_matches?: boolean | null, desktop_installed: boolean, icon_installed: boolean, desktop_exec?: string | null, desktop_matches?: boolean | null, linger?: boolean | null, linger_note: string, error?: string | null, };
 
 export type TestRow = { 
 /**
@@ -745,6 +737,8 @@ problems?: Array<string>, };
 export type ToolCheck = { name: string, required: boolean, found: boolean, path?: string | null, version?: string | null, note?: string | null, };
 
 export type Totals = { files: number, bytes: ByteSize, };
+
+export type UnitState = { "state": "active" } | { "state": "listening" } | { "state": "inactive" } | { "state": "failed" } | { "state": "not-installed" } | { "state": "unavailable" } | { "state": "other", "detail": string };
 
 export type UnixTime = number;
 
