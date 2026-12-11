@@ -6,11 +6,12 @@ import { expect, go, shot, test } from "./fixtures";
 
 function makeThirdPartyPluginDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sietch-pw-plugin-"));
-  const wasmSrc = path.resolve(
-    process.cwd(),
-    "../target/plugin-wasm/wasm32-unknown-unknown/release/sietch_plugin_b2.wasm",
+  // Minimal valid WebAssembly module header (`\0asm` + version 1) so the test
+  // never depends on a specific `CARGO_TARGET_DIR` layout.
+  fs.writeFileSync(
+    path.join(dir, "custom.wasm"),
+    Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
   );
-  fs.copyFileSync(wasmSrc, path.join(dir, "custom.wasm"));
   fs.writeFileSync(
     path.join(dir, "guide.md"),
     "# Custom S3 Storage\n\nConnect your S3-compatible bucket with scoped credentials.\n",

@@ -12,7 +12,8 @@ use sietch_plugin::{
 };
 use sietch_plugin_host::{
     InstalledPlugin, PluginHost, WasmStorage, install_plugin, list_installed, load_installed,
-    remove_installed, runtime::StaticSecrets, shipped_plugin, shipped_plugins, update_installed,
+    load_pending, promote_pending, remove_installed, runtime::StaticSecrets, shipped_plugin,
+    shipped_plugins, update_installed,
 };
 use sietch_proto::{
     Failure, PluginGuideView, PluginMutationView, PluginPrereqView, PluginTestView, PluginView,
@@ -77,7 +78,7 @@ impl LoadedPlugin {
     fn wasm_bytes(&self) -> Result<Vec<u8>, Failure> {
         match self {
             Self::Shipped(s) => Ok(s.wasm.to_vec()),
-            Self::ThirdParty(t) => t.read_wasm().map_err(Failure::new),
+            Self::ThirdParty(t) => t.read_wasm().map_err(|e| Failure::new(e.to_string())),
         }
     }
 }
@@ -86,12 +87,60 @@ fn find_plugin(data_dir: &Path, id: &str) -> Result<LoadedPlugin, Failure> {
     if let Some(shipped) = shipped_plugin(id) {
         return Ok(LoadedPlugin::Shipped(shipped));
     }
-    if let Some(installed) = load_installed(data_dir, id).map_err(Failure::new)? {
+    if let Some(installed) =
+        load_installed(data_dir, id).map_err(|e| Failure::new(e.to_string()))?
+    {
         return Ok(LoadedPlugin::ThirdParty(installed));
     }
     Err(Failure::new(format!(
         "plugin `{id}` is not installed (run `sietch plugin ls` to see available plugins)"
     )))
+}
+
+/// Returns the loop-back `SIETCH_TEST_B2_URL` test override ONLY in debug/test
+/// builds and ONLY for loopback addresses, so production builds can never
+/// widen HTTP capability grants via environment variables.
+fn test_b2_url() -> Option<String> {
+    if !cfg!(any(test, debug_assertions)) {
+        return None;
+    }
+    let url = std::env::var("SIETCH_TEST_B2_URL").ok()?;
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_loopback = ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix));
+    is_loopback.then(|| trimmed.to_owned())
+}
+
+/// Resolves secret references for a third-party storage plugin strictly from
+/// its manifest's `FieldSpec { secret: true }` declarations (never guessing
+/// from `://` substrings in arbitrary setting values).
+pub fn plugin_secret_refs(
+    data_dir: &Path,
+    plugin_id: &PluginId,
+    settings: &BTreeMap<String, String>,
+) -> Result<Vec<(String, SecretRef)>, Failure> {
+    let loaded = find_plugin(data_dir, plugin_id.as_str())?;
+    let mut out = Vec::new();
+    for field in &loaded.manifest().fields {
+        if !field.secret {
+            continue;
+        }
+        let Some(raw) = settings.get(&field.key).filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let reference = SecretRef::new(raw.clone()).map_err(|err| {
+            Failure::new(format!(
+                "plugin `{plugin_id}` setting `{}` must be a secret reference: {err}",
+                field.key
+            ))
+        })?;
+        out.push((field.key.clone(), reference));
+    }
+    Ok(out)
 }
 
 fn load_config_or_empty(paths: &Paths) -> Config {
@@ -147,8 +196,19 @@ fn which_binary(binary: &str) -> Option<String> {
     None
 }
 
-fn build_plugin_view(plugin: &LoadedPlugin, cfg: Option<&PluginConfig>) -> PluginView {
-    let manifest = plugin.manifest();
+fn build_plugin_view(
+    data_dir: &Path,
+    plugin: &LoadedPlugin,
+    cfg: Option<&PluginConfig>,
+) -> PluginView {
+    let pending = if !plugin.is_shipped() && cfg.is_some_and(|c| c.pending_update) {
+        load_pending(data_dir, &plugin.manifest().id).ok().flatten()
+    } else {
+        None
+    };
+    let manifest = pending
+        .as_ref()
+        .map_or_else(|| plugin.manifest(), |p| &p.manifest);
     let shipped = plugin.is_shipped();
     let id = PluginId::new(manifest.id.clone()).expect("validated plugin id");
 
@@ -226,12 +286,12 @@ pub fn list(paths: &Paths) -> Result<PluginsView, Failure> {
     for shipped in shipped_plugins() {
         let lp = LoadedPlugin::Shipped(shipped);
         let id = PluginId::new(lp.manifest().id.clone()).expect("shipped id");
-        plugins.push(build_plugin_view(&lp, cfg.plugin.get(&id)));
+        plugins.push(build_plugin_view(&paths.data_dir, &lp, cfg.plugin.get(&id)));
     }
     for installed in list_installed(&paths.data_dir) {
         let lp = LoadedPlugin::ThirdParty(installed);
         let id = PluginId::new(lp.manifest().id.clone()).expect("installed id");
-        plugins.push(build_plugin_view(&lp, cfg.plugin.get(&id)));
+        plugins.push(build_plugin_view(&paths.data_dir, &lp, cfg.plugin.get(&id)));
     }
     Ok(PluginsView { plugins })
 }
@@ -243,7 +303,8 @@ pub fn install(
     source: &str,
     dev: bool,
 ) -> Result<PluginMutationView, Failure> {
-    let installed = install_plugin(&paths.data_dir, source, dev).map_err(Failure::new)?;
+    let installed =
+        install_plugin(&paths.data_dir, source, dev).map_err(|e| Failure::new(e.to_string()))?;
     let id_str = installed.manifest.id.clone();
     let expanded =
         expanded_capabilities(&Capabilities::default(), &installed.manifest.capabilities);
@@ -262,7 +323,7 @@ pub fn install(
     let cfg = load_config_or_empty(paths);
     let id = PluginId::new(id_str).expect("validated id");
     let lp = LoadedPlugin::ThirdParty(installed);
-    let plugin = build_plugin_view(&lp, cfg.plugin.get(&id));
+    let plugin = build_plugin_view(&paths.data_dir, &lp, cfg.plugin.get(&id));
     Ok(PluginMutationView {
         plugin,
         file: Some(file),
@@ -271,21 +332,41 @@ pub fn install(
 }
 
 /// Enables a plugin and records its explicitly approved capability grants.
+///
+/// If a staged update awaits in `<id>.pending/`, it is promoted into `<id>/`
+/// only after explicit approval (and matching `expected_grants` when supplied).
 pub fn enable(
     paths: &Paths,
     now: UnixTime,
     id: &PluginId,
     approve_grants: bool,
+    expected_grants: Option<&Capabilities>,
 ) -> Result<PluginMutationView, Failure> {
-    let loaded = find_plugin(&paths.data_dir, id.as_str())?;
     let cfg = load_config_or_empty(paths);
     let existing = cfg.plugin.get(id);
-    let manifest = loaded.manifest();
+    let mut loaded = find_plugin(&paths.data_dir, id.as_str())?;
+    let pending = if !loaded.is_shipped() && existing.is_some_and(|c| c.pending_update) {
+        load_pending(&paths.data_dir, id.as_str()).map_err(|e| Failure::new(e.to_string()))?
+    } else {
+        None
+    };
+    let manifest = pending
+        .as_ref()
+        .map_or_else(|| loaded.manifest(), |p| &p.manifest);
+
+    if let Some(expected) = expected_grants
+        && *expected != manifest.capabilities
+    {
+        return Err(Failure::new(format!(
+            "plugin `{id}` changed its requested capabilities since you reviewed them; \
+             refresh and review the updated permissions before approving"
+        )));
+    }
 
     let existing_grants = existing.map(|c| c.grants.clone()).unwrap_or_default();
     let expanded = expanded_capabilities(&existing_grants, &manifest.capabilities);
 
-    if !loaded.is_shipped() && !expanded.is_empty() && !approve_grants {
+    if !loaded.is_shipped() && (!expanded.is_empty() || pending.is_some()) && !approve_grants {
         return Err(Failure::new(format!(
             "plugin `{id}` requests capabilities that require explicit approval ({}); \
              review them and pass `--approve` (or confirm in the UI)",
@@ -298,16 +379,24 @@ pub fn enable(
     } else {
         existing_grants
     };
-    let source = loaded
-        .source()
+    let source = pending
+        .as_ref()
+        .map(|p| p.meta.source.clone())
+        .or_else(|| loaded.source())
         .or_else(|| existing.and_then(|c| c.source.clone()));
+
+    if pending.is_some() {
+        let promoted = promote_pending(&paths.data_dir, id.as_str())
+            .map_err(|e| Failure::new(e.to_string()))?;
+        loaded = LoadedPlugin::ThirdParty(promoted);
+    }
 
     let file = edit_plugin_config(paths, now, id.as_str(), |text| {
         sietch_config::upsert_plugin(text, id.as_str(), true, source.as_deref(), &grants, false)
     })?;
 
     let cfg_after = load_config_or_empty(paths);
-    let plugin = build_plugin_view(&loaded, cfg_after.plugin.get(id));
+    let plugin = build_plugin_view(&paths.data_dir, &loaded, cfg_after.plugin.get(id));
     Ok(PluginMutationView {
         plugin,
         file: Some(file),
@@ -336,7 +425,7 @@ pub fn disable(paths: &Paths, now: UnixTime, id: &PluginId) -> Result<PluginMuta
     })?;
 
     let cfg_after = load_config_or_empty(paths);
-    let plugin = build_plugin_view(&loaded, cfg_after.plugin.get(id));
+    let plugin = build_plugin_view(&paths.data_dir, &loaded, cfg_after.plugin.get(id));
     Ok(PluginMutationView {
         plugin,
         file: Some(file),
@@ -344,8 +433,9 @@ pub fn disable(paths: &Paths, now: UnixTime, id: &PluginId) -> Result<PluginMuta
     })
 }
 
-/// Updates an installed third-party plugin from its source; blocks execution if
-/// any capability expanded until explicitly re-approved.
+/// Updates an installed third-party plugin from its source; stages the update
+/// in `<id>.pending/` and blocks execution if any capability expanded until
+/// explicitly re-approved.
 pub fn update(paths: &Paths, now: UnixTime, id: &PluginId) -> Result<PluginMutationView, Failure> {
     if shipped_plugin(id.as_str()).is_some() {
         return Err(Failure::new(format!(
@@ -355,10 +445,11 @@ pub fn update(paths: &Paths, now: UnixTime, id: &PluginId) -> Result<PluginMutat
     let cfg = load_config_or_empty(paths);
     let existing = cfg.plugin.get(id);
     let granted = existing.map(|c| c.grants.clone()).unwrap_or_default();
-    let outcome = update_installed(&paths.data_dir, id.as_str(), &granted).map_err(Failure::new)?;
+    let outcome = update_installed(&paths.data_dir, id.as_str(), &granted)
+        .map_err(|e| Failure::new(e.to_string()))?;
 
     let mut file = None;
-    if !outcome.expanded.is_empty() {
+    if outcome.staged_pending || !outcome.expanded.is_empty() {
         let f = edit_plugin_config(paths, now, id.as_str(), |text| {
             sietch_config::upsert_plugin(
                 text,
@@ -374,7 +465,7 @@ pub fn update(paths: &Paths, now: UnixTime, id: &PluginId) -> Result<PluginMutat
 
     let cfg_after = load_config_or_empty(paths);
     let lp = LoadedPlugin::ThirdParty(outcome.plugin);
-    let plugin = build_plugin_view(&lp, cfg_after.plugin.get(id));
+    let plugin = build_plugin_view(&paths.data_dir, &lp, cfg_after.plugin.get(id));
     Ok(PluginMutationView {
         plugin,
         file,
@@ -400,7 +491,8 @@ pub fn remove(
         )));
     }
 
-    let removed_files = remove_installed(&paths.data_dir, id.as_str()).map_err(Failure::new)?;
+    let removed_files =
+        remove_installed(&paths.data_dir, id.as_str()).map_err(|e| Failure::new(e.to_string()))?;
     let has_config = cfg.plugin.contains_key(id);
     if !removed_files && !has_config {
         return Err(Failure::new(format!("plugin `{id}` is not installed")));
@@ -443,7 +535,7 @@ pub fn test_plugin(
 ) -> Result<PluginTestView, Failure> {
     let loaded = find_plugin(&paths.data_dir, id.as_str())?;
     let cfg = load_config_or_empty(paths);
-    let view = build_plugin_view(&loaded, cfg.plugin.get(id));
+    let view = build_plugin_view(&paths.data_dir, &loaded, cfg.plugin.get(id));
 
     if !view.enabled {
         let why = if view.needs_consent && !view.pending_expanded.is_empty() {
@@ -462,17 +554,14 @@ pub fn test_plugin(
     let mut effective_settings = settings.clone();
     let mut effective_grants = view.granted.clone();
 
-    // Test hook for loopback FakeB2 in integration tests (only applies when the
-    // caller did not pass an explicit different `api_url`).
     if id.as_str() == "b2"
         && !effective_settings.contains_key("api_url")
-        && let Ok(test_url) = std::env::var("SIETCH_TEST_B2_URL")
-        && !test_url.trim().is_empty()
+        && let Some(test_url) = test_b2_url()
     {
         if let Some(host) = extract_host(&test_url) {
             effective_grants.http.push(CapabilityRequest {
                 target: host,
-                reason: "SIETCH_TEST_B2_URL test override".to_owned(),
+                reason: "SIETCH_TEST_B2_URL loopback test override".to_owned(),
             });
         }
         effective_settings.insert("api_url".to_owned(), test_url);
@@ -588,7 +677,7 @@ pub fn open_wasm_storage(
         )));
     }
 
-    let view = build_plugin_view(&loaded, config.plugin.get(plugin_id));
+    let view = build_plugin_view(data_dir, &loaded, config.plugin.get(plugin_id));
     if !view.enabled {
         let why = if view.needs_consent && !view.pending_expanded.is_empty() {
             format!(
@@ -615,6 +704,13 @@ pub fn open_wasm_storage(
             .map_err(|msg| Failure::new(format!("destination `{dest_id}`: {msg}")))?;
         static_secrets.insert(secret_ref.as_str(), val);
     }
+    if let Storage::Plugin(ps) = storage {
+        for (_, secret_ref) in plugin_secret_refs(data_dir, &ps.plugin, &ps.settings)? {
+            let val = secret(&secret_ref)
+                .map_err(|msg| Failure::new(format!("destination `{dest_id}`: {msg}")))?;
+            static_secrets.insert(secret_ref.as_str(), val);
+        }
+    }
 
     let mut grants = view.granted;
     let (settings, location) = match storage {
@@ -625,21 +721,17 @@ pub fn open_wasm_storage(
                 ("key_id".to_owned(), b2.key_id.clone()),
                 ("app_key".to_owned(), b2.app_key.to_string()),
             ]);
-            let api_url = b2.api_url.clone().or_else(|| {
-                std::env::var("SIETCH_TEST_B2_URL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-            });
+            let api_url = b2.api_url.clone().or_else(test_b2_url);
             if let Some(url) = api_url {
-                // Allow the explicitly configured test server host ONLY when
-                // coming from `SIETCH_TEST_B2_URL` (manual `api_url` in config
-                // still respects the plugin's granted `http` hosts!).
+                // Allow the loopback test server host ONLY when coming from
+                // `test_b2_url()` (debug/test builds); manual `api_url` in
+                // config still respects the plugin's granted `http` hosts.
                 if b2.api_url.is_none()
                     && let Some(host) = extract_host(&url)
                 {
                     grants.http.push(CapabilityRequest {
                         target: host,
-                        reason: "SIETCH_TEST_B2_URL test override".to_owned(),
+                        reason: "SIETCH_TEST_B2_URL loopback test override".to_owned(),
                     });
                 }
                 map.insert("api_url".to_owned(), url);
@@ -692,7 +784,7 @@ pub fn resolve_via_secret_plugin(
     }
     let cfg = load_config_or_empty(paths);
     let pid = PluginId::new(plugin_id).map_err(|e| Failure::new(e.to_string()))?;
-    let view = build_plugin_view(&loaded, cfg.plugin.get(&pid));
+    let view = build_plugin_view(&paths.data_dir, &loaded, cfg.plugin.get(&pid));
     if !view.enabled {
         return Err(Failure::new(format!(
             "secret-provider plugin `{plugin_id}` is not enabled"

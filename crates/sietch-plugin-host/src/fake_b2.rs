@@ -27,11 +27,13 @@ struct State {
     key_id: String,
     app_key: String,
     add_only: bool,
+    lifecycle_rules: bool,
     next_id: u64,
     /// Version history per full file name (newest last).
     versions: BTreeMap<String, Vec<StoredVersion>>,
     delete_attempts_blocked: usize,
     hide_calls: usize,
+    authorize_calls: usize,
 }
 
 /// Running fake Backblaze B2 HTTP server on `127.0.0.1:<ephemeral>`.
@@ -44,6 +46,16 @@ pub struct FakeB2 {
 
 impl FakeB2 {
     pub fn start(bucket: &str, key_id: &str, app_key: &str, add_only: bool) -> Self {
+        Self::start_with_lifecycle(bucket, key_id, app_key, add_only, add_only)
+    }
+
+    pub fn start_with_lifecycle(
+        bucket: &str,
+        key_id: &str,
+        app_key: &str,
+        add_only: bool,
+        lifecycle_rules: bool,
+    ) -> Self {
         let server = Server::http("127.0.0.1:0").expect("bind FakeB2 on loopback");
         let addr = server.server_addr().to_ip().expect("IPv4 addr");
         let url = format!("http://{addr}");
@@ -53,10 +65,12 @@ impl FakeB2 {
             key_id: key_id.to_owned(),
             app_key: app_key.to_owned(),
             add_only,
+            lifecycle_rules,
             next_id: 1,
             versions: BTreeMap::new(),
             delete_attempts_blocked: 0,
             hide_calls: 0,
+            authorize_calls: 0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
 
@@ -89,6 +103,11 @@ impl FakeB2 {
     /// Number of `b2_hide_file` calls received.
     pub fn hide_calls(&self) -> usize {
         self.state.lock().unwrap().hide_calls
+    }
+
+    /// Number of `b2_authorize_account` calls received.
+    pub fn authorize_calls(&self) -> usize {
+        self.state.lock().unwrap().authorize_calls
     }
 
     /// Number of `b2_delete_file_version` calls blocked due to add-only key.
@@ -184,7 +203,8 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<State>>, base_url: &str) {
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
-        let st = state.lock().unwrap();
+        let mut st = state.lock().unwrap();
+        st.authorize_calls += 1;
         let expected = format!("{}:{}", st.key_id, st.app_key);
         if decoded != expected {
             respond_json(
@@ -218,6 +238,15 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<State>>, base_url: &str) {
 
     if path == "/b2api/v2/b2_list_buckets" {
         let st = state.lock().unwrap();
+        let rules = if st.lifecycle_rules {
+            json!([{
+                "fileNamePrefix": "",
+                "daysFromHidingToDeleting": 30,
+                "daysFromUploadingToHiding": null
+            }])
+        } else {
+            json!([])
+        };
         respond_json(
             req,
             200,
@@ -225,6 +254,7 @@ fn handle_request(mut req: Request, state: &Arc<Mutex<State>>, base_url: &str) {
                 "buckets": [{
                     "bucketId": st.bucket_id,
                     "bucketName": st.bucket_name,
+                    "lifecycleRules": rules,
                 }]
             }),
         );

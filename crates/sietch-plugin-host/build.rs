@@ -50,9 +50,10 @@ fn main() {
         println!("cargo:rerun-if-changed={}", repo_root.join(doc).display());
     }
 
-    // Use a separate target directory inside `target/plugin-wasm` so we never
-    // deadlock on the outer workspace's Cargo build lock.
-    let plugin_target = repo_root.join("target").join("plugin-wasm");
+    // Use a separate target directory inside `OUT_DIR` so custom
+    // `CARGO_TARGET_DIR` / packaged builds work without deadlocking the outer
+    // workspace's Cargo build lock.
+    let plugin_target = out_dir.join("plugin-wasm-target");
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
 
     let mut cmd = Command::new(cargo);
@@ -65,13 +66,31 @@ fn main() {
         .arg("--target-dir")
         .arg(&plugin_target);
 
-    // Strip outer Cargo/rustc build flags that belong to the host target or clippy.
+    // Strip only outer host-target / clippy flags while preserving network,
+    // offline, registry, proxy, and CARGO_HOME configuration.
     for (k, _) in env::vars() {
-        if (k.starts_with("CARGO_") && k != "CARGO_HOME")
-            || k.starts_with("RUSTC_")
-            || k == "RUSTFLAGS"
-            || k == "CARGO_ENCODED_RUSTFLAGS"
-        {
+        let strip = matches!(
+            k.as_str(),
+            "CARGO_TARGET_DIR"
+                | "CARGO_BUILD_TARGET"
+                | "CARGO_ENCODED_RUSTFLAGS"
+                | "CARGO_MAKEFLAGS"
+                | "RUSTFLAGS"
+                | "RUSTC"
+                | "RUSTC_WRAPPER"
+                | "RUSTC_WORKSPACE_WRAPPER"
+                | "RUSTC_LINKER"
+                | "TARGET"
+                | "HOST"
+                | "OPT_LEVEL"
+                | "DEBUG"
+                | "PROFILE"
+                | "OUT_DIR"
+        ) || k.starts_with("CARGO_CFG_")
+            || k.starts_with("CARGO_PKG_")
+            || k.starts_with("CARGO_FEATURE_")
+            || k.starts_with("CARGO_MANIFEST_");
+        if strip {
             cmd.env_remove(&k);
         }
     }

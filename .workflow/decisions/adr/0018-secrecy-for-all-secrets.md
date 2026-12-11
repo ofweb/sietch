@@ -30,4 +30,3 @@ Applies to all Rust crates in the workspace (`sietch-secrets`, `sietch-daemon`, 
 ## Related records
 
 - [PDR-0002: Secret store control and redacted diagnostics](../pdr/0002-secret-store-control-and-redacted-diagnostics.md)
-- [B-0004: WASM plugin host, B2, and third-party plugins](../../features/B-0004/brief.md)

@@ -423,6 +423,10 @@ pub enum Request {
         plugin: PluginId,
         #[serde(default)]
         approve_grants: bool,
+        /// Optional snapshot of the capabilities reviewed in the UI; if the
+        /// plugin's manifest changed on disk since review, enable is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_grants: Option<sietch_plugin::Capabilities>,
     },
     /// Disables a plugin without removing it from the binary or disk.
     PluginDisable {

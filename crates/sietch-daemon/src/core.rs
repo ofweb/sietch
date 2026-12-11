@@ -580,13 +580,21 @@ impl<H: Host, R: Runner> Core<H, R> {
                 .clone()
                 .or_else(|| loaded.config.destination.keys().next().cloned())
                 .ok_or_else(|| Failure::new("there is no destination to receive from"))?;
-            let storage_secrets = loaded
-                .config
-                .destination
-                .values()
-                .filter_map(|dest| dest.storage(&self.paths.home).ok())
-                .flat_map(|storage| storage.secrets().into_iter().cloned().collect::<Vec<_>>())
-                .collect();
+            let mut storage_secrets = Vec::new();
+            for dest in loaded.config.destination.values() {
+                if let Ok(storage) = dest.storage(&self.paths.home) {
+                    storage_secrets.extend(storage.secrets().into_iter().cloned());
+                    if let sietch_config::Storage::Plugin(ps) = &storage
+                        && let Ok(extra) = crate::plugins_ops::plugin_secret_refs(
+                            &self.paths.data_dir,
+                            &ps.plugin,
+                            &ps.settings,
+                        )
+                    {
+                        storage_secrets.extend(extra.into_iter().map(|(_, r)| r));
+                    }
+                }
+            }
             return Ok(WorkOrder {
                 job: job.clone(),
                 device: self.shared.device().clone(),
@@ -604,15 +612,25 @@ impl<H: Host, R: Runner> Core<H, R> {
         let dest = loaded.config.destination.get(&destination).ok_or_else(|| {
             Failure::new(format!("there is no destination `{destination}` any more"))
         })?;
+        let mut storage_secrets: Vec<_> = dest
+            .storage(&self.paths.home)
+            .map(|storage| storage.secrets().into_iter().cloned().collect())
+            .unwrap_or_default();
+        if let Ok(sietch_config::Storage::Plugin(ps)) = dest.storage(&self.paths.home)
+            && let Ok(extra) = crate::plugins_ops::plugin_secret_refs(
+                &self.paths.data_dir,
+                &ps.plugin,
+                &ps.settings,
+            )
+        {
+            storage_secrets.extend(extra.into_iter().map(|(_, r)| r));
+        }
         Ok(WorkOrder {
             job: job.clone(),
             device: self.shared.device().clone(),
             destination,
             password: dest.password.clone(),
-            storage_secrets: dest
-                .storage(&self.paths.home)
-                .map(|storage| storage.secrets().into_iter().cloned().collect())
-                .unwrap_or_default(),
+            storage_secrets,
             now,
         })
     }
@@ -1450,13 +1468,8 @@ impl<H: Host, R: Runner> Core<H, R> {
                 let loaded = self.config.loaded.clone();
                 let secrets = Arc::clone(&self.secrets);
                 self.off_core(reply, move |paths| {
-                    crate::onboarding::join_inspect(
-                        &paths.home,
-                        loaded.as_deref(),
-                        &secrets,
-                        &invite,
-                    )
-                    .map(Response::JoinInspect)
+                    crate::onboarding::join_inspect(paths, loaded.as_deref(), &secrets, &invite)
+                        .map(Response::JoinInspect)
                 })
             }
             Request::PluginList => self.off_core(reply, |paths| {
@@ -1472,11 +1485,18 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::PluginEnable {
                 plugin,
                 approve_grants,
+                expected_grants,
             } => {
                 let now = self.host.now();
                 self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
-                    crate::plugins_ops::enable(paths, now, &plugin, approve_grants)
-                        .map(Response::PluginUpdated)
+                    crate::plugins_ops::enable(
+                        paths,
+                        now,
+                        &plugin,
+                        approve_grants,
+                        expected_grants.as_ref(),
+                    )
+                    .map(Response::PluginUpdated)
                 })
             }
             Request::PluginDisable { plugin } => {

@@ -102,6 +102,7 @@ export function ShippedPluginConfirm({
                   request: "plugin_enable",
                   plugin: plugin.id,
                   approve_grants: true,
+                  expected_grants: plugin.requested,
                 },
                 { onSuccess: () => onConfirmed?.() },
               )

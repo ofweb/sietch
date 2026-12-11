@@ -689,17 +689,23 @@ pub fn recovery_summary(
                         });
                     }
                     Storage::Plugin(ps) => {
-                        for sref in &ps.secrets {
-                            record_keychain(sref, &mut seen_keychain);
-                            let (tier, provider, note) = classify_recovery_ref(sref, loaded);
-                            items.push(RecoveryItem {
-                                label: format!("{dest_id} ({}) secret", ps.plugin),
-                                provider,
-                                source: RecoverySource::Reference(sref.clone()),
-                                tier,
-                                destination: Some(dest_id.clone()),
-                                note,
-                            });
+                        if let Ok(secret_fields) = crate::plugins_ops::plugin_secret_refs(
+                            &paths.data_dir,
+                            &ps.plugin,
+                            &ps.settings,
+                        ) {
+                            for (field_key, sref) in secret_fields {
+                                record_keychain(&sref, &mut seen_keychain);
+                                let (tier, provider, note) = classify_recovery_ref(&sref, loaded);
+                                items.push(RecoveryItem {
+                                    label: format!("{dest_id} ({}) {field_key}", ps.plugin),
+                                    provider,
+                                    source: RecoverySource::Reference(sref),
+                                    tier,
+                                    destination: Some(dest_id.clone()),
+                                    note,
+                                });
+                            }
                         }
                     }
                     Storage::Local { .. } => {}
@@ -747,7 +753,7 @@ pub fn recovery_summary(
 }
 
 pub fn join_inspect(
-    home: &str,
+    paths: &Paths,
     loaded: Option<&Loaded>,
     resolver: &Resolver,
     invite_text: &str,
@@ -760,7 +766,7 @@ pub fn join_inspect(
     let mut missing_set = BTreeSet::new();
 
     for (dest_id, dest) in &invite.destination {
-        let storage = dest.storage(home).ok();
+        let storage = dest.storage(&paths.home).ok();
         let needs_sign_in = matches!(&storage, Some(Storage::Gdrive(d)) if d.token.is_none());
         destinations.push(InviteDestinationView {
             name: dest_id.clone(),
@@ -768,23 +774,27 @@ pub fn join_inspect(
             needs_sign_in,
         });
 
-        let mut refs: Vec<(&str, &SecretRef)> = Vec::new();
+        let mut refs: Vec<(String, SecretRef)> = Vec::new();
         if let Some(pw) = &dest.password {
-            refs.push(("password", pw));
+            refs.push(("password".to_owned(), pw.clone()));
         }
         match &storage {
             Some(Storage::Gdrive(drive)) => {
-                refs.push(("client_secret", &drive.client_secret));
+                refs.push(("client_secret".to_owned(), drive.client_secret.clone()));
                 if let Some(token) = &drive.token {
-                    refs.push(("token", token));
+                    refs.push(("token".to_owned(), token.clone()));
                 }
             }
             Some(Storage::B2(b2)) => {
-                refs.push(("app_key", &b2.app_key));
+                refs.push(("app_key".to_owned(), b2.app_key.clone()));
             }
             Some(Storage::Plugin(ps)) => {
-                for sref in &ps.secrets {
-                    refs.push(("setting", sref));
+                if let Ok(secret_fields) = crate::plugins_ops::plugin_secret_refs(
+                    &paths.data_dir,
+                    &ps.plugin,
+                    &ps.settings,
+                ) {
+                    refs.extend(secret_fields);
                 }
             }
             _ => {}
@@ -803,7 +813,7 @@ pub fn join_inspect(
                     )),
                 )
             } else {
-                match resolver.resolve(secret_ref) {
+                match resolver.resolve(&secret_ref) {
                     Ok(secret) => (
                         true,
                         Some(u32::try_from(secret.len()).unwrap_or(u32::MAX)),
@@ -814,8 +824,8 @@ pub fn join_inspect(
             };
             checks.push(InviteSecretCheck {
                 destination: dest_id.clone(),
-                field: field.to_owned(),
-                reference: secret_ref.clone(),
+                field,
+                reference: secret_ref,
                 scheme,
                 provider_configured,
                 resolvable,

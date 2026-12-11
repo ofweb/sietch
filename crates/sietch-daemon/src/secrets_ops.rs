@@ -381,11 +381,10 @@ pub fn health(
             let markdown = format_debug_markdown("1Password health check", &summary, &[]);
             return SecretHealthView {
                 provider: target,
-                ok: false,
-                summary,
+                summary: summary.clone(),
+                outcome: SecretHealthStatus::Failed { error: summary },
                 cli_path: None,
                 cli_version: None,
-                vaults: Vec::new(),
                 logs: Vec::new(),
                 markdown,
             };
@@ -443,20 +442,28 @@ pub fn health(
         }
         if let Ok(tested) = crate::plugins_ops::test_plugin(paths, resolver, &plugin_id, &settings)
         {
+            let outcome = if tested.ok {
+                SecretHealthStatus::Connected {
+                    vaults: tested
+                        .vaults
+                        .into_iter()
+                        .map(|name| VaultView {
+                            id: name.clone(),
+                            name,
+                        })
+                        .collect(),
+                }
+            } else {
+                SecretHealthStatus::Failed {
+                    error: tested.summary.clone(),
+                }
+            };
             return SecretHealthView {
                 provider: target,
-                ok: tested.ok,
                 summary: tested.summary,
+                outcome,
                 cli_path: None,
                 cli_version: None,
-                vaults: tested
-                    .vaults
-                    .into_iter()
-                    .map(|name| VaultView {
-                        id: name.clone(),
-                        name,
-                    })
-                    .collect(),
                 logs: tested.logs,
                 markdown: tested.markdown,
             };
@@ -490,7 +497,7 @@ pub fn test_reference(
             .config
             .secret_provider
             .iter()
-            .find(|(_, p)| p.kind != "1password" && p.effective_scheme() == scheme)
+            .find(|(_, p)| p.kind.as_str() != "1password" && p.effective_scheme() == scheme)
         {
             let started = std::time::Instant::now();
             let mut settings = std::collections::BTreeMap::new();
@@ -503,7 +510,7 @@ pub fn test_reference(
             return match crate::plugins_ops::resolve_via_secret_plugin(
                 paths,
                 resolver,
-                &provider_cfg.kind,
+                provider_cfg.kind.as_str(),
                 &settings,
                 reference,
             ) {
@@ -516,10 +523,8 @@ pub fn test_reference(
                     let markdown = format_debug_markdown("Secret reference test", &summary, &logs);
                     SecretTestView {
                         reference: reference.clone(),
-                        ok: true,
-                        bytes: Some(bytes),
+                        outcome: SecretTestOutcome::Resolved { bytes },
                         duration_ms: elapsed,
-                        error: None,
                         logs,
                         markdown,
                     }
@@ -530,10 +535,8 @@ pub fn test_reference(
                     let markdown = format_debug_markdown("Secret reference test", &msg, &[]);
                     SecretTestView {
                         reference: reference.clone(),
-                        ok: false,
-                        bytes: None,
+                        outcome: SecretTestOutcome::Failed { error: msg },
                         duration_ms: elapsed,
-                        error: Some(msg),
                         logs: Vec::new(),
                         markdown,
                     }

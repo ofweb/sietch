@@ -31,5 +31,4 @@ Applies to native secret resolution, all `secret-provider` and `storage` plugins
 ## Related records
 
 - [Onboarding and plugins](../../direction/onboarding-and-plugins.md)
-- [B-0004: WASM plugin host, B2, and third-party plugins](../../features/B-0004/brief.md)
 - [ADR-0018: Use secrecy for all in-memory secrets](../adr/0018-secrecy-for-all-secrets.md)

@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 
 pub use base64::Engine as _;
-pub use sietch_plugin::{HostCall, HostReply, PluginCall, PluginReply, StorageListEntry};
+pub use sietch_plugin::{
+    HostCall, HostReply, HttpMethod, PluginCall, PluginReply, StorageListEntry,
+};
 
 #[link(wasm_import_module = "sietch")]
 unsafe extern "C" {
@@ -58,28 +60,105 @@ pub fn call_host(call: &HostCall) -> Result<HostReply, String> {
 }
 
 pub fn http(
-    method: &str,
+    method: HttpMethod,
     url: &str,
     headers: BTreeMap<String, String>,
     body: Option<&[u8]>,
 ) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
     let body_b64 = body.map(|b| base64::engine::general_purpose::STANDARD.encode(b));
     match call_host(&HostCall::Http {
-        method: method.to_owned(),
+        method,
         url: url.to_owned(),
         headers,
         body_b64,
+        body_from_blob: false,
+        response_to_blob: false,
     })? {
         HostReply::Http {
             code,
             headers,
             body_b64,
+            ..
         } => {
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(&body_b64)
                 .map_err(|e| format!("invalid base64 from host: {e}"))?;
             Ok((code, headers, decoded))
         }
+        other => Err(format!("unexpected host reply: {other:?}")),
+    }
+}
+
+/// Uploads the host's staged `StorageWrite` binary payload directly without
+/// base64-encoding or copying the bytes through WASM linear memory.
+pub fn http_upload_blob(
+    method: HttpMethod,
+    url: &str,
+    headers: BTreeMap<String, String>,
+) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
+    match call_host(&HostCall::Http {
+        method,
+        url: url.to_owned(),
+        headers,
+        body_b64: None,
+        body_from_blob: true,
+        response_to_blob: false,
+    })? {
+        HostReply::Http {
+            code,
+            headers,
+            body_b64,
+            ..
+        } => {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(&body_b64)
+                .map_err(|e| format!("invalid base64 from host: {e}"))?;
+            Ok((code, headers, decoded))
+        }
+        other => Err(format!("unexpected host reply: {other:?}")),
+    }
+}
+
+/// Downloads an HTTP response body directly into the host's `StorageRead`
+/// binary buffer without copying large pack payloads into WASM linear memory.
+pub fn http_download_blob(
+    method: HttpMethod,
+    url: &str,
+    headers: BTreeMap<String, String>,
+) -> Result<(u16, BTreeMap<String, String>, usize), String> {
+    match call_host(&HostCall::Http {
+        method,
+        url: url.to_owned(),
+        headers,
+        body_b64: None,
+        body_from_blob: false,
+        response_to_blob: true,
+    })? {
+        HostReply::Http {
+            code,
+            headers,
+            body_len,
+            ..
+        } => Ok((code, headers, body_len)),
+        other => Err(format!("unexpected host reply: {other:?}")),
+    }
+}
+
+pub fn kv_get(key: &str) -> Result<Option<String>, String> {
+    match call_host(&HostCall::KvGet {
+        key: key.to_owned(),
+    })? {
+        HostReply::Kv { value } => Ok(value),
+        other => Err(format!("unexpected host reply: {other:?}")),
+    }
+}
+
+pub fn kv_set(key: &str, value: &str) -> Result<(), String> {
+    match call_host(&HostCall::KvSet {
+        key: key.to_owned(),
+        value: value.to_owned(),
+    })? {
+        HostReply::Ok => Ok(()),
         other => Err(format!("unexpected host reply: {other:?}")),
     }
 }

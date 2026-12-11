@@ -1,12 +1,5 @@
 # Backlog
 
-## B-0004: WASM plugin host, Backblaze B2 add-only storage, and third-party plugins
-
-- Status: Ready for Shape
-- Value: Adds sandboxed WASM plugins with explicit capability grants, ships Backblaze B2 with add-only ransomware protection, migrates 1Password, Google Drive, and ntfy into shipped plugins, and supports third-party password managers and storage.
-- Direction: [Onboarding and plugins](direction/onboarding-and-plugins.md)
-- Feature Brief: [B-0004 brief](features/B-0004/brief.md)
-
 ## B-0005: macOS and Windows support
 
 - Status: Ready for Shape
@@ -36,7 +29,6 @@
 - Status: Ready for Shape
 - Value: Expands storage reach through an rclone plugin and additional storage, password-manager, and notification channel plugins built on the WASM plugin host.
 - Direction: [Direction](direction.md#platforms-items-and-future-reach)
-- Relationships: Depends on [B-0004](features/B-0004/brief.md).
 
 ## B-0010: Phone backup and mobile web access
 
@@ -49,4 +41,3 @@
 - Status: Needs Direction
 - Value: Pulls photos from services such as iCloud Photos and Google Takeout into local folders so rules back them up and share them across the household.
 - Direction: [Direction](direction.md#open-questions)
-- Relationships: Depends on [B-0004](features/B-0004/brief.md).

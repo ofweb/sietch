@@ -171,14 +171,27 @@ impl CapabilityPolicy {
     }
 
     /// Checks whether executing `program` is explicitly granted.
+    ///
+    /// Bare command grants (like `op`) only permit bare binary names that the
+    /// host resolves via `PATH`, rejecting arbitrary paths such as `/tmp/op`.
+    /// Explicit path grants only match that exact path.
     pub fn check_command(&self, program: &str) -> Result<(), CapabilityDenied> {
-        let base = program.rsplit('/').next().unwrap_or(program);
-        if self
-            .grants
-            .command
-            .iter()
-            .any(|g| g.target == program || g.target == base)
-        {
+        if program.is_empty() || program.contains('\0') {
+            return Err(CapabilityDenied {
+                plugin: self.plugin.clone(),
+                capability: "command",
+                target: program.to_owned(),
+            });
+        }
+        let is_bare = !program.contains('/') && !program.contains('\\');
+        if self.grants.command.iter().any(|g| {
+            let grant_is_bare = !g.target.contains('/') && !g.target.contains('\\');
+            if grant_is_bare {
+                is_bare && g.target == program
+            } else {
+                g.target == program
+            }
+        }) {
             return Ok(());
         }
         Err(CapabilityDenied {
@@ -206,10 +219,19 @@ impl CapabilityPolicy {
     }
 
     /// Checks whether accessing `path` is within a granted folder.
+    ///
+    /// Rejects relative paths, NUL bytes, and any `..` traversal segment before
+    /// comparing against normalized granted prefixes.
     pub fn check_file(&self, path: &str) -> Result<(), CapabilityDenied> {
-        if self.grants.files.iter().any(|g| {
-            path == g.target || path.starts_with(&format!("{}/", g.target.trim_end_matches('/')))
-        }) {
+        if let Some(norm_path) = normalize_abs_path(path)
+            && self.grants.files.iter().any(|g| {
+                normalize_abs_path(&g.target).is_some_and(|grant| {
+                    norm_path == grant
+                        || (grant == "/" && norm_path.starts_with('/'))
+                        || norm_path.starts_with(&format!("{grant}/"))
+                })
+            })
+        {
             return Ok(());
         }
         Err(CapabilityDenied {
@@ -289,6 +311,25 @@ fn host_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
+fn normalize_abs_path(path: &str) -> Option<String> {
+    if !path.starts_with('/') || path.contains('\0') || path.contains('\\') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => return None,
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        Some("/".to_owned())
+    } else {
+        Some(format!("/{}", parts.join("/")))
+    }
+}
+
 fn secret_matches(pattern: &str, reference: &str) -> bool {
     if pattern == "*" {
         return true;
@@ -304,18 +345,57 @@ fn secret_matches(pattern: &str, reference: &str) -> bool {
 // Shared WASM guest <-> host ABI messages (serialized as JSON across linear memory)
 // ---------------------------------------------------------------------------
 
+/// Allowed HTTP methods for host-mediated plugin requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethod {
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl HttpMethod {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+        }
+    }
+}
+
+impl std::fmt::Display for HttpMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A host capability call invoked by a WASM plugin guest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum HostCall {
     Http {
-        method: String,
+        method: HttpMethod,
         url: String,
         #[serde(default)]
         headers: BTreeMap<String, String>,
-        /// Base64-encoded request body (optional).
+        /// Base64-encoded request body (optional, for small JSON/form payloads).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body_b64: Option<String>,
+        /// Stream the host's pending `StorageWrite` binary payload directly as
+        /// the HTTP request body without copying bytes through WASM memory.
+        #[serde(default, skip_serializing_if = "is_false")]
+        body_from_blob: bool,
+        /// Store the HTTP response body directly into the host's `StorageRead`
+        /// binary buffer without base64-encoding or copying into WASM memory.
+        #[serde(default, skip_serializing_if = "is_false")]
+        response_to_blob: bool,
     },
     Command {
         program: String,
@@ -348,7 +428,12 @@ pub enum HostReply {
         code: u16,
         #[serde(default)]
         headers: BTreeMap<String, String>,
+        #[serde(default)]
         body_b64: String,
+        /// Raw byte length of the HTTP response body (populated even when
+        /// `response_to_blob` stored the body on the host).
+        #[serde(default)]
+        body_len: usize,
     },
     Command {
         exit_code: Option<i32>,
@@ -398,7 +483,15 @@ pub enum PluginCall {
     StorageWrite {
         settings: BTreeMap<String, String>,
         path: String,
+        #[serde(default)]
         data_b64: String,
+        /// Byte length of the raw payload staged on the host (use with
+        /// `HostCall::Http { body_from_blob: true }`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob_len: Option<u64>,
+        /// Precomputed SHA-1 hex digest of the staged payload (for B2 uploads).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob_sha1: Option<String>,
     },
     StorageRemove {
         settings: BTreeMap<String, String>,
@@ -453,7 +546,12 @@ pub enum PluginReply {
         entries: Vec<StorageListEntry>,
     },
     StorageData {
+        #[serde(default)]
         data_b64: String,
+        /// True when the plugin wrote the downloaded bytes into the host's
+        /// blob buffer via `HostCall::Http { response_to_blob: true }`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_blob: bool,
     },
     SecretValue {
         value: String,
@@ -484,7 +582,10 @@ mod tests {
                 target: "keychain://b2-*".into(),
                 reason: "Read B2 app key".into(),
             }],
-            files: vec![],
+            files: vec![CapabilityRequest {
+                target: "/granted/dir".into(),
+                reason: "Access granted dir".into(),
+            }],
             sign_in: None,
         };
         let policy = CapabilityPolicy::new("b2", grants);
@@ -501,11 +602,17 @@ mod tests {
         assert!(policy.check_http("https://evil.example.com/exfil").is_err());
 
         assert!(policy.check_command("op").is_ok());
-        assert!(policy.check_command("/usr/bin/op").is_ok());
+        assert!(policy.check_command("/usr/bin/op").is_err());
+        assert!(policy.check_command("/tmp/evil/op").is_err());
         assert!(policy.check_command("sh").is_err());
 
         assert!(policy.check_secret("keychain://b2-app-key").is_ok());
         assert!(policy.check_secret("op://personal/bank/password").is_err());
+
+        assert!(policy.check_file("/granted/dir/sub/file.txt").is_ok());
+        assert!(policy.check_file("/granted/dir/../etc/passwd").is_err());
+        assert!(policy.check_file("/granted/dir2/file.txt").is_err());
+        assert!(policy.check_file("relative/path").is_err());
 
         assert!(policy.check_sign_in().is_err());
     }

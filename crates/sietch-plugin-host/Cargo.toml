@@ -14,9 +14,11 @@ fake-b2 = ["dep:tiny_http"]
 
 [dependencies]
 base64.workspace = true
+hex.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sietch-plugin.workspace = true
 sietch-proto.workspace = true
 sietch-repo.workspace = true

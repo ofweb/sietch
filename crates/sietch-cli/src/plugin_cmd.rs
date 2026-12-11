@@ -149,6 +149,7 @@ impl PluginCommand {
             Self::Enable(args) => Request::PluginEnable {
                 plugin: args.plugin.clone(),
                 approve_grants: args.approve,
+                expected_grants: None,
             },
             Self::Disable(args) => Request::PluginDisable {
                 plugin: args.plugin.clone(),

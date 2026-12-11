@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use sietch_plugin_sdk::{PluginCall, PluginReply, dispatch, http, secret};
+use sietch_plugin_sdk::{HttpMethod, PluginCall, PluginReply, dispatch, http, secret};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sietch_call(ptr: i32, len: i32) -> u64 {
@@ -70,7 +70,7 @@ fn handle(call: PluginCall) -> PluginReply {
                 "Content-Type".to_owned(),
                 "application/x-www-form-urlencoded".to_owned(),
             );
-            match http("POST", &token_url, headers, Some(body.as_bytes())) {
+            match http(HttpMethod::Post, &token_url, headers, Some(body.as_bytes())) {
                 Ok((200, _, _)) => PluginReply::Health {
                     ok: true,
                     summary: format!("Connected to Google Drive (My Drive/{folder})"),

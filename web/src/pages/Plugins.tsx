@@ -170,6 +170,7 @@ function PluginCard({ plugin }: { plugin: PluginView }) {
                       request: "plugin_enable",
                       plugin: plugin.id,
                       approve_grants: true,
+                      expected_grants: plugin.requested,
                     });
                   }}
                 >
@@ -220,6 +221,7 @@ function PluginCard({ plugin }: { plugin: PluginView }) {
                     request: "plugin_enable",
                     plugin: plugin.id,
                     approve_grants: true,
+                    expected_grants: plugin.requested,
                   })
                 }
               >

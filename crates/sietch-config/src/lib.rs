@@ -305,11 +305,12 @@ pub struct B2Config {
 }
 
 /// A third-party WASM storage plugin's raw settings.
+/// Secret fields are identified from the plugin manifest's `FieldSpec { secret: true }`
+/// in the daemon rather than guessed from setting values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginStorageConfig {
     pub plugin: PluginId,
     pub settings: BTreeMap<String, String>,
-    pub secrets: Vec<SecretRef>,
 }
 
 /// The prefix a `b2` destination uses when its config names none.
@@ -349,7 +350,9 @@ impl Storage {
                 .chain(drive.token.as_ref())
                 .collect(),
             Self::B2(b2) => vec![&b2.app_key],
-            Self::Plugin(plugin) => plugin.secrets.iter().collect(),
+            // Third-party plugin secret fields are declared in `plugin.toml`
+            // (`FieldSpec { secret: true }`) and resolved by the daemon.
+            Self::Plugin(_) => Vec::new(),
         }
     }
 }
@@ -472,24 +475,15 @@ impl DestinationConfig {
 
     fn generic_plugin(&self) -> Result<PluginStorageConfig, String> {
         let mut settings = BTreeMap::new();
-        let mut secrets = Vec::new();
         for (key, value) in &self.settings {
             let toml::Value::String(text) = value else {
                 return Err(format!("`{key}` must be a string"));
             };
-            if text.contains("://")
-                && !text.starts_with("http://")
-                && !text.starts_with("https://")
-                && let Ok(reference) = SecretRef::new(text.clone())
-            {
-                secrets.push(reference);
-            }
             settings.insert(key.clone(), text.clone());
         }
         Ok(PluginStorageConfig {
             plugin: self.plugin.clone(),
             settings,
-            secrets,
         })
     }
 }
