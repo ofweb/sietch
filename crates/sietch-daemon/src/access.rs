@@ -6,8 +6,10 @@
 //! the one it derives from its key; another device's with the read key
 //! that device sealed for it in `sietch/<owner>/readers/<this>`.
 
+use std::path::Path;
+
 use sietch_catalog::DeviceKey;
-use sietch_config::DestinationConfig;
+use sietch_config::{Config, DestinationConfig, Storage};
 use sietch_proto::Failure;
 use sietch_repo::{Destination, Repo};
 use sietch_secrets::{Resolver, Secret};
@@ -20,6 +22,8 @@ pub struct Access<'a> {
     pub key: &'a DeviceKey,
     pub secrets: &'a Resolver,
     pub home: &'a str,
+    pub data_dir: &'a Path,
+    pub config: &'a Config,
 }
 
 /// Reads a secret a destination's storage takes, such as a Drive sign-in.
@@ -40,15 +44,27 @@ pub fn resolving(
 /// A destination, with every device's repository and records in it.
 pub fn place(
     id: &DestinationId,
-    config: &DestinationConfig,
+    dest: &DestinationConfig,
+    config: &Config,
     home: &str,
+    data_dir: &Path,
     secret: SecretLookup<'_>,
 ) -> Result<Destination, Failure> {
-    let storage = config
+    let storage = dest
         .storage(home)
         .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))?;
-    Destination::from_config(&storage, secret)
-        .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))
+    match &storage {
+        Storage::Local { .. } => Destination::from_config(&storage, secret)
+            .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}"))),
+        Storage::Gdrive(_) => {
+            crate::plugins_ops::ensure_shipped_enabled(config, "gdrive")?;
+            Destination::from_config(&storage, secret)
+                .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))
+        }
+        Storage::B2(_) | Storage::Plugin(_) => {
+            crate::plugins_ops::open_wasm_storage(id, config, dest, data_dir, &storage, secret)
+        }
+    }
 }
 
 /// `owner`'s repository in a destination.
@@ -145,7 +161,14 @@ impl Access<'_> {
         owner: Option<&DeviceId>,
     ) -> Result<Repo, Failure> {
         let owner = owner.unwrap_or(self.device);
-        let place = place(id, config, self.home, &resolving(self.secrets))?;
+        let place = place(
+            id,
+            config,
+            self.config,
+            self.home,
+            self.data_dir,
+            &resolving(self.secrets),
+        )?;
         let password = self.password(id, config, &place, owner)?;
         repository(id, &place, owner)?
             .open(password.expose_secret())

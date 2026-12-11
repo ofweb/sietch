@@ -111,11 +111,17 @@ pub fn run(pass: RecordsPass) -> RecordsReport {
             };
         }
     };
+    let cfg = crate::read_sources(&config_dir, &home)
+        .and_then(|files| crate::load(&config_dir, &home, &files, None))
+        .map(|l| l.config)
+        .unwrap_or_default();
     let access = Access {
         device: &device,
         key: &key,
         secrets: &secrets,
         home: &home,
+        data_dir: &data_dir,
+        config: &cfg,
     };
     let mut pass = Pass {
         shared: &mut shared,
@@ -235,7 +241,9 @@ impl Pass<'_> {
         let place = access::place(
             id,
             config,
+            self.access.config,
             self.access.home,
+            self.access.data_dir,
             &access::resolving(self.access.secrets),
         )?;
         place

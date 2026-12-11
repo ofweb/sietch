@@ -1387,10 +1387,14 @@ impl<H: Host, R: Runner> Core<H, R> {
                 })
             }
             Request::SecretTest { reference } => {
+                let loaded = self.config.loaded.clone();
                 let secrets = Arc::clone(&self.secrets);
-                self.off_core(reply, move |_paths| {
+                self.off_core(reply, move |paths| {
                     Ok(Response::SecretTest(crate::secrets_ops::test_reference(
-                        &secrets, &reference,
+                        paths,
+                        loaded.as_deref(),
+                        &secrets,
+                        &reference,
                     )))
                 })
             }
@@ -1401,7 +1405,9 @@ impl<H: Host, R: Runner> Core<H, R> {
                     crate::secrets_ops::remove(paths, &secrets, now, &name, credential)
                 })
             }
-            Request::DestGuide { plugin } => crate::onboarding::dest_guide(&plugin).map(Some),
+            Request::DestGuide { plugin } => {
+                crate::onboarding::dest_guide(&self.paths, &plugin).map(Some)
+            }
             Request::DestSet {
                 destination,
                 settings,
@@ -1451,6 +1457,55 @@ impl<H: Host, R: Runner> Core<H, R> {
                         &invite,
                     )
                     .map(Response::JoinInspect)
+                })
+            }
+            Request::PluginList => self.off_core(reply, |paths| {
+                crate::plugins_ops::list(paths).map(Response::Plugins)
+            }),
+            Request::PluginInstall { source, dev } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config], move |paths| {
+                    crate::plugins_ops::install(paths, now, &source, dev)
+                        .map(Response::PluginUpdated)
+                })
+            }
+            Request::PluginEnable {
+                plugin,
+                approve_grants,
+            } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    crate::plugins_ops::enable(paths, now, &plugin, approve_grants)
+                        .map(Response::PluginUpdated)
+                })
+            }
+            Request::PluginDisable { plugin } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    crate::plugins_ops::disable(paths, now, &plugin).map(Response::PluginUpdated)
+                })
+            }
+            Request::PluginUpdate { plugin } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config], move |paths| {
+                    crate::plugins_ops::update(paths, now, &plugin).map(Response::PluginUpdated)
+                })
+            }
+            Request::PluginRemove { plugin } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    let (plugin, file) = crate::plugins_ops::remove(paths, now, &plugin)?;
+                    Ok(Response::PluginRemoved { plugin, file })
+                })
+            }
+            Request::PluginGuide { plugin } => crate::plugins_ops::guide(&self.paths, &plugin)
+                .map(Response::PluginGuide)
+                .map(Some),
+            Request::PluginTest { plugin, settings } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    crate::plugins_ops::test_plugin(paths, &secrets, &plugin, &settings)
+                        .map(Response::PluginTest)
                 })
             }
         }
@@ -1664,6 +1719,14 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::DestSignIn(_)
         | Request::PendingSecret(_)
         | Request::RecoverySummary
-        | Request::JoinInspect { .. } => &[],
+        | Request::JoinInspect { .. }
+        | Request::PluginList
+        | Request::PluginInstall { .. }
+        | Request::PluginEnable { .. }
+        | Request::PluginDisable { .. }
+        | Request::PluginUpdate { .. }
+        | Request::PluginRemove { .. }
+        | Request::PluginGuide { .. }
+        | Request::PluginTest { .. } => &[],
     }
 }

@@ -109,6 +109,11 @@ impl Destination {
                     endpoints: DriveEndpoints::from_env(),
                 })))
             }
+            sietch_config::Storage::B2(_) | sietch_config::Storage::Plugin(_) => {
+                return Err(
+                    "WASM storage plugins must be opened through `sietch-plugin-host`".to_owned(),
+                );
+            }
         })
     }
 

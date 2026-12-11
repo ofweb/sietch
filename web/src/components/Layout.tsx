@@ -18,6 +18,7 @@ const nav: NavItem[] = [
   { to: "/devices", label: "Devices", icon: "devices" },
   { to: "/destinations", label: "Destinations", icon: "drive" },
   { to: "/secrets", label: "Secrets", icon: "key" },
+  { to: "/plugins", label: "Plugins", icon: "code" },
 ];
 
 /**

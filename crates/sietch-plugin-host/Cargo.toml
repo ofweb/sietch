@@ -1,0 +1,33 @@
+[package]
+name = "sietch-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+fake-b2 = ["dep:tiny_http"]
+
+[dependencies]
+base64.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sietch-plugin.workspace = true
+sietch-proto.workspace = true
+sietch-repo.workspace = true
+sietch-secrets.workspace = true
+sietch-types.workspace = true
+thiserror.workspace = true
+tiny_http = { workspace = true, optional = true }
+toml.workspace = true
+ureq.workspace = true
+wasmtime.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tiny_http.workspace = true

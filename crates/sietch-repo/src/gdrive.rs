@@ -576,6 +576,8 @@ impl Storage for DriveStorage {
             // after 30 days.
             can_delete: true,
             used: None,
+            add_only: None,
+            add_only_warning: None,
         })
     }
 

@@ -1,0 +1,12 @@
+[package]
+name = "sietch-plugin-ntfy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sietch-plugin.workspace = true
+sietch-plugin-sdk.workspace = true

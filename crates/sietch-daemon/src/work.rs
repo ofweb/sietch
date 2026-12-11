@@ -101,7 +101,14 @@ pub(crate) fn open_in(
             .map(sietch_secrets::SecretString::from)
             .ok_or_else(|| format!("the daemon sent no `{reference}`"))
     };
-    let place = access::place(id, dest, &input.home, &secret)?;
+    let place = access::place(
+        id,
+        dest,
+        &loaded.config,
+        &input.home,
+        &input.data_dir,
+        &secret,
+    )?;
     let password = match (&input.password, owner == &input.device) {
         (Some(password), true) => sietch_secrets::Secret::new(password.clone()),
         (None, true) => access::derived_password(&crate::device_key(&input.config_dir)?, owner),
@@ -309,7 +316,7 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             destination,
             read_data,
         } => {
-            let checked = open(input, &loaded, None)?
+            let mut checked = open(input, &loaded, None)?
                 .check(*read_data)
                 .map_err(|err| crate::failure(format!("can't check `{destination}`"), &err))?;
             if !checked.errors.is_empty() {
@@ -320,11 +327,39 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                     causes: checked.errors,
                 });
             }
+            let mut add_only = None;
+            if let Some(dest_cfg) = loaded.config.destination.get(destination)
+                && !matches!(dest_cfg.plugin.as_str(), "local" | "gdrive")
+            {
+                let secret = |reference: &sietch_types::SecretRef| {
+                    input
+                        .storage_secrets
+                        .get(reference.as_str())
+                        .cloned()
+                        .map(sietch_secrets::SecretString::from)
+                        .ok_or_else(|| format!("the daemon sent no `{reference}`"))
+                };
+                if let Ok(place) = access::place(
+                    destination,
+                    dest_cfg,
+                    &loaded.config,
+                    &input.home,
+                    &input.data_dir,
+                    &secret,
+                ) && let Ok(info) = place.storage().info()
+                {
+                    add_only = info.add_only;
+                    if let Some(warning) = info.add_only_warning {
+                        checked.warnings.push(warning);
+                    }
+                }
+            }
             Ok(JobResult::Check(CheckSummary {
                 destination: destination.clone(),
                 snapshots: checked.snapshots,
                 read_data: *read_data,
                 warnings: checked.warnings,
+                add_only,
             }))
         }
     }

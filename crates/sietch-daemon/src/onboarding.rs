@@ -21,13 +21,7 @@ use sietch_secrets::{
 };
 use sietch_types::{DestinationId, DeviceId, PluginId, SecretRef, UnixTime};
 
-use crate::{Paths, config, history, secrets_ops};
-
-const GDRIVE_GUIDE: &str = include_str!("../../../docs/google-drive.md");
-const LOCAL_GUIDE: &str = "# Folder destination\n\n\
-Back up to any mounted local folder, external USB disk, or network share.\n\n\
-1. Choose a path whose parent folder exists (for example `/run/media/me/usb/sietch` or `~/backups`).\n\
-2. Pick how to store this computer's repository password (in your password manager, or derived from `device.key`).\n";
+use crate::{Paths, config, history, plugins_ops, secrets_ops};
 
 /// How long an ephemeral in-memory secret stays available for copy & exact-match verification.
 const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -162,7 +156,7 @@ impl OnboardingState {
                     })?;
                     match dest.storage(home).map_err(Failure::new)? {
                         Storage::Gdrive(drive) => (drive.client_id, drive.client_secret),
-                        Storage::Local { .. } => {
+                        Storage::Local { .. } | Storage::B2(_) | Storage::Plugin(_) => {
                             return Err(Failure::new(format!(
                                 "destination `{dest_id}` is not a Google Drive destination"
                             )));
@@ -565,19 +559,11 @@ impl OnboardingState {
     }
 }
 
-pub fn dest_guide(plugin: &PluginId) -> Result<Response, Failure> {
-    let markdown = match plugin.as_str() {
-        "gdrive" => GDRIVE_GUIDE.to_owned(),
-        "local" => LOCAL_GUIDE.to_owned(),
-        other => {
-            return Err(Failure::new(format!(
-                "no setup guide is available for plugin `{other}` (available: gdrive, local)"
-            )));
-        }
-    };
+pub fn dest_guide(paths: &Paths, plugin: &PluginId) -> Result<Response, Failure> {
+    let view = plugins_ops::guide(paths, plugin)?;
     Ok(Response::DestGuide {
-        plugin: plugin.clone(),
-        markdown,
+        plugin: view.plugin,
+        markdown: view.markdown,
     })
 }
 
@@ -662,27 +648,61 @@ pub fn recovery_summary(
                 }
             }
 
-            if let Ok(Storage::Gdrive(drive)) = dest.storage(&paths.home) {
-                record_keychain(&drive.client_secret, &mut seen_keychain);
-                let (tier, provider, note) = classify_recovery_ref(&drive.client_secret, loaded);
-                items.push(RecoveryItem {
-                    label: format!("{dest_id} Google OAuth client secret"),
-                    provider,
-                    source: RecoverySource::Reference(drive.client_secret.clone()),
-                    tier,
-                    destination: Some(dest_id.clone()),
-                    note: format!("Client ID: `{}`. {note}", drive.client_id),
-                });
-                if let Some(token) = &drive.token {
-                    record_keychain(token, &mut seen_keychain);
-                    items.push(RecoveryItem {
-                        label: format!("{dest_id} Google Drive sign-in token"),
-                        provider: provider_label_for_scheme(token.scheme(), loaded),
-                        source: RecoverySource::Reference(token.clone()),
-                        tier: RecoveryTier::Replaceable,
-                        destination: Some(dest_id.clone()),
-                        note: "Machine-local sign-in; if this computer is replaced, simply sign in to Google Drive again.".to_owned(),
-                    });
+            if let Ok(storage) = dest.storage(&paths.home) {
+                match storage {
+                    Storage::Gdrive(drive) => {
+                        record_keychain(&drive.client_secret, &mut seen_keychain);
+                        let (tier, provider, note) =
+                            classify_recovery_ref(&drive.client_secret, loaded);
+                        items.push(RecoveryItem {
+                            label: format!("{dest_id} Google OAuth client secret"),
+                            provider,
+                            source: RecoverySource::Reference(drive.client_secret.clone()),
+                            tier,
+                            destination: Some(dest_id.clone()),
+                            note: format!("Client ID: `{}`. {note}", drive.client_id),
+                        });
+                        if let Some(token) = &drive.token {
+                            record_keychain(token, &mut seen_keychain);
+                            items.push(RecoveryItem {
+                                label: format!("{dest_id} Google Drive sign-in token"),
+                                provider: provider_label_for_scheme(token.scheme(), loaded),
+                                source: RecoverySource::Reference(token.clone()),
+                                tier: RecoveryTier::Replaceable,
+                                destination: Some(dest_id.clone()),
+                                note: "Machine-local sign-in; if this computer is replaced, simply sign in to Google Drive again.".to_owned(),
+                            });
+                        }
+                    }
+                    Storage::B2(b2) => {
+                        record_keychain(&b2.app_key, &mut seen_keychain);
+                        items.push(RecoveryItem {
+                            label: format!("{dest_id} Backblaze B2 application key"),
+                            provider: provider_label_for_scheme(b2.app_key.scheme(), loaded),
+                            source: RecoverySource::Reference(b2.app_key.clone()),
+                            tier: RecoveryTier::Replaceable,
+                            destination: Some(dest_id.clone()),
+                            note: format!(
+                                "Per-device key `{}` for bucket `{}`; create a new per-device add-only key if this computer is replaced.",
+                                b2.key_id, b2.bucket
+                            ),
+                        });
+                    }
+                    Storage::Plugin(ps) => {
+                        for sref in &ps.secrets {
+                            record_keychain(sref, &mut seen_keychain);
+                            let (tier, provider, note) = classify_recovery_ref(sref, loaded);
+                            items.push(RecoveryItem {
+                                label: format!("{dest_id} ({}) secret", ps.plugin),
+                                provider,
+                                source: RecoverySource::Reference(sref.clone()),
+                                tier,
+                                destination: Some(dest_id.clone()),
+                                note,
+                            });
+                        }
+                    }
+                    Storage::Local { .. } => {}
                 }
             }
         }
@@ -752,11 +772,22 @@ pub fn join_inspect(
         if let Some(pw) = &dest.password {
             refs.push(("password", pw));
         }
-        if let Some(Storage::Gdrive(drive)) = &storage {
-            refs.push(("client_secret", &drive.client_secret));
-            if let Some(token) = &drive.token {
-                refs.push(("token", token));
+        match &storage {
+            Some(Storage::Gdrive(drive)) => {
+                refs.push(("client_secret", &drive.client_secret));
+                if let Some(token) = &drive.token {
+                    refs.push(("token", token));
+                }
             }
+            Some(Storage::B2(b2)) => {
+                refs.push(("app_key", &b2.app_key));
+            }
+            Some(Storage::Plugin(ps)) => {
+                for sref in &ps.secrets {
+                    refs.push(("setting", sref));
+                }
+            }
+            _ => {}
         }
 
         for (field, secret_ref) in refs {

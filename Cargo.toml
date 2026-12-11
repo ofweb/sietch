@@ -75,6 +75,8 @@ tiny_http = "0.12"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 # The web UI's TypeScript types, generated from `sietch-proto`.
 ts-rs = { version = "11.1", features = ["serde-json-impl", "no-serde-warnings"] }
+# Sandboxed WASM plugin runtime (B-0004 / ADR 0008).
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 sietch-types = { path = "crates/sietch-types" }
 sietch-config = { path = "crates/sietch-config" }
@@ -87,6 +89,8 @@ sietch-catalog = { path = "crates/sietch-catalog" }
 sietch-proto = { path = "crates/sietch-proto" }
 sietch-store = { path = "crates/sietch-store" }
 sietch-os = { path = "crates/sietch-os" }
+sietch-plugin = { path = "crates/sietch-plugin" }
+sietch-plugin-host = { path = "crates/sietch-plugin-host" }
 sietch-daemon = { path = "crates/sietch-daemon" }
 sietch-web = { path = "crates/sietch-web" }
 

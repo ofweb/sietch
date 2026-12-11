@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
+sietch-plugin.workspace = true
 sietch-rules.workspace = true
 sietch-sched.workspace = true
 sietch-types.workspace = true

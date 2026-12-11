@@ -130,6 +130,24 @@ pub struct AddArgs {
     /// dest sign-in` has printed it.
     #[arg(long)]
     pub token: Option<SecretRef>,
+    /// `b2`: Backblaze B2 bucket name.
+    #[arg(long)]
+    pub bucket: Option<String>,
+    /// `b2`: folder prefix inside the bucket [default: sietch].
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// `b2`: per-device application key ID (without `deleteFiles`).
+    #[arg(long)]
+    pub key_id: Option<String>,
+    /// `b2`: secret reference to the B2 application key (`keychain://...` or `op://...`).
+    #[arg(long)]
+    pub app_key: Option<SecretRef>,
+    /// `b2`: optional B2 API URL override.
+    #[arg(long)]
+    pub api_url: Option<String>,
+    /// Extra plugin setting as `key=value` (repeatable, for third-party storage plugins).
+    #[arg(long = "set", value_name = "KEY=VALUE")]
+    pub set: Vec<String>,
     /// Where this device's repository password is kept, like
     /// `op://vault/sietch-usb/password` or `env://USB_PASSWORD`
     /// [default: one derived from the device key; `sietch dest password`
@@ -182,6 +200,24 @@ pub struct SetArgs {
     /// Update `gdrive` refresh token reference.
     #[arg(long)]
     pub token: Option<SecretRef>,
+    /// Update `b2` bucket name.
+    #[arg(long)]
+    pub bucket: Option<String>,
+    /// Update `b2` folder prefix.
+    #[arg(long)]
+    pub prefix: Option<String>,
+    /// Update `b2` application key ID.
+    #[arg(long)]
+    pub key_id: Option<String>,
+    /// Update `b2` application key secret reference.
+    #[arg(long)]
+    pub app_key: Option<SecretRef>,
+    /// Update `b2` optional API URL override.
+    #[arg(long)]
+    pub api_url: Option<String>,
+    /// Extra plugin setting as `key=value` (repeatable).
+    #[arg(long = "set", value_name = "KEY=VALUE")]
+    pub set: Vec<String>,
     /// Update repository password secret reference.
     #[arg(long)]
     pub password: Option<SecretRef>,
@@ -195,7 +231,7 @@ pub struct SetArgs {
 
 impl SetArgs {
     fn settings(&self) -> BTreeMap<String, String> {
-        [
+        let mut map: BTreeMap<String, String> = [
             ("path", self.path.clone()),
             ("folder", self.folder.clone()),
             ("client_id", self.client_id.clone()),
@@ -204,10 +240,21 @@ impl SetArgs {
                 self.client_secret.as_ref().map(ToString::to_string),
             ),
             ("token", self.token.as_ref().map(ToString::to_string)),
+            ("bucket", self.bucket.clone()),
+            ("prefix", self.prefix.clone()),
+            ("key_id", self.key_id.clone()),
+            ("app_key", self.app_key.as_ref().map(ToString::to_string)),
+            ("api_url", self.api_url.clone()),
         ]
         .into_iter()
         .filter_map(|(key, value)| Some((key.to_owned(), value?)))
-        .collect()
+        .collect();
+        for pair in &self.set {
+            if let Some((k, v)) = pair.split_once('=') {
+                map.insert(k.trim().to_owned(), v.trim().to_owned());
+            }
+        }
+        map
     }
 
     fn password_change(&self) -> PasswordChange {
@@ -232,7 +279,7 @@ pub struct RmArgs {
 
 impl AddArgs {
     fn settings(&self) -> BTreeMap<String, String> {
-        [
+        let mut map: BTreeMap<String, String> = [
             ("path", self.path.clone()),
             ("folder", self.folder.clone()),
             ("client_id", self.client_id.clone()),
@@ -241,10 +288,21 @@ impl AddArgs {
                 self.client_secret.as_ref().map(ToString::to_string),
             ),
             ("token", self.token.as_ref().map(ToString::to_string)),
+            ("bucket", self.bucket.clone()),
+            ("prefix", self.prefix.clone()),
+            ("key_id", self.key_id.clone()),
+            ("app_key", self.app_key.as_ref().map(ToString::to_string)),
+            ("api_url", self.api_url.clone()),
         ]
         .into_iter()
         .filter_map(|(key, value)| Some((key.to_owned(), value?)))
-        .collect()
+        .collect();
+        for pair in &self.set {
+            if let Some((k, v)) = pair.split_once('=') {
+                map.insert(k.trim().to_owned(), v.trim().to_owned());
+            }
+        }
+        map
     }
 }
 
@@ -332,10 +390,15 @@ pub fn run(env: &Env, command: &DestCommand) -> ErResult<(), CliError> {
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                let state = match &dest.problem {
+                let mut state = match &dest.problem {
                     Some(problem) => format!("{}: {problem}", dest.state),
                     None => dest.state.clone(),
                 };
+                if dest.add_only == Some(true) {
+                    state.push_str(" (add-only)");
+                } else if let Some(warn) = &dest.add_only_warning {
+                    state.push_str(&format!(" ({warn})"));
+                }
                 table.row([dest.name.to_string(), dest.plugin.clone(), settings, state]);
             }
             print!("{}", table.render());

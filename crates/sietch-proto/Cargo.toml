@@ -14,6 +14,7 @@ ts-rs = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sietch-catalog.workspace = true
+sietch-plugin.workspace = true
 sietch-rules.workspace = true
 sietch-sched.workspace = true
 sietch-types.workspace = true
@@ -21,4 +22,4 @@ zeroize.workspace = true
 
 [features]
 # The protocol's TypeScript types for the web UI (`sietch-proto::typescript`).
-ts = ["dep:ts-rs", "sietch-types/ts", "sietch-sched/ts", "sietch-catalog/ts", "sietch-rules/ts"]
+ts = ["dep:ts-rs", "sietch-types/ts", "sietch-sched/ts", "sietch-catalog/ts", "sietch-rules/ts", "sietch-plugin/ts"]

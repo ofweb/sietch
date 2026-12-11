@@ -12,6 +12,7 @@ mod doctor_cmd;
 mod explain_cmd;
 mod files;
 mod jobs;
+mod plugin_cmd;
 mod preview_cmd;
 mod queue_cmd;
 mod receive_cmd;
@@ -105,6 +106,9 @@ enum Command {
     Ui(ui_cmd::UiArgs),
     /// Check system health and print redacted diagnostics.
     Doctor(doctor_cmd::DoctorArgs),
+    /// Manage shipped and third-party WASM plugins and capability grants.
+    #[command(subcommand)]
+    Plugin(plugin_cmd::PluginCommand),
     /// Manage the OS credential store, password managers, and test secret
     /// references.
     #[command(subcommand)]
@@ -153,6 +157,7 @@ impl Command {
             Self::Config(command) => command.request()?,
             Self::Ui(args) => args.request(),
             Self::Doctor(args) => args.request(),
+            Self::Plugin(command) => command.request(),
             Self::Secrets(command) => command.request(),
             Self::Inbox(args) => args.request(),
             Self::Plans(command) => command.request(),
@@ -259,6 +264,7 @@ fn run(cli: Cli) -> ErResult<ExitCode, CliError> {
         Command::Config(command) => config_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Ui(args) => ui_cmd::ui(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Doctor(args) => doctor_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Plugin(command) => plugin_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Secrets(command) => secrets_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Inbox(args) => ui_cmd::inbox(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Plans(command) => ui_cmd::plans(&env, &command).map(|()| ExitCode::SUCCESS),
@@ -374,6 +380,15 @@ mod tests {
             "secrets rm 1password",
             "secrets generate repo-pw",
             "secrets recovery",
+            "plugin ls",
+            "plugin install git+https://example.com/sietch-s3#v0.1.0",
+            "plugin dev ./my-plugin",
+            "plugin enable b2 --approve",
+            "plugin disable b2",
+            "plugin update custom-s3",
+            "plugin rm custom-s3",
+            "plugin guide b2",
+            "plugin test b2",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

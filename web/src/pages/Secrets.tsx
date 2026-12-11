@@ -23,7 +23,8 @@ import {
   Skeleton,
   type Tone,
 } from "../components/ui";
-import { useAct, useSecrets } from "../queries";
+import { useAct, usePlugins, useSecrets } from "../queries";
+import { Link } from "../router";
 
 function credsTone(status: CredsStatus): Tone {
   return status === "unavailable" ? "warn" : "ok";
@@ -545,6 +546,8 @@ export function Secrets() {
         </div>
       </section>
 
+      <ThirdPartySecretProvidersSection />
+
       <Confirm
         open={removing !== null}
         title={
@@ -573,5 +576,106 @@ export function Secrets() {
           : "The provider configuration and its sealed bootstrap token will be removed from this computer."}
       </Confirm>
     </div>
+  );
+}
+
+function ThirdPartySecretProvidersSection() {
+  const plugins = usePlugins();
+  const act = useAct();
+  const [active, setActive] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+  const [vault, setVault] = useState("");
+  const thirdParty = (plugins.data?.plugins ?? []).filter(
+    (p) => !p.shipped && p.kind === "secret-provider" && p.enabled,
+  );
+
+  return (
+    <section className="card" aria-label="Password-manager plugins">
+      <div className="card-head">
+        <Icon name="code" />
+        <h2>Password-manager plugins</h2>
+        <span className="spacer" />
+        <Link to="/plugins" className="btn" data-size="small">
+          Install a plugin…
+        </Link>
+      </div>
+      <div className="card-body stack" style={{ gap: 10 }}>
+        {thirdParty.length === 0 ? (
+          <p className="small muted" style={{ margin: 0 }}>
+            Need Bitwarden, KeePass, or another secret manager? Install a sandboxed{" "}
+            <code>secret-provider</code> WASM plugin on the{" "}
+            <Link to="/plugins">Plugins</Link> page.
+          </p>
+        ) : (
+          thirdParty.map((p) => (
+            <div key={p.id} className="stack" style={{ gap: 8 }}>
+              <div className="row">
+                <strong>{p.name}</strong>
+                <Chip>{p.scheme ? `${p.scheme}://` : p.id}</Chip>
+                <span className="spacer" />
+                <Button
+                  size="small"
+                  onClick={() => setActive(active === p.id ? null : p.id)}
+                >
+                  {active === p.id ? "Close" : "Configure"}
+                </Button>
+              </div>
+              {active === p.id && (
+                <form
+                  className="form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    act.mutate(
+                      {
+                        request: "secret_setup",
+                        name: p.id,
+                        kind: p.id,
+                        token: token.trim() || null,
+                        token_ref: null,
+                        vault: vault.trim() || null,
+                        writable: false,
+                        make_default: false,
+                      },
+                      {
+                        onSuccess: () => {
+                          setToken("");
+                          setActive(null);
+                        },
+                      },
+                    );
+                  }}
+                >
+                  <Field label="Bootstrap token (optional, sealed into keychain://)">
+                    {(id) => (
+                      <input
+                        id={id}
+                        type="password"
+                        value={token}
+                        onChange={(e) => setToken(e.target.value)}
+                      />
+                    )}
+                  </Field>
+                  <Field label="Default vault (optional)">
+                    {(id) => (
+                      <input
+                        id={id}
+                        value={vault}
+                        onChange={(e) => setVault(e.target.value)}
+                      />
+                    )}
+                  </Field>
+                  {act.isError && <ErrorNotice error={act.error} />}
+                  <div className="row">
+                    <Button kind="primary" size="small" type="submit" busy={act.isPending}>
+                      Save {p.name}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </section>
   );
 }

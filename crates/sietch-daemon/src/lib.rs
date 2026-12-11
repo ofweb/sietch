@@ -12,6 +12,7 @@ mod host;
 pub mod onboarding;
 mod ops;
 mod paths;
+pub mod plugins_ops;
 mod receiving;
 mod records;
 mod runner;

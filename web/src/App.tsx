@@ -6,6 +6,7 @@ import { Secrets } from "./pages/Secrets";
 import { Inbox } from "./pages/Inbox";
 import { Overview } from "./pages/Overview";
 import { Files } from "./pages/Files";
+import { Plugins } from "./pages/Plugins";
 import { Queue } from "./pages/Queue";
 import { Rules } from "./pages/Rules";
 import { Setup } from "./pages/Setup";
@@ -35,6 +36,7 @@ export function App() {
       {page === "/devices" && <Devices />}
       {page === "/destinations" && <Destinations />}
       {page === "/secrets" && <Secrets />}
+      {page === "/plugins" && <Plugins />}
       {page === "/diagnostics" && <Diagnostics />}
       {page === "/setup" && <Setup />}
     </Layout>

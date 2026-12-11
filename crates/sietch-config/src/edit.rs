@@ -25,6 +25,8 @@ pub enum EditError {
     NoReceive(String),
     #[error("the file has no secret provider called `{0}`")]
     NoSecretProvider(String),
+    #[error("the file has no plugin called `{0}`")]
+    NoPlugin(String),
 }
 
 fn rules_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, EditError> {
@@ -556,6 +558,151 @@ pub fn update_destination(
         PasswordEdit::Set(pw) => {
             table.insert("password", value(pw.as_str()));
         }
+    }
+    Ok(doc.to_string())
+}
+
+/// Whether the file defines `[plugin.<id>]`.
+pub fn defines_plugin(text: &str, id: &str) -> bool {
+    parse(text).is_ok_and(|doc| {
+        doc.get("plugin")
+            .and_then(toml_edit::Item::as_table)
+            .is_some_and(|t| t.contains_key(id))
+    })
+}
+
+fn cap_array(items: &[sietch_plugin::CapabilityRequest]) -> Value {
+    let mut arr = Array::new();
+    for item in items {
+        let mut t = InlineTable::new();
+        t.insert("target", Value::from(item.target.as_str()));
+        t.insert("reason", Value::from(item.reason.as_str()));
+        arr.push(Value::InlineTable(t));
+    }
+    Value::Array(arr)
+}
+
+fn grants_table(grants: &sietch_plugin::Capabilities) -> Table {
+    let mut table = Table::new();
+    if !grants.http.is_empty() {
+        table.insert("http", toml_edit::Item::Value(cap_array(&grants.http)));
+    }
+    if !grants.command.is_empty() {
+        table.insert(
+            "command",
+            toml_edit::Item::Value(cap_array(&grants.command)),
+        );
+    }
+    if !grants.secrets.is_empty() {
+        table.insert(
+            "secrets",
+            toml_edit::Item::Value(cap_array(&grants.secrets)),
+        );
+    }
+    if !grants.files.is_empty() {
+        table.insert("files", toml_edit::Item::Value(cap_array(&grants.files)));
+    }
+    if let Some(sign_in) = &grants.sign_in {
+        table.insert("sign_in", value(sign_in.as_str()));
+    }
+    table
+}
+
+/// Creates or updates `[plugin.<id>]` with explicit enablement, source, and
+/// capability grants.
+pub fn upsert_plugin(
+    text: &str,
+    id: &str,
+    enabled: bool,
+    source: Option<&str>,
+    grants: &sietch_plugin::Capabilities,
+    pending_update: bool,
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let plugins = doc
+        .entry("plugin")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            toml_edit::Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or_else(|| EditError::Parse("`plugin` must be a table".to_owned()))?;
+
+    let is_new = !plugins.contains_key(id);
+    let table = plugins
+        .entry(id)
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            if is_new && !text.is_empty() && !text.ends_with("\n\n") {
+                t.decor_mut().set_prefix("\n");
+            }
+            toml_edit::Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or_else(|| EditError::Parse(format!("`plugin.{id}` must be a table")))?;
+
+    table.insert("enabled", value(enabled));
+    match source {
+        Some(src) if !src.is_empty() => {
+            table.insert("source", value(src));
+        }
+        _ => {
+            table.remove("source");
+        }
+    }
+    if pending_update {
+        table.insert("pending_update", value(true));
+    } else {
+        table.remove("pending_update");
+    }
+
+    let gt = grants_table(grants);
+    if gt.is_empty() {
+        table.remove("grants");
+    } else {
+        table.insert("grants", toml_edit::Item::Table(gt));
+    }
+    Ok(doc.to_string())
+}
+
+/// Updates only `enabled` and `pending_update` on an existing `[plugin.<id>]`.
+pub fn set_plugin_enabled(
+    text: &str,
+    id: &str,
+    enabled: bool,
+    pending_update: bool,
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let plugins = doc
+        .get_mut("plugin")
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoPlugin(id.to_owned()))?;
+    let table = plugins
+        .get_mut(id)
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoPlugin(id.to_owned()))?;
+    table.insert("enabled", value(enabled));
+    if pending_update {
+        table.insert("pending_update", value(true));
+    } else {
+        table.remove("pending_update");
+    }
+    Ok(doc.to_string())
+}
+
+/// Removes `[plugin.<id>]` from the config file.
+pub fn remove_plugin(text: &str, id: &str) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let plugins = doc
+        .get_mut("plugin")
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoPlugin(id.to_owned()))?;
+    if plugins.remove(id).is_none() {
+        return Err(EditError::NoPlugin(id.to_owned()));
+    }
+    if plugins.is_empty() {
+        doc.remove("plugin");
     }
     Ok(doc.to_string())
 }
