@@ -1,92 +1,126 @@
-/* sietch: a control-room console. Hairline amber frames, square corners,
-   condensed capitals for labels, mono for numbers. Dark is the console;
-   light is its printed manual. Ornament only where it carries state: glow
-   marks what is active, hazard stripes mark what needs action. */
+/* sietch: a control-room console. Hairline amber frames, condensed capitals
+   for labels, mono for numbers. Dark is the console; light is its printed
+   manual. Ornament only where it carries state: glow marks what is active,
+   hazard stripes mark what needs action.
+
+   One corner rule for every framed thing (PDR-0003): the top-left and
+   bottom-right corners are cut, the other two carry a bright bracket.
+   Lamps and counts are the only plain rectangles. */
 
 :root {
   color-scheme: light;
-  --bg: #efe8dc;
-  --surface: #f8f4ec;
-  --surface-2: #e9e1d3;
-  --border: rgb(160 90 20 / 30%);
-  --border-strong: #b9752f;
-  --text: #1d1611;
-  --text-2: #5e5146;
-  --text-3: #75685b;
+  --bg: #efe6d8;
+  --surface: #f9f4ec;
+  --surface-2: #eadfcd;
+  --surface-3: #dfd0b8;
+  --border: rgb(176 100 28 / 22%);
+  --border-strong: rgb(176 100 28 / 50%);
+  --text: #1f140b;
+  --text-2: #6b4318;
+  --text-3: #85592a;
   --accent: #a84c00;
   --accent-hover: #8c3f00;
-  --accent-soft: #f3dfc8;
-  --accent-text: #fff8ef;
-  --ok: #1f7a4a;
-  --ok-soft: #dcefe2;
-  --warn: #855400;
-  --warn-soft: #f5e6c4;
-  --bad: #b8160f;
-  --bad-soft: #f6d9d2;
-  --info: #255fae;
-  --info-soft: #dde7f5;
+  --accent-soft: rgb(168 76 0 / 12%);
+  --accent-text: #fffaf2;
+  --accent-fg: #9a4800;
+  --hl: #8c3a00;
+  --hl-on-fill: #ffc58a;
+  --ok: #17713f;
+  --ok-soft: rgb(23 113 63 / 11%);
+  --warn: #855300;
+  --warn-soft: rgb(133 83 0 / 13%);
+  --bad: #c0170d;
+  --bad-soft: rgb(192 23 13 / 11%);
+  --info: #00727e;
+  --info-soft: rgb(0 114 126 / 11%);
   --glow: none;
   --glow-bad: none;
-  --scan: transparent;
+  --glow-text: none;
+  --glow-lamp: none;
+  --glow-fill: none;
+  --bgfx: none;
   --shadow: none;
   --font: "Barlow", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
   --label: "Barlow Condensed", "Arial Narrow", ui-sans-serif, system-ui, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  --readout: "Share Tech Mono", var(--mono);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #070505;
-  --surface: #0d0807;
-  --surface-2: #160d0b;
-  --border: rgb(240 135 36 / 24%);
-  --border-strong: rgb(240 135 36 / 58%);
-  --text: #f4e8dc;
-  --text-2: #c2ab95;
-  --text-3: #9a8572;
-  --accent: #f08724;
-  --accent-hover: #ff9d45;
-  --accent-soft: #2c1608;
-  --accent-text: #070505;
-  --ok: #5ee39b;
-  --ok-soft: #0c2418;
-  --warn: #f0b429;
-  --warn-soft: #2a1d05;
-  --bad: #ff4a3d;
-  --bad-soft: #330806;
-  --info: #6aa6ff;
-  --info-soft: #0b1a30;
-  --glow: 0 0 10px rgb(240 135 36 / 40%);
-  --glow-bad: 0 0 12px rgb(255 74 61 / 40%);
-  --scan: rgb(255 255 255 / 1.8%);
+  --bg: #030202;
+  --surface: #0c0705;
+  --surface-2: #190d07;
+  --surface-3: #29140a;
+  --border: rgb(255 140 26 / 18%);
+  --border-strong: rgb(255 140 26 / 45%);
+  --text: #ffe7c8;
+  --text-2: #e8a85c;
+  --text-3: #b87a38;
+  --accent: #ff8c1a;
+  --accent-hover: #ffb03b;
+  --accent-soft: rgb(255 140 26 / 16%);
+  --accent-text: #030202;
+  --accent-fg: #ffa32b;
+  --hl: #ffb547;
+  --hl-on-fill: #ffe0b0;
+  --ok: #36e67a;
+  --ok-soft: rgb(54 230 122 / 12%);
+  --warn: #ffb82e;
+  --warn-soft: rgb(255 158 34 / 15%);
+  --bad: #ff4536;
+  --bad-soft: rgb(255 42 31 / 19%);
+  --info: #38d9e8;
+  --info-soft: rgb(56 217 232 / 12%);
+  --glow: inset 0 0 10px rgb(255 140 26 / 22%);
+  --glow-bad: inset 0 0 12px rgb(255 69 54 / 25%);
+  --glow-text:
+    0 0 10px color-mix(in srgb, currentColor 55%, transparent),
+    0 0 2px color-mix(in srgb, currentColor 35%, transparent);
+  --glow-lamp: 0 0 8px currentColor, 0 0 2px currentColor;
+  --glow-fill: drop-shadow(0 0 4px rgb(255 140 26 / 60%));
+  --bgfx:
+    radial-gradient(ellipse at 50% 42%, rgb(255 140 26 / 4.5%) 0%, transparent 66%),
+    repeating-linear-gradient(to bottom, transparent 0 2px, rgb(255 231 200 / 2.5%) 2px 3px);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #070505;
-    --surface: #0d0807;
-    --surface-2: #160d0b;
-    --border: rgb(240 135 36 / 24%);
-    --border-strong: rgb(240 135 36 / 58%);
-    --text: #f4e8dc;
-    --text-2: #c2ab95;
-    --text-3: #9a8572;
-    --accent: #f08724;
-    --accent-hover: #ff9d45;
-    --accent-soft: #2c1608;
-    --accent-text: #070505;
-    --ok: #5ee39b;
-    --ok-soft: #0c2418;
-    --warn: #f0b429;
-    --warn-soft: #2a1d05;
-    --bad: #ff4a3d;
-    --bad-soft: #330806;
-    --info: #6aa6ff;
-    --info-soft: #0b1a30;
-    --glow: 0 0 10px rgb(240 135 36 / 40%);
-    --glow-bad: 0 0 12px rgb(255 74 61 / 40%);
-    --scan: rgb(255 255 255 / 1.8%);
+    --bg: #030202;
+    --surface: #0c0705;
+    --surface-2: #190d07;
+    --surface-3: #29140a;
+    --border: rgb(255 140 26 / 18%);
+    --border-strong: rgb(255 140 26 / 45%);
+    --text: #ffe7c8;
+    --text-2: #e8a85c;
+    --text-3: #b87a38;
+    --accent: #ff8c1a;
+    --accent-hover: #ffb03b;
+    --accent-soft: rgb(255 140 26 / 16%);
+    --accent-text: #030202;
+    --accent-fg: #ffa32b;
+    --hl: #ffb547;
+    --hl-on-fill: #ffe0b0;
+    --ok: #36e67a;
+    --ok-soft: rgb(54 230 122 / 12%);
+    --warn: #ffb82e;
+    --warn-soft: rgb(255 158 34 / 15%);
+    --bad: #ff4536;
+    --bad-soft: rgb(255 42 31 / 19%);
+    --info: #38d9e8;
+    --info-soft: rgb(56 217 232 / 12%);
+    --glow: inset 0 0 10px rgb(255 140 26 / 22%);
+    --glow-bad: inset 0 0 12px rgb(255 69 54 / 25%);
+    --glow-text:
+      0 0 10px color-mix(in srgb, currentColor 55%, transparent),
+      0 0 2px color-mix(in srgb, currentColor 35%, transparent);
+    --glow-lamp: 0 0 8px currentColor, 0 0 2px currentColor;
+    --glow-fill: drop-shadow(0 0 4px rgb(255 140 26 / 60%));
+    --bgfx:
+      radial-gradient(ellipse at 50% 42%, rgb(255 140 26 / 4.5%) 0%, transparent 66%),
+      repeating-linear-gradient(to bottom, transparent 0 2px, rgb(255 231 200 / 2.5%) 2px 3px);
   }
 }
 
@@ -114,8 +148,9 @@ html,
 body {
   margin: 0;
   background-color: var(--bg);
-  /* Faint scanlines on the dark console; --scan is transparent in light. */
-  background-image: repeating-linear-gradient(0deg, var(--scan) 0 1px, transparent 1px 3px);
+  /* A faint phosphor bloom and scanlines on the dark console; none in light. */
+  background-image: var(--bgfx);
+  background-attachment: fixed;
   color: var(--text);
   font-family: var(--font);
   font-size: 15px;
@@ -147,6 +182,7 @@ h1 {
   line-height: 1.05;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+  text-shadow: var(--glow-text);
 }
 
 h2 {
@@ -168,6 +204,237 @@ h3 {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* The corner rule. --c is the cut, --b a bracket's arm; frames stay dim and
+   the cuts and brackets carry the bright --hl. Small things clip their own
+   corners; cards paint the cut over in the colour beneath them instead,
+   because clipping would also clip the menus that open out of them. */
+
+.btn,
+.icon-btn,
+.readout,
+.notice,
+.hazard,
+.unsaved,
+.choice,
+.menu,
+dialog,
+.plate,
+.steps li,
+.progress,
+.card {
+  --c: 7px;
+  --b: 6px;
+}
+
+.card {
+  --c: 12px;
+  --b: 10px;
+  --under: var(--bg);
+}
+
+.readout,
+.notice,
+.hazard,
+.unsaved,
+.choice,
+.menu,
+dialog {
+  --c: 9px;
+  --b: 8px;
+}
+
+.plate,
+.steps li,
+.progress,
+.btn[data-size="small"] {
+  --c: 5px;
+  --b: 5px;
+}
+
+.btn,
+.icon-btn,
+.readout,
+.notice,
+.hazard,
+.choice,
+.plate,
+.steps li,
+.progress,
+.card {
+  position: relative;
+}
+
+.btn,
+.icon-btn,
+.readout,
+.notice,
+.hazard,
+.unsaved,
+.choice,
+.menu,
+dialog,
+.plate,
+.steps li,
+.progress {
+  clip-path: polygon(
+    var(--c) 0,
+    100% 0,
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    0 100%,
+    0 var(--c)
+  );
+}
+
+.btn::before,
+.icon-btn::before,
+.readout::before,
+.notice::before,
+.hazard::before,
+.unsaved::before,
+.choice::before,
+.menu::before,
+dialog::before,
+.plate::before,
+.steps li::before,
+.progress::before,
+.btn::after,
+.icon-btn::after,
+.readout::after,
+.notice::after,
+.hazard::after,
+.unsaved::after,
+.choice::after,
+.menu::after,
+dialog::after,
+.plate::after,
+.steps li::after,
+.progress::after,
+.card::before,
+.card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.btn::before,
+.icon-btn::before,
+.readout::before,
+.notice::before,
+.hazard::before,
+.unsaved::before,
+.choice::before,
+.menu::before,
+dialog::before,
+.plate::before,
+.steps li::before,
+.progress::before {
+  background:
+    linear-gradient(
+        to bottom right,
+        transparent calc(50% - 1px),
+        var(--hl) calc(50% - 1px) calc(50% + 0.75px),
+        transparent calc(50% + 0.75px)
+      )
+      top left / var(--c) var(--c) no-repeat,
+    linear-gradient(
+        to bottom right,
+        transparent calc(50% - 1px),
+        var(--hl) calc(50% - 1px) calc(50% + 0.75px),
+        transparent calc(50% + 0.75px)
+      )
+      bottom right / var(--c) var(--c) no-repeat;
+}
+
+.btn::after,
+.icon-btn::after,
+.readout::after,
+.notice::after,
+.hazard::after,
+.unsaved::after,
+.choice::after,
+.menu::after,
+dialog::after,
+.plate::after,
+.steps li::after,
+.progress::after,
+.card::after {
+  background:
+    linear-gradient(var(--hl), var(--hl)) top right / var(--b) 1.5px no-repeat,
+    linear-gradient(var(--hl), var(--hl)) top right / 1.5px var(--b) no-repeat,
+    linear-gradient(var(--hl), var(--hl)) bottom left / var(--b) 1.5px no-repeat,
+    linear-gradient(var(--hl), var(--hl)) bottom left / 1.5px var(--b) no-repeat;
+}
+
+/* A card covers its cut corners with what lies under it, border included. */
+.card::before,
+.card::after {
+  inset: -1px;
+}
+
+.card::before {
+  background:
+    linear-gradient(
+        to bottom right,
+        var(--under) calc(50% - 1px),
+        var(--hl) calc(50% - 1px) calc(50% + 0.75px),
+        transparent calc(50% + 0.75px)
+      )
+      top left / var(--c) var(--c) no-repeat,
+    linear-gradient(
+        to top left,
+        var(--under) calc(50% - 1px),
+        var(--hl) calc(50% - 1px) calc(50% + 0.75px),
+        transparent calc(50% + 0.75px)
+      )
+      bottom right / var(--c) var(--c) no-repeat;
+}
+
+/* A card scrolling inside a dialog would scroll its corners away. */
+dialog .card::before,
+dialog .card::after {
+  display: none;
+}
+
+/* Filled shapes need a lighter highlight to show on the fill. */
+.btn[data-kind="primary"],
+.btn[data-kind="danger-solid"],
+.btn:hover:not(:disabled),
+.plate[data-fill],
+.steps li[aria-current="step"] {
+  --hl: var(--hl-on-fill);
+}
+
+/* Outlines would be clipped with the corners, so focus draws inside. */
+.btn:focus-visible,
+.icon-btn:focus-visible {
+  outline: 2px solid var(--hl);
+  outline-offset: -5px;
+}
+
+/* A plate: a short label on a solid block, the console's section marker. */
+.plate {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 3px 14px;
+  background: var(--surface-3);
+  color: var(--text);
+  font-family: var(--label);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+  --hl: var(--accent);
+}
+
+.plate[data-fill] {
+  background: var(--accent);
+  color: var(--accent-text);
+  box-shadow: var(--glow);
 }
 
 /* Layout: a sidebar on wide screens, a bottom bar on phones. */
@@ -244,12 +511,10 @@ h3 {
   margin-left: auto;
   min-width: 22px;
   padding: 0 5px;
-  border: 1px solid var(--bad);
-  background: var(--surface);
-  color: var(--bad);
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  font-weight: 500;
+  background: var(--bad);
+  color: var(--bg);
+  font-family: var(--readout);
+  font-size: 0.82rem;
   letter-spacing: 0;
   text-align: center;
   line-height: 18px;
@@ -290,18 +555,23 @@ h3 {
 
 .live::before {
   content: "";
-  width: 8px;
-  height: 8px;
-  background: var(--text-3);
+  width: 10px;
+  height: 6px;
+  border: 1px solid var(--text-3);
 }
 
 .live[data-live="live"]::before {
+  border: 0;
   background: var(--ok);
-  box-shadow: 0 0 6px var(--ok);
+  color: var(--ok);
+  box-shadow: var(--glow-lamp);
 }
 
 .live[data-live="offline"]::before {
+  border: 0;
   background: var(--bad);
+  color: var(--bad);
+  box-shadow: var(--glow-lamp);
 }
 
 .theme-switch {
@@ -388,12 +658,7 @@ h3 {
 
 .section-title {
   margin: 8px 0 -4px;
-  font-family: var(--label);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--text-3);
 }
 
 @media (max-width: 760px) {
@@ -478,6 +743,7 @@ h3 {
 .card {
   background: var(--surface);
   border: 1px solid var(--border-strong);
+  box-shadow: var(--glow);
 }
 
 .card-head {
@@ -489,25 +755,9 @@ h3 {
   border-bottom: 1px solid var(--border);
 }
 
-/* A device's name sits in an angled tab on the panel's top edge. */
-.card-head[data-tab] {
-  padding: 0 16px 0 0;
-  min-height: 36px;
-}
-
-.card-head[data-tab] > h2 {
-  align-self: stretch;
-  display: flex;
-  align-items: center;
-  padding: 4px 24px 4px 14px;
-  background: var(--surface-2);
-  color: var(--text);
-  clip-path: polygon(0 0, 100% 0, calc(100% - 12px) 100%, 0 100%);
-}
-
-.card-head[data-tab="this"] > h2 {
-  background: var(--accent);
-  color: var(--accent-text);
+/* A device's name sits on a plate; this computer's is lit. */
+.card-head > h2.plate {
+  font-size: 1.05rem;
 }
 
 /* Summary readouts: the counts before the detail. */
@@ -519,25 +769,25 @@ h3 {
 
 .readout {
   min-width: 0;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
+  padding: 8px 14px 10px;
+  border: 1px solid var(--border-strong);
   background: var(--surface);
 }
 
 .readout dt {
   font-family: var(--label);
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-size: 0.8rem;
+  letter-spacing: 0.14em;
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--text-3);
 }
 
 .readout dd {
   margin: 0;
-  font-family: var(--mono);
-  font-size: 1.6rem;
-  line-height: 1.2;
+  font-family: var(--readout);
+  font-size: 2rem;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -547,6 +797,7 @@ h3 {
 
 .readout[data-tone="bad"] dd {
   color: var(--bad);
+  text-shadow: var(--glow-text);
 }
 
 .readout[data-tone="warn"] dd {
@@ -555,26 +806,21 @@ h3 {
 
 .readout[data-tone="accent"] dd {
   color: var(--accent);
+  text-shadow: var(--glow-text);
 }
 
 /* The one place hazard stripes appear: a failure that needs action. */
 .hazard {
-  display: flex;
-  gap: 10px;
   margin-top: 6px;
-  padding: 8px 10px;
+  padding: 14px 12px 8px;
   border: 1px solid var(--bad);
-  background: var(--surface);
+  --hl: var(--bad);
+  background:
+    repeating-linear-gradient(-45deg, var(--bad) 0 6px, var(--bg) 6px 12px) top / 100% 6px no-repeat,
+    var(--bad-soft);
   box-shadow: var(--glow-bad);
   font-size: 0.88rem;
   overflow-wrap: anywhere;
-}
-
-.hazard::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  background: repeating-linear-gradient(-45deg, var(--bad) 0 4px, transparent 4px 8px);
 }
 
 .list > li[data-failed] {
@@ -684,14 +930,16 @@ h3 {
 .chip::before {
   content: "";
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 6px;
   background: currentColor;
+  box-shadow: var(--glow-lamp);
 }
 
 .chip:not([data-tone])::before {
   background: none;
   border: 1px solid currentColor;
+  box-shadow: none;
 }
 
 a.chip:hover {
@@ -710,7 +958,7 @@ a.chip:hover {
   border: 1px solid var(--border-strong);
   border-radius: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-fg);
   font-family: var(--label);
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -737,6 +985,7 @@ a.chip:hover {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-text);
+  box-shadow: var(--glow);
 }
 
 .btn[data-kind="primary"]:hover:not(:disabled) {
@@ -745,15 +994,16 @@ a.chip:hover {
 }
 
 .btn[data-kind="danger"] {
+  --hl: var(--bad);
   color: var(--bad);
-  border-color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 60%, transparent);
 }
 
 .btn[data-kind="danger"]:hover:not(:disabled) {
+  --hl: var(--hl-on-fill);
   background: var(--bad);
   border-color: var(--bad);
   color: var(--bg);
-  box-shadow: var(--glow-bad);
 }
 
 .btn[data-kind="danger-solid"] {
@@ -763,6 +1013,7 @@ a.chip:hover {
 }
 
 .btn[data-kind="ghost"] {
+  --hl: transparent;
   border-color: transparent;
   background: transparent;
   color: var(--text-2);
@@ -775,12 +1026,14 @@ a.chip:hover {
 }
 
 .icon-btn {
+  --c: 6px;
+  --b: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 0;
   background: transparent;
   color: var(--text-2);
@@ -805,11 +1058,12 @@ a.chip:hover {
 /* Notices, empty and loading states. */
 
 .notice {
+  --hl: var(--info);
   display: flex;
   gap: 12px;
   align-items: flex-start;
   padding: 10px 14px;
-  border: 1px solid var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 60%, transparent);
   background: var(--info-soft);
   color: var(--text);
 }
@@ -822,13 +1076,14 @@ a.chip:hover {
   color: var(--info);
 }
 
+/* A striped top edge: this needs doing something about. */
 .notice[data-tone="bad"] {
+  --hl: var(--bad);
   border-color: var(--bad);
   box-shadow: var(--glow-bad);
-  /* A striped edge: this needs doing something about. */
-  padding-left: 28px;
+  padding-top: 16px;
   background:
-    repeating-linear-gradient(-45deg, var(--bad) 0 4px, transparent 4px 8px) left / 14px 100% no-repeat,
+    repeating-linear-gradient(-45deg, var(--bad) 0 6px, var(--bg) 6px 12px) top / 100% 6px no-repeat,
     var(--bad-soft);
 }
 
@@ -837,8 +1092,13 @@ a.chip:hover {
 }
 
 .notice[data-tone="warn"] {
+  --hl: var(--warn);
   border-color: var(--warn);
-  background: var(--warn-soft);
+  padding-top: 16px;
+  background:
+    repeating-linear-gradient(-45deg, var(--warn) 0 6px, var(--bg) 6px 12px) top / 100% 6px
+      no-repeat,
+    var(--warn-soft);
 }
 
 .notice[data-tone="warn"] > svg {
@@ -893,30 +1153,93 @@ a.chip:hover {
   }
 }
 
+/* Busy: four cut-corner blocks, the lit one stepping round the square. */
+.chase {
+  display: inline-grid;
+  grid-template-columns: 6px 6px;
+  gap: 2px;
+  flex: none;
+}
+
+.chase > i {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  opacity: 0.22;
+  clip-path: polygon(2px 0, 100% 0, 100% 4px, 4px 100%, 0 100%, 0 2px);
+  animation: chase 0.64s steps(1) infinite;
+}
+
+/* Clockwise: top left, top right, bottom right, bottom left. */
+.chase > i:nth-child(2) {
+  animation-delay: -0.48s;
+}
+
+.chase > i:nth-child(4) {
+  animation-delay: -0.32s;
+}
+
+.chase > i:nth-child(3) {
+  animation-delay: -0.16s;
+}
+
+@keyframes chase {
+  0% {
+    opacity: 1;
+  }
+
+  25% {
+    opacity: 0.22;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton,
-  .progress > span {
+  .progress > span,
+  .chase > i {
     animation: none;
+  }
+
+  .chase > i:first-child {
+    opacity: 1;
   }
 }
 
 /* Progress. */
 
+.transfer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
 .progress {
-  height: 16px;
-  padding: 2px;
+  flex: 1;
+  height: 18px;
+  padding: 2px 6px;
   border: 1px solid var(--border-strong);
   overflow: hidden;
 }
 
+/* Segments are cut-corner blocks. The mask sits on the inner layer so the
+   glow, a filter on the outer one, follows their shape. It sweeps because
+   the total isn't known. */
 .progress > span {
   display: block;
   height: 100%;
   width: 35%;
-  /* Segmented like a readout; it sweeps because the total isn't known. */
-  background: repeating-linear-gradient(90deg, var(--accent) 0 6px, transparent 6px 8px);
-  box-shadow: var(--glow);
+  filter: var(--glow-fill);
   animation: indeterminate 1.8s steps(24) infinite;
+}
+
+.progress > span::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' viewBox='0 0 8 12' preserveAspectRatio='none'%3E%3Cpath d='M2 0H6V10L4 12H0V2Z'/%3E%3C/svg%3E")
+    0 0 / 8px 100% repeat-x;
 }
 
 @keyframes indeterminate {
@@ -944,7 +1267,7 @@ a.chip:hover {
   padding: 4px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+  box-shadow: var(--glow);
 }
 
 .menu [role="menuitem"],
@@ -997,11 +1320,11 @@ dialog {
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--glow), 0 16px 48px rgb(0 0 0 / 30%);
+  box-shadow: var(--glow);
 }
 
 dialog::backdrop {
-  background: rgb(7 5 5 / 60%);
+  background: rgb(3 2 2 / 65%);
 }
 
 .dialog-body {
@@ -1050,17 +1373,54 @@ textarea {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--border-strong);
-  border-radius: 0;
   background: var(--bg);
   color: var(--text);
   font: inherit;
+  caret-color: var(--accent);
 }
 
+/* Fields follow the corner rule too. Inputs can't hold pseudo-elements, so
+   the cuts and brackets are background layers. */
+input[type="text"],
+input:not([type]),
 input[type="password"],
 input[type="url"],
 input[type="email"],
-input[type="number"] {
+input[type="number"],
+input[type="search"],
+select,
+textarea {
+  --c: 7px;
+  --b: 6px;
   border-radius: 0;
+  clip-path: polygon(
+    var(--c) 0,
+    100% 0,
+    100% calc(100% - var(--c)),
+    calc(100% - var(--c)) 100%,
+    0 100%,
+    0 var(--c)
+  );
+  background:
+    linear-gradient(
+        to bottom right,
+        transparent calc(50% - 1px),
+        var(--hl) calc(50% - 1px) calc(50% + 0.75px),
+        transparent calc(50% + 0.75px)
+      )
+      top left / var(--c) var(--c) no-repeat border-box,
+    linear-gradient(
+        to bottom right,
+        transparent calc(50% - 1px),
+        var(--hl) calc(50% - 1px) calc(50% + 0.75px),
+        transparent calc(50% + 0.75px)
+      )
+      bottom right / var(--c) var(--c) no-repeat border-box,
+    linear-gradient(var(--hl), var(--hl)) top right / var(--b) 1.5px no-repeat border-box,
+    linear-gradient(var(--hl), var(--hl)) top right / 1.5px var(--b) no-repeat border-box,
+    linear-gradient(var(--hl), var(--hl)) bottom left / var(--b) 1.5px no-repeat border-box,
+    linear-gradient(var(--hl), var(--hl)) bottom left / 1.5px var(--b) no-repeat border-box,
+    var(--bg);
 }
 
 input:focus-visible,
@@ -1068,7 +1428,9 @@ select:focus-visible,
 textarea:focus-visible {
   outline: 0;
   border-color: var(--accent);
-  box-shadow: var(--glow), 0 0 0 1px var(--accent);
+  box-shadow:
+    var(--glow),
+    inset 0 0 0 1px var(--accent);
 }
 
 textarea {
@@ -1095,7 +1457,7 @@ fieldset {
   gap: 10px;
   align-items: flex-start;
   padding: 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   background: var(--surface);
   cursor: pointer;
 }
@@ -1120,6 +1482,11 @@ fieldset {
   border-color: var(--accent);
   background: var(--accent-soft);
   box-shadow: var(--glow);
+}
+
+.choice:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -5px;
 }
 
 .choice input {

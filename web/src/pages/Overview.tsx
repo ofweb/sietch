@@ -11,6 +11,7 @@ import {
   Notice,
   PageHead,
   Skeleton,
+  Transfer,
   type Tone,
 } from "../components/ui";
 import { absolute, bytes, count, nextRun, relative, waitingBecause } from "../format";
@@ -34,9 +35,7 @@ function Progress({ job }: { job: JobView }) {
   const progress = job.progress;
   return (
     <div className="stack" style={{ gap: 4, width: "100%" }}>
-      <div className="progress" aria-label="Backing up">
-        <span />
-      </div>
+      <Transfer label="Backing up" />
       <span className="item-sub">
         {progress
           ? `${count(progress.files_read, "file")} · ${bytes(progress.bytes_read)} read`
@@ -112,8 +111,10 @@ function DeviceCard({ device, held }: { device: DeviceView; held: Map<string, nu
   const now = status.data?.now;
   return (
     <section className="card" aria-label={device.device} data-testid={`device-${device.device}`}>
-      <div className="card-head" data-tab={device.this ? "this" : "other"}>
-        <h2>{device.device}</h2>
+      <div className="card-head">
+        <h2 className="plate" data-fill={device.this ? "" : undefined}>
+          {device.device}
+        </h2>
         {device.this ? (
           <Chip tone="accent">This computer</Chip>
         ) : device.seen_at && now ? (
