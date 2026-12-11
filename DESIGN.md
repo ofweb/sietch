@@ -869,21 +869,28 @@ devices sealed to it ([ADR 0011](docs/adr/0011-devices-and-read-keys.md)).
 Losing it without a copy of the passwords (`sietch dest password`) loses
 the device's backups.
 
-### 1Password
+### Native credential store and 1Password
 
-- A dedicated **`sietch` vault** and a **1Password service account** with
-  read access to that vault only. This works headless at 3 a.m.; desktop-app
-  unlock doesn't.
-- The service account token is the one bootstrap secret. It is stored with
-  `systemd-creds encrypt` (TPM-bound where available) and loaded through
-  `LoadCredentialEncrypted=` / `ImportCredential=` in the unit.
-- Implementation: `op read` with `OP_SERVICE_ACCOUNT_TOKEN`. Later, possibly the
-  1Password SDK.
-- Setup: generate repository passwords and **write them into the vault**
-  (`op item create`). Then the recovery kit is simply "it's in 1Password,
-  vault `sietch`" plus a printable copy of the destinations.
+- **Native OS credential store** (`systemd-creds --user` on Linux; OS keychains
+  in M13) stays built in, never a plugin. It seals plugin bootstrap secrets on
+  the machine (such as a 1Password service account token) without writing
+  plaintext to disk, and serves as an optional local store on computers without
+  a password manager.
+- **User control over secret placement:** users choose where backup and
+  destination secrets live. Someone using 1Password can keep every destination
+  secret in 1Password and store only the 1Password service account token in the
+  OS credential store.
+- **Read-only and writable password managers are both first-class.** A
+  read-only 1Password service account scoped to a dedicated `sietch` vault is
+  safest for an always-on daemon. When a provider is read-only, onboarding
+  shows newly created secrets once to copy into the vault, takes the `op://`
+  reference, and verifies it live. When a provider supports writing (`store`)
+  and has write permission, sietch can save new secrets directly.
+- **No hand-edited systemd units:** sietch seals the bootstrap token into the
+  OS credential store through the UI or CLI, passes it to the `1password`
+  plugin at runtime, and verifies `op` availability and vault access live.
 - Family computers without 1Password get their secrets through the invite,
-  stored in the OS keychain (`systemd-creds` on Linux servers).
+  stored in the native OS credential store.
 
 ---
 
@@ -902,8 +909,10 @@ API grows. Shipped plugins can be turned off but not removed.
 - **Each call runs in a fresh instance**, with its own data folder, limits on
   memory and time (wasmtime epochs), and nothing else.
 - **A manifest** (`sietch-plugin.toml`) names the plugin's identity, its
-  kinds, settings (a JSON Schema subset, with `secret` fields), and
-  capabilities, each with a reason shown when you install it.
+  kinds, settings (a JSON Schema subset, with `secret` and bootstrap-secret
+  fields), prerequisites (such as required CLI binaries on the daemon's
+  `PATH`), an embedded Markdown setup guide, and capabilities, each with a
+  reason shown when you enable or install it.
 - **Sources**: shipped; a git URL pinned to a commit (built offline); a local
   folder for development (`sietch plugin dev ./x`, rebuilt on change).
   Updates are never automatic, and new capabilities need consent again.
@@ -938,17 +947,29 @@ The host provides these interfaces, each one filtered by the plugin's grants:
 | `command` | Runs a program **named in the manifest** (e.g. `op`, `bw`, `icloudpd`) with arguments the plugin gives, and returns its output. The plugin itself never starts processes; the host does it for it. Its effect is opaque, and this is said at install. Many password managers and photo tools are only CLIs, which is why this exists. |
 | `secrets` | Resolves only the granted secret refs. |
 | `files` | Read or write only a granted folder (e.g. an ingest's destination). |
-| `sign-in` | Runs an interactive sign-in (e.g. Google's OAuth) in the browser for the plugin and stores the resulting token as a secret. |
+| `sign-in` | Runs an interactive sign-in (e.g. Google's OAuth) in the browser or CLI for the plugin and hands the resulting token to onboarding so the user can store or verify it. |
 | `log`, `kv` | Logging and per-plugin state; always available. |
+
+**Host-captured redacted diagnostics:** every host capability (`command`,
+`http`, `sign-in`) records its execution trace (program or URL, exit or HTTP
+status, full stderr or error body, duration, and resolved secret byte length)
+and scrubs resolved secret values before returning diagnostics to the UI and
+CLI. Rich debug output comes from the host for every plugin automatically.
+
+**Self-onboarding plugins:** every `secret-provider` and `storage` plugin
+exposes the same onboarding building blocks — its embedded Markdown setup
+guide, prerequisite checks, declarative settings and bootstrap-secret fields,
+live `health()` and reference tests, and optional `sign-in`. The UI and CLI
+onboard shipped and third-party plugins through one flow.
 
 Pure, native parts stay native: the `env://`, `file://`, `systemd-creds://` and
 OS keychain secret refs, and desktop notifications.
 
-**Until the plugin host lands (M12)**, 1Password and ntfy are compiled in
-behind the same Rust interface the WASM adapter implements. Then they move
-into shipped plugins, without config changes. The `local` storage plugin is
-native the same way; whether it moves into WASM is decided by measuring
-throughput then. No remote storage provider is compiled in meanwhile.
+**Until the plugin host lands (M12)**, 1Password, `gdrive` and ntfy are
+compiled in behind the same Rust interfaces the WASM adapter implements. Then
+they move into shipped plugins, without config changes. The `local` storage
+plugin is native the same way; whether it moves into WASM is decided by
+measuring throughput then.
 
 ---
 
@@ -1005,11 +1026,12 @@ Every destination is a storage plugin
   ([ADR 0012](docs/adr/0012-google-drive.md)). OAuth with access only to the
   files sietch creates (`drive.file`), 128 MiB packs so a repository is few
   files, uploads that stop at Drive's 750 GB daily limit and pick up where
-  they left off on the next run, and deletes that go to the trash. The user
-  brings their own OAuth client; `sietch dest sign-in` prints a refresh token
-  for them to keep in their secret store, and the config holds only its
-  reference. A plugin once the plugin host lands; no add-only keys, so not a
-  defence against ransomware. Setup: [docs/google-drive.md](docs/google-drive.md).
+  they left off on the next run, and deletes that go to the trash. Each user
+  brings their own Desktop OAuth client (sietch does not ship a shared client);
+  onboarding embeds [docs/google-drive.md](docs/google-drive.md) directly, runs
+  sign-in inside the UI or CLI, and lets the user store or verify the refresh
+  token reference in their chosen secret store. A plugin once the plugin host
+  lands; no add-only keys, so not a defence against ransomware.
 - **Others** as plugins (S3, SFTP, WebDAV, ...); an rclone plugin, with the
   `command` capability, reaches anything rclone supports.
 - **Mirrors** (plain browsable files, later) may come back as a destination
@@ -1031,6 +1053,41 @@ the same "add a destination" flow.
 - **Actions**: check now, and remove the destination, which is refused while
   a plan or namespace uses it.
 - CLI equivalents: `sietch dest ls|add|init|check|rm`.
+
+---
+
+## Onboarding (Linux first)
+
+The person setting up a household is assumed to be technically capable, so
+onboarding aims for zero yak-shaving and full transparency rather than hiding
+how things work. Every UI setup step has a matching CLI command on the same
+protocol. Linux comes first; macOS and Windows follow in M13.
+
+1. **One-command entry (`download → running daemon`):** running `sietch ui` or
+   `sietch setup` on a fresh machine detects whether the systemd user daemon is
+   installed and running. If not, it shows the exact steps (write units,
+   `daemon-reload`, enable socket and service, optional `loginctl
+   enable-linger`), runs them with confirmation while printing full output, and
+   opens the browser straight into setup.
+2. **Secret providers:** the native OS credential store (`systemd-creds --user`
+   on Linux) works immediately. Users can enable a shipped password-manager
+   plugin (starting with 1Password) or install a third-party plugin right in
+   setup, seal its bootstrap token into the OS credential store, check
+   prerequisites (such as `op` on the daemon's `PATH`), and run live `health()`
+   and secret-reference tests before continuing.
+3. **Destinations and in-flow sign-in:** each storage plugin renders its
+   embedded setup guide inline (for `gdrive`, [docs/google-drive.md](docs/google-drive.md)),
+   verifies secret references live, runs interactive sign-in right inside the UI
+   or CLI, lets the user store new tokens in their chosen secret store (auto-save
+   when writable, copy + live-verify when read-only), and creates the
+   repository.
+4. **First plan, recovery check, and first backup:** add a plan, review a
+   recovery summary showing where each recovery-critical secret lives (flagging
+   any kept only on this computer), and run and verify the first backup.
+5. **Diagnostics everywhere:** every setup step, health check, and system check
+   (`doctor`) exposes an expandable debug log and a copyable redacted
+   diagnostic report (commands, endpoints, exit/HTTP status, full stderr/error
+   bodies, timings, resolved secret byte lengths — never secret values).
 
 ---
 
@@ -1097,9 +1154,9 @@ See [ROADMAP.md](ROADMAP.md).
 
 ## Open questions
 
-- **Google Drive sign-in from the web UI**: `sietch dest sign-in` runs on the
-  computer being signed in, since Google redirects to `127.0.0.1`; how the
-  web UI does it from another computer is open.
+- **Google Drive sign-in from another computer**: sign-in runs in the UI or CLI
+  on the computer being signed in, since Google redirects to `127.0.0.1`; how
+  to sign in another computer remotely over Tailscale is open.
 - **Storage plugin throughput**: pack files stream through WASM; measure it
   when the plugin host is built.
 - **Windows paths in practice**: UNC paths, other drives, and long paths.
@@ -1174,3 +1231,4 @@ See [ROADMAP.md](ROADMAP.md).
 | 2026-12-08 | M8 is done. M9: a run that changed or lost at least half its plan's files (and at least 20; `[safety]`) is held, as a shared row in the same record as the run; cleanup keeps every snapshot before an unreleased held run, and only its device releases it. Alerts are shared rows, one per kind and subject, counted and resolved; the inbox is built from them. Each device checks its own repositories weekly; desktop notifications go out on every computer for alerts that are new or came back; plans can ping a healthchecks URL. Records move to schema 3. See [ADR 0017](docs/adr/0017-held-runs-and-alerts.md). |
 | 2026-12-10 | The binary reports errors with `er` instead of `exn`: the same tree of causes under a typed top error, with shorter context calls and source locations. Libraries keep `thiserror`; what people see is unchanged. See the amendment to [ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md). |
 | 2026-12-10 | sietch is public and licensed AGPL-3.0-or-later: anyone may use, change and share it, and a changed version others use, over the network included, must come with its source. Every dependency is under a permissive licence that allows this. |
+| 2026-12-11 | Onboarding and self-onboarding plugins (Linux first): target a technically capable person setting up the household, UI-first with full CLI parity. The native OS credential store (`systemd-creds --user` on Linux) stays native for plugin bootstrap tokens and optional local secrets, while users control where backup secrets live (e.g. everything in 1Password, only its login in the OS store). Both `secret-provider` and `storage` plugins ship embedded Markdown setup guides, prerequisite checks, live health/ref tests, and optional `sign-in`, with host-captured redacted debug logs everywhere. One entry command bootstraps the systemd daemon with confirmation and opens setup; onboarding finishes with a recovery summary. Sietch will not ship its own Google OAuth client; onboarding embeds [docs/google-drive.md](docs/google-drive.md) instead (amending [ADR 0012](docs/adr/0012-google-drive.md)). |

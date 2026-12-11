@@ -10,8 +10,9 @@ in sietch's config (once), and a sign-in on each computer.
 
 ## 1. An OAuth client of your own
 
-sietch signs in to Google as an app. Until sietch ships its own, that app is
-yours, in a Google Cloud project only you use. It costs nothing.
+sietch signs in to Google as an app. Each user creates their own Desktop app
+in a Google Cloud project only they use, so there is no shared API quota or
+central dependency. It costs nothing.
 
 1. Open <https://console.cloud.google.com/> and create a project, for
    example `sietch`.

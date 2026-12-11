@@ -51,14 +51,25 @@ and finds what tests miss, but no milestone depends on it.
 The milestones after the web UI each bring their own screens, mocked up
 first and reviewed as screenshots in the pull request.
 
-- **M12: Plugins and remote storage.** The WASM plugin host, the SDK, a
-  template and a test host; the `storage` world and the B2 plugin with
-  add-only keys per device; 1Password and ntfy become shipped plugins;
-  `local` is measured as WASM and moved if it keeps up.
+- **M12: Plugins, onboarding, and remote storage.** The WASM plugin host, the
+  SDK, a template and a test host; the `storage` world (B2 with add-only keys
+  per device, `gdrive` moved into a shipped plugin, `local` measured and moved
+  if it keeps up) and the `secret-provider` world (1Password as a shipped
+  plugin, third-party password managers supported), plus `ntfy`. Native Linux
+  OS credential storage (`systemd-creds --user`) for plugin bootstrap tokens
+  and optional local secrets, with explicit user control over where backup
+  secrets live. Self-onboarding plugins (embedded Markdown setup guides such as
+  [docs/google-drive.md](docs/google-drive.md), prerequisite checks, live
+  health and reference tests, in-flow sign-in) and full Linux download-to-done
+  onboarding across the web UI and CLI (daemon bootstrap with confirmation,
+  secret provider and destination setup, recovery summary, and host-captured
+  redacted debug logs).
   *Done when:* the M2–M9 end-to-end tests pass with a B2 destination against
   a fake B2 server; a device's add-only key can't delete; plugins only reach
-  the hosts and secrets they were granted; and the real-B2 smoke test passes
-  when a key is configured.
+  the hosts and secrets they were granted; Playwright and CLI end-to-end tests
+  cover fresh-machine onboarding with a password-manager plugin, Google Drive
+  in-flow sign-in, redacted diagnostics on failure, and recovery summary; and
+  the real-B2 smoke test passes when a key is configured.
 - **M13: macOS and Windows.** Portable paths and case-insensitive matching
   ([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)), the
   daemon as a launchd agent and a Windows service, the OS keychains, power

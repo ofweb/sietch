@@ -67,11 +67,12 @@ build on it, but it doesn't fit:
      their password manager, and `token` in the config is a secret
      reference to it, like every other secret (sietch writes none).
    - A grant without `drive.file` is refused.
-8. **The OAuth client is the person's own**, for now: a Desktop app client
+8. **The OAuth client is always the user's own**: a Desktop app client
    in their own Google Cloud project, as `client_id` and `client_secret` (a
    secret reference). `drive.file` makes files visible per client, so every
-   device of a setup uses the same client. Shipping sietch's own client
-   comes later.
+   device of a setup uses the same client. Sietch will not ship a shared OAuth
+   client (amended 2026-12-11); onboarding embeds `docs/google-drive.md`
+   directly.
 9. **Secrets reach workers** like the repository password: the daemon
    resolves the storage's secret references, and sends them to the worker
    over its stdin.
