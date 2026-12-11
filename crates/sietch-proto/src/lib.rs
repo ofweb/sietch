@@ -10,6 +10,7 @@
 mod catalog;
 mod changes;
 mod devices;
+mod doctor;
 mod inbox;
 mod receiving;
 mod results;
@@ -30,6 +31,10 @@ pub use catalog::{
 };
 pub use changes::Change;
 pub use devices::{ConfigFileView, ConfigView, DeviceView, DevicesView};
+pub use doctor::{
+    ConfigHealth, CredsHealth, CredsStatus, DaemonHealth, DoctorView, SystemdHealth, ToolCheck,
+    UnitState, format_uptime, redact_home,
+};
 pub use inbox::{Alert, AlertKind, InboxItem, InboxView};
 pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};
 pub use results::{
@@ -316,6 +321,8 @@ pub enum Request {
     /// A link that signs a browser in to the web UI, once, for a few
     /// minutes.
     UiLink,
+    /// System health and redacted diagnostics as seen by the daemon.
+    Doctor,
 }
 
 impl Request {
@@ -362,6 +369,7 @@ impl Request {
         "receive_remove",
         "inbox",
         "ui_link",
+        "doctor",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -405,6 +413,7 @@ impl Request {
             Self::ReceiveRemove { .. } => "receive_remove",
             Self::Inbox => "inbox",
             Self::UiLink => "ui_link",
+            Self::Doctor => "doctor",
         }
     }
 }
@@ -505,6 +514,7 @@ pub enum Response {
     UiLink {
         url: String,
     },
+    Doctor(DoctorView),
     Ok,
 }
 

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use sietch_catalog::FileKind;
 use sietch_config::Loaded;
@@ -149,6 +150,7 @@ pub struct Core<H: Host, R: Runner> {
     /// What the web UI's event socket sends.
     changes: broadcast::Sender<Change>,
     ui: Option<Arc<UiAuth>>,
+    started_at: Instant,
 }
 
 impl<H: Host, R: Runner> Core<H, R> {
@@ -191,6 +193,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             records: RecordsState::default(),
             changes: broadcast::channel(256).0,
             ui: None,
+            started_at: Instant::now(),
         };
         core.refresh_config();
         core.start_records(Vec::new());
@@ -1285,7 +1288,38 @@ impl<H: Host, R: Runner> Core<H, R> {
                 let ui = self.ui.as_ref().ok_or_else(|| {
                     Failure::new("the web UI isn't running; the daemon's log says why")
                 })?;
-                Ok(Some(Response::UiLink { url: ui.link()? }))
+                let landing = if self.config.problem.is_none()
+                    && self.config.loaded.as_ref().is_none_or(|loaded| {
+                        loaded.config.destination.is_empty() && loaded.config.plan.is_empty()
+                    }) {
+                    crate::web::Landing::Setup
+                } else {
+                    crate::web::Landing::Home
+                };
+                Ok(Some(Response::UiLink {
+                    url: ui.link(landing)?,
+                }))
+            }
+            Request::Doctor => {
+                let now = self.host.now();
+                let uptime_secs = self.started_at.elapsed().as_secs();
+                let pid = std::process::id();
+                let loaded = self.config.loaded.clone();
+                let config_problem = self.config.problem.clone();
+                self.off_core(reply, move |paths| {
+                    let daemon = sietch_proto::DaemonHealth::Reachable {
+                        socket: paths.socket.to_string_lossy().into_owned(),
+                        uptime_secs,
+                        pid,
+                    };
+                    Ok(Response::Doctor(crate::doctor::collect(
+                        paths,
+                        daemon,
+                        loaded.as_deref(),
+                        config_problem,
+                        now,
+                    )))
+                })
             }
         }
     }
@@ -1484,6 +1518,7 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::ReceiveAdd { .. }
         | Request::ReceiveRemove { .. }
         | Request::Inbox
-        | Request::UiLink => &[],
+        | Request::UiLink
+        | Request::Doctor => &[],
     }
 }

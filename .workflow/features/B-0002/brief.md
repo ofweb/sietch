@@ -67,7 +67,6 @@ Acceptance:
 
 - [Onboarding and plugins](../../direction/onboarding-and-plugins.md)
 - [PDR-0002: Secret store control and redacted diagnostics](../../decisions/pdr/0002-secret-store-control-and-redacted-diagnostics.md)
-- [B-0001: Linux daemon bootstrap and diagnostics](../B-0001/brief.md)
 - [B-0003: Guided destination onboarding](../B-0003/brief.md)
 - [B-0004: WASM plugin host, B2, and third-party plugins](../B-0004/brief.md)
 - [ADR-0018: Use secrecy for all in-memory secrets](../../decisions/adr/0018-secrecy-for-all-secrets.md)

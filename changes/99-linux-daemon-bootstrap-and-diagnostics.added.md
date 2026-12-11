@@ -1,0 +1,1 @@
+Added one-step Linux daemon installation (`sietch daemon install` with desktop menu entry, SVG icon, and `--no-start`), `sietch daemon start|stop|restart|status|logs`, smart `sietch ui` daemon bootstrap with `/setup` first-run routing and failure notifications, and `sietch doctor` plus the web UI Diagnostics page with redacted copyable Markdown reports.

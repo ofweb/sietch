@@ -1,20 +1,12 @@
 # Backlog
 
-## B-0001: Linux daemon bootstrap, desktop menu entry, and diagnostics
-
-- Status: Ready for Shape
-- Value: Lets Linux users install once, launch Sietch from the application menu or CLI without manual systemd steps, and diagnose service or environment issues with redacted logs.
-- Direction: [Onboarding and plugins](direction/onboarding-and-plugins.md)
-- Feature Brief: [B-0001 brief](features/B-0001/brief.md)
-- Relationships: Entry point for [B-0002](features/B-0002/brief.md) and [B-0003](features/B-0003/brief.md).
-
 ## B-0002: Native OS credential store and secret-provider onboarding
 
 - Status: Ready for Shape
 - Value: Seals plugin bootstrap and optional local secrets in Linux `systemd-creds --user` at runtime, supports multiple password managers in UI and CLI, and verifies access with redacted diagnostics.
 - Direction: [Onboarding and plugins](direction/onboarding-and-plugins.md)
 - Feature Brief: [B-0002 brief](features/B-0002/brief.md)
-- Relationships: Builds on [B-0001](features/B-0001/brief.md); feeds secret selection in [B-0003](features/B-0003/brief.md) and plugins in [B-0004](features/B-0004/brief.md).
+- Relationships: Feeds secret selection in [B-0003](features/B-0003/brief.md) and plugins in [B-0004](features/B-0004/brief.md).
 
 ## B-0003: Guided destination onboarding, Google Drive sign-in, and recovery summary
 

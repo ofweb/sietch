@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Sietch
+Comment=Encrypted household backups
+Exec=/usr/bin/sietch ui --yes
+Icon=sietch
+Terminal=false
+Categories=Utility;Archiving;System;
+StartupNotify=false

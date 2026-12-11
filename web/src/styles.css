@@ -1403,3 +1403,21 @@ table.changes thead th {
   color: var(--text-2);
   font-style: italic;
 }
+
+.source-link[aria-current="page"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.diagnostic-pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}

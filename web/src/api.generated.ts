@@ -71,6 +71,8 @@ path: string, text: string,
  */
 edited_at?: UnixTime | null, };
 
+export type ConfigHealth = { "status": "unconfigured", path: string, } | { "status": "valid", path: string, destinations: number, plans: number, } | { "status": "invalid", path: string, problem: Failure, };
+
 export type ConfigText = { 
 /**
  * Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
@@ -86,6 +88,12 @@ home: string,
  * `sietch.toml` first, then `conf.d/` by name.
  */
 files: Array<ConfigFileView>, };
+
+export type CredsHealth = { backend: string, status: CredsStatus, detail: string, stderr?: string | null, };
+
+export type CredsStatus = "tpm2_and_host" | "host_key_only" | "unavailable";
+
+export type DaemonHealth = { "status": "reachable", socket: string, uptime_secs: number, pid: number, } | { "status": "unreachable", socket: string, problem: string, };
 
 export type DestinationId = string;
 
@@ -175,6 +183,12 @@ export type DevicesView = { now: UnixTime, devices: Array<DeviceView>,
 invited?: Array<DeviceId>, };
 
 export type Difference = "added" | "removed" | "changed";
+
+export type DoctorView = { checked_at: UnixTime, binary_path: string, version: string, daemon: DaemonHealth, systemd: SystemdHealth, config: ConfigHealth, credentials: CredsHealth, tools: Array<ToolCheck>, 
+/**
+ * Copyable, redacted Markdown rendering of this report.
+ */
+markdown: string, };
 
 export type DumpFormat = "auto" | "raw" | "zip" | "tar";
 
@@ -568,7 +582,7 @@ match: MatcherSpec,
  * The folder here that takes the place of the one the match starts
  * from: absolute, or below `~/`.
  */
-into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" };
+into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" };
 
 export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
 /**
@@ -583,7 +597,7 @@ problems?: Array<Failure>, } | { "response": "synced", destinations: Array<Desti
 /**
  * Where the repository is, for `restic -r`.
  */
-location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "ok" };
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "ok" };
 
 export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
 
@@ -704,6 +718,12 @@ stale?: boolean, paused: boolean, conditions: Conditions, plans: Array<PlanView>
  */
 config_problem?: Failure | null, };
 
+export type SystemdHealth = { 
+/**
+ * Whether `systemctl --user` is available on this host.
+ */
+available: boolean, service_state: UnitState, socket_state: UnitState, unit_exec_start?: string | null, exec_start_matches?: boolean | null, desktop_installed: boolean, icon_installed: boolean, desktop_exec?: string | null, desktop_matches?: boolean | null, linger?: boolean | null, linger_note: string, error?: string | null, };
+
 export type TestRow = { 
 /**
  * `test #2 `name``.
@@ -714,7 +734,11 @@ label: string, at: WrittenAt, path: string, passed: boolean,
  */
 problems?: Array<string>, };
 
+export type ToolCheck = { name: string, required: boolean, found: boolean, path?: string | null, version?: string | null, note?: string | null, };
+
 export type Totals = { files: number, bytes: ByteSize, };
+
+export type UnitState = { "state": "active" } | { "state": "listening" } | { "state": "inactive" } | { "state": "failed" } | { "state": "not-installed" } | { "state": "unavailable" } | { "state": "other", "detail": string };
 
 export type UnixTime = number;
 

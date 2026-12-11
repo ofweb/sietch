@@ -36,7 +36,9 @@ type IconName =
   | "more"
   | "right"
   | "cloud"
-  | "code";
+  | "code"
+  | "activity"
+  | "copy";
 
 const paths: Record<IconName, ReactNode> = {
   home: <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" />,
@@ -122,6 +124,13 @@ const paths: Record<IconName, ReactNode> = {
   rules: <path d="M4 5h16l-6 7.5V18l-4 2v-7.5z" />,
   more: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,
   code: <path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14" />,
+  activity: <path d="M3 12h4l3-7 4 14 3-7h4" />,
+  copy: (
+    <>
+      <rect x="9" y="9" width="11" height="11" rx="1.5" />
+      <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+    </>
+  ),
 };
 
 export function Icon({ name, label }: { name: IconName; label?: string }) {

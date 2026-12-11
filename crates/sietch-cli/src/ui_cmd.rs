@@ -1,12 +1,17 @@
 //! `sietch ui`, `sietch inbox` and `sietch plans add`: the web UI's way in,
 //! what needs looking at, and a first plan.
 
+use std::io::{self, IsTerminal, Write};
+use std::time::{Duration, Instant};
+
 use clap::{Args, Subcommand};
 use er::*;
+use sietch_daemon::{Client, ClientError, PathSetup};
 use sietch_proto::{InboxItem, Request, Response};
 use sietch_types::{DestinationId, PlanId};
 
-use crate::client::{answer, unexpected};
+use crate::client::{answer, failure, unexpected};
+use crate::daemon_cmd::{install_units_and_desktop, run_systemctl, write_install_files};
 use crate::status_cmd::relative;
 use crate::{CliError, Env, print_json};
 
@@ -15,6 +20,10 @@ pub struct UiArgs {
     /// Print the sign-in link instead of opening a browser.
     #[arg(long)]
     pub no_browser: bool,
+    /// Skip confirmation prompts when installing, updating, or starting the
+    /// systemd user service.
+    #[arg(short = 'y', long)]
+    pub yes: bool,
 }
 
 impl UiArgs {
@@ -25,11 +34,31 @@ impl UiArgs {
 
 /// Opens the web UI, signed in. The link works once, for a few minutes.
 pub fn ui(env: &Env, args: &UiArgs) -> ErResult<(), CliError> {
-    let response = answer(env, args.request())?;
-    let Response::UiLink { url } = response else {
-        return Err(unexpected(&response));
+    let url = match request_ui_link(env, args.request()) {
+        Ok(url) => url,
+        Err(LinkError::NotRunning(socket_display)) => {
+            if env.paths.setup == PathSetup::Custom {
+                return Err(er_new!(CliError::new(format!(
+                    "no daemon answers at {socket_display}"
+                ))));
+            }
+            let interactive = io::stdin().is_terminal();
+            match bootstrap_and_link(env, args, interactive) {
+                Ok(url) => url,
+                Err(err) => {
+                    if !interactive {
+                        sietch_os::notify(
+                            "Sietch couldn't start",
+                            "The backup daemon failed to start. Run `sietch doctor` or `sietch daemon logs` for details.",
+                        );
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(LinkError::Other(err)) => return Err(err),
     };
-    if args.no_browser {
+    if args.no_browser || !sietch_os::has_graphical_session() {
         println!("{url}");
         return Ok(());
     }
@@ -38,6 +67,167 @@ pub fn ui(env: &Env, args: &UiArgs) -> ErResult<(), CliError> {
     }
     println!("{url}");
     Ok(())
+}
+
+enum LinkError {
+    NotRunning(String),
+    Other(ErTree<CliError>),
+}
+
+fn request_ui_link(env: &Env, request: Request) -> Result<String, LinkError> {
+    match Client::new(&env.paths.socket).request(request, |_| {}) {
+        Ok(Response::UiLink { url }) => Ok(url),
+        Ok(other) => Err(LinkError::Other(unexpected(&other))),
+        Err(ClientError::NotRunning { socket }) => Err(LinkError::NotRunning(
+            crate::files::display(&socket, &env.home),
+        )),
+        Err(ClientError::Failed(failed)) => Err(LinkError::Other(failure(failed))),
+        Err(err) => Err(LinkError::Other(er_new!(CliError::new(err.to_string())))),
+    }
+}
+
+fn bootstrap_and_link(env: &Env, args: &UiArgs, interactive: bool) -> ErResult<String, CliError> {
+    let exe = std::env::current_exe().er(|| CliError::new("can't find the sietch binary"))?;
+    let probe = sietch_os::probe_systemd(&env.home, &exe);
+
+    if !probe.available {
+        let detail = probe
+            .error
+            .as_deref()
+            .unwrap_or("systemd user services are not available on this system");
+        return Err(er_new!(CliError::new(format!(
+            "systemd user service is unavailable ({detail}).\nRun the daemon directly instead:\n  sietch daemon run"
+        ))));
+    }
+
+    if !probe.service_installed || !probe.socket_installed {
+        let unit_dir = crate::files::display(&sietch_os::systemd_user_dir(&env.home), &env.home);
+        let app_dir = crate::files::display(&sietch_os::applications_dir(&env.home), &env.home);
+        if !args.yes && !interactive {
+            return Err(er_new!(CliError::new(
+                "sietch's systemd user service is not installed yet.\nRun:\n  sietch daemon install\nor:\n  sietch ui --yes"
+            )));
+        }
+        if !args.yes {
+            println!("The sietch daemon isn't installed yet. Installing will:");
+            println!("  1. Write sietch.socket and sietch.service in {unit_dir}");
+            println!("  2. Write sietch.desktop and icon in {app_dir}");
+            println!("  3. Run `systemctl --user daemon-reload`");
+            println!("  4. Run `systemctl --user enable --now sietch.socket sietch.service`");
+            if !confirm("Install and start sietch now?", true)? {
+                return Err(er_new!(CliError::new(
+                    "cancelled. Run `sietch daemon install` when ready."
+                )));
+            }
+        }
+        install_units_and_desktop(env, true)?;
+    } else if probe.service_state == sietch_os::UnitState::Failed {
+        eprintln!("sietch.service is in `failed` state (leaving existing unit files untouched).");
+        if let Ok(status) = sietch_os::run_command(
+            "systemctl",
+            &["--user", "status", "--no-pager", "sietch.service"],
+        ) {
+            if !status.stdout.is_empty() {
+                eprint!("{}", status.stdout);
+            }
+            if !status.stderr.is_empty() {
+                eprint!("{}", status.stderr);
+            }
+        }
+        if let Ok(logs) = sietch_os::daemon_journal_tail(20)
+            && !logs.stdout.trim().is_empty()
+        {
+            eprintln!("\nRecent daemon logs:");
+            eprint!("{}", logs.stdout);
+        }
+        if !args.yes && !interactive {
+            return Err(er_new!(CliError::new(
+                "sietch.service failed. Inspect with `sietch daemon logs` or `sietch doctor`, or retry with `sietch daemon restart`."
+            )));
+        }
+        if !args.yes && !confirm("Restart sietch.service now?", false)? {
+            return Err(er_new!(CliError::new(
+                "exited without restarting. Run `sietch doctor` or `sietch daemon logs` to inspect."
+            )));
+        }
+        run_systemctl(&["--user", "restart", "sietch.service"])?;
+    } else if probe.exec_start_matches == Some(false) {
+        let configured = probe.unit_exec_start.as_deref().unwrap_or("unknown");
+        eprintln!(
+            "sietch.service ExecStart points to `{configured}`, but this binary is `{}`.",
+            exe.display()
+        );
+        if !args.yes && !interactive {
+            return Err(er_new!(CliError::new(
+                "sietch.service points to a different binary.\nRun:\n  sietch daemon install\n  sietch daemon restart"
+            )));
+        }
+        if !args.yes
+            && !confirm(
+                "Update the unit to this binary, reload systemd, and restart sietch?",
+                true,
+            )?
+        {
+            return Err(er_new!(CliError::new(
+                "cancelled. Run `sietch daemon install` to update the unit."
+            )));
+        }
+        write_install_files(env)?;
+        run_systemctl(&["--user", "daemon-reload"])?;
+        run_systemctl(&["--user", "restart", "sietch.service"])?;
+    } else {
+        if !args.yes && !interactive {
+            return Err(er_new!(CliError::new(format!(
+                "sietch.service is `{}` and not answering.\nRun:\n  sietch daemon start",
+                probe.service_state
+            ))));
+        }
+        if !args.yes && !confirm("Start sietch.socket and sietch.service now?", true)? {
+            return Err(er_new!(CliError::new(
+                "cancelled. Run `sietch daemon start` when ready."
+            )));
+        }
+        run_systemctl(&["--user", "start", "sietch.socket", "sietch.service"])?;
+    }
+
+    wait_for_ui_link(env, args.request(), Duration::from_secs(5))
+}
+
+fn wait_for_ui_link(env: &Env, request: Request, timeout: Duration) -> ErResult<String, CliError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match request_ui_link(env, request.clone()) {
+            Ok(url) => return Ok(url),
+            Err(LinkError::Other(err)) => return Err(err),
+            Err(LinkError::NotRunning(_)) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(LinkError::NotRunning(socket)) => {
+                return Err(er_new!(CliError::new(format!(
+                    "started sietch, but no daemon answered at {socket} within {}s; run `sietch doctor` or `sietch daemon logs`",
+                    timeout.as_secs()
+                ))));
+            }
+        }
+    }
+}
+
+fn confirm(prompt: &str, default_yes: bool) -> ErResult<bool, CliError> {
+    let suffix = if default_yes { "[Y/n]" } else { "[y/N]" };
+    print!("{prompt} {suffix} ");
+    io::stdout()
+        .flush()
+        .er(|| CliError::new("can't write prompt"))?;
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .er(|| CliError::new("can't read response"))?;
+    let trimmed = line.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        Ok(default_yes)
+    } else {
+        Ok(matches!(trimmed.as_str(), "y" | "yes"))
+    }
 }
 
 #[derive(Debug, Args)]

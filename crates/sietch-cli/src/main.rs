@@ -8,6 +8,7 @@ mod config_cmd;
 mod daemon_cmd;
 mod dest_cmd;
 mod devices_cmd;
+mod doctor_cmd;
 mod explain_cmd;
 mod files;
 mod jobs;
@@ -99,7 +100,10 @@ enum Command {
     #[command(subcommand)]
     Config(config_cmd::ConfigCommand),
     /// Open the web UI in a browser, signed in.
+    #[command(alias = "open")]
     Ui(ui_cmd::UiArgs),
+    /// Check system health and print redacted diagnostics.
+    Doctor(doctor_cmd::DoctorArgs),
     /// What needs looking at, on every device: failing and overdue plans,
     /// devices not heard from.
     Inbox(ui_cmd::InboxArgs),
@@ -143,6 +147,7 @@ impl Command {
             Self::Devices(args) => args.request(),
             Self::Config(command) => command.request()?,
             Self::Ui(args) => args.request(),
+            Self::Doctor(args) => args.request(),
             Self::Inbox(args) => args.request(),
             Self::Plans(command) => command.request(),
             Self::Receive(args) => args.request(home)?,
@@ -247,6 +252,7 @@ fn run(cli: Cli) -> ErResult<ExitCode, CliError> {
         Command::Devices(args) => devices_cmd::devices(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Config(command) => config_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Ui(args) => ui_cmd::ui(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Doctor(args) => doctor_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Inbox(args) => ui_cmd::inbox(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Plans(command) => ui_cmd::plans(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Receive(args) => receive_cmd::run(&env, &args),
@@ -347,6 +353,7 @@ mod tests {
             "receive run photos --wait",
             "copy desk:/home/anna/a.pdf ~/Downloads --wait",
             "ui --no-browser",
+            "doctor",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

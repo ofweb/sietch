@@ -2,11 +2,16 @@ import { join } from "node:path";
 
 import { expect, go, shot, test } from "./fixtures";
 
-test("a new computer: empty pages, then setup", async ({ page, world, signIn }, info) => {
+test("a new computer: lands on setup, empty pages, then setup", async ({ page, world, signIn }, info) => {
   await signIn(page, world.fresh);
+  await expect(page).toHaveURL(/\/setup$/);
+  await expect(page.getByRole("heading", { name: "Set up backups" })).toBeVisible();
+  await shot(page, info, "setup");
+
+  const nav = (name: RegExp | string) => go(page, name);
+  await nav("Overview");
   await expect(page.getByText("Nothing is backed up yet")).toBeVisible();
   await shot(page, info, "overview-empty");
-  const nav = (name: RegExp | string) => go(page, name);
 
   await nav("Queue");
   await expect(page.getByText("Nothing has run yet")).toBeVisible();
@@ -24,7 +29,6 @@ test("a new computer: empty pages, then setup", async ({ page, world, signIn }, 
   // Setup: a folder, a plan for Documents, and the first backup.
   await nav("Overview");
   await page.getByRole("link", { name: "Set up backups" }).click();
-  await shot(page, info, "setup");
   await page.getByRole("button", { name: /Start backing up this computer/ }).click();
   await page.getByLabel("Name").fill("usb");
   await page.getByLabel("Folder", { exact: true }).fill(join(world.dir, "fresh-usb/sietch"));
