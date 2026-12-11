@@ -1406,18 +1406,10 @@ impl<H: Host, R: Runner> Core<H, R> {
                 destination,
                 settings,
                 password,
-                clear_password,
             } => {
                 let now = self.host.now();
                 self.off_core_changing(reply, DEST_CHANGES, move |paths| {
-                    crate::onboarding::dest_set(
-                        paths,
-                        now,
-                        &destination,
-                        &settings,
-                        password.as_ref(),
-                        clear_password,
-                    )
+                    crate::onboarding::dest_set(paths, now, &destination, &settings, &password)
                 })
             }
             Request::DestSignIn(action) => {
@@ -1443,7 +1435,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 let device = self.shared.device().clone();
                 let view = crate::onboarding::recovery_summary(
                     &device,
-                    &self.paths.home,
+                    &self.paths,
                     self.config.loaded.as_deref(),
                 );
                 Ok(Some(Response::RecoverySummary(view)))

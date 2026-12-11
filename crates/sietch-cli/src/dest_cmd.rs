@@ -3,7 +3,8 @@
 use clap::{Args, Subcommand};
 use er::*;
 use sietch_proto::{
-    PendingSecretAction, PendingSecretResult, Request, Response, SignInAction, SignInStatusView,
+    PasswordChange, PendingSecretAction, PendingSecretResult, Request, Response, SignInAction,
+    SignInStatusView,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -208,6 +209,16 @@ impl SetArgs {
         .filter_map(|(key, value)| Some((key.to_owned(), value?)))
         .collect()
     }
+
+    fn password_change(&self) -> PasswordChange {
+        if self.clear_password {
+            PasswordChange::Clear
+        } else if let Some(reference) = &self.password {
+            PasswordChange::Set(reference.clone())
+        } else {
+            PasswordChange::Keep
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -264,8 +275,7 @@ impl DestCommand {
             Self::Set(args) => Request::DestSet {
                 destination: args.destination.clone(),
                 settings: args.settings(),
-                password: args.password.clone(),
-                clear_password: args.clear_password,
+                password: args.password_change(),
             },
             Self::Rm(args) => Request::DestRemove {
                 destination: args.destination.clone(),
@@ -458,8 +468,7 @@ fn sign_in(env: &Env, args: &SignInArgs) -> ErResult<(), CliError> {
             Request::DestSet {
                 destination: id.clone(),
                 settings,
-                password: None,
-                clear_password: false,
+                password: PasswordChange::Keep,
             },
         )?;
         let Response::ConfigChanged { file } = updated else {
@@ -486,6 +495,6 @@ fn sign_in(env: &Env, args: &SignInArgs) -> ErResult<(), CliError> {
              manager and point `token` at it (`sietch dest set {id} --token op://...`).\n"
         );
     }
-    println!("{value}");
+    println!("{}", value.expose());
     Ok(())
 }

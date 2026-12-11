@@ -39,9 +39,9 @@ pub use doctor::{
 };
 pub use inbox::{Alert, AlertKind, InboxItem, InboxView};
 pub use onboarding::{
-    InviteDestinationView, InviteSecretCheck, JoinInspectView, PendingSecretAction,
-    PendingSecretResult, RecoveryItem, RecoverySummaryView, RecoveryTier, SignInAction,
-    SignInStatusView,
+    InviteDestinationView, InviteSecretCheck, JoinInspectView, PasswordChange, PendingSecretAction,
+    PendingSecretResult, RecoveryItem, RecoverySource, RecoverySummaryView, RecoveryTier,
+    SignInAction, SignInStatusView,
 };
 pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};
 pub use results::{
@@ -389,10 +389,8 @@ pub enum Request {
         destination: DestinationId,
         #[serde(default)]
         settings: BTreeMap<String, String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        password: Option<SecretRef>,
         #[serde(default)]
-        clear_password: bool,
+        password: PasswordChange,
     },
     /// Starts or polls an in-flow Google OAuth loopback sign-in session.
     DestSignIn(SignInAction),

@@ -7,8 +7,8 @@ use std::process::Command;
 use clap::{Args, Subcommand};
 use er::*;
 use sietch_proto::{
-    CredsStatus, DebugEntry, PendingSecretAction, PendingSecretResult, RecoveryTier, Request,
-    Response, SecretHealthStatus, SecretTestOutcome, WireSecret,
+    CredsStatus, DebugEntry, PendingSecretAction, PendingSecretResult, RecoverySource,
+    RecoveryTier, Request, Response, SecretHealthStatus, SecretTestOutcome, WireSecret,
 };
 use sietch_types::SecretRef;
 
@@ -549,7 +549,7 @@ fn generate(env: &Env, args: &GenerateArgs) -> ErResult<(), CliError> {
     let Response::PendingSecret(PendingSecretResult::Revealed { value, .. }) = revealed else {
         return Err(unexpected(&revealed));
     };
-    println!("{value}");
+    println!("{}", value.expose());
     if let Some(reference) = &args.verify {
         let verified = answer(
             env,
@@ -606,7 +606,11 @@ fn recovery(env: &Env, args: &ListArgs) -> ErResult<(), CliError> {
         }
         println!("\n{heading}:");
         for item in group {
-            println!("  - {} [{}]: {}", item.label, item.provider, item.reference);
+            let source = match &item.source {
+                RecoverySource::DeviceKey => "derived from device.key",
+                RecoverySource::Reference(reference) => reference.as_str(),
+            };
+            println!("  - {} [{}]: {source}", item.label, item.provider);
             println!("    {}", item.note);
         }
     }

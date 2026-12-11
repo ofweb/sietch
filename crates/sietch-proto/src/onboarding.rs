@@ -5,7 +5,18 @@
 use serde::{Deserialize, Serialize};
 use sietch_types::{DestinationId, DeviceId, PluginId, SecretRef};
 
-use crate::DebugEntry;
+use crate::{DebugEntry, WireSecret};
+
+/// How `Request::DestSet` updates a destination's repository password reference.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "mode", content = "reference", rename_all = "snake_case")]
+pub enum PasswordChange {
+    #[default]
+    Keep,
+    Set(SecretRef),
+    Clear,
+}
 
 /// Action for `Request::DestSignIn`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +80,7 @@ pub enum PendingSecretAction {
     Generate { label: String },
     /// Holds a newly imported secret (e.g. from Google's `client_secret_*.json`)
     /// briefly in memory for one-click save or copy-and-exact-match verify.
-    Stage { label: String, value: String },
+    Stage { label: String, value: WireSecret },
     /// Saves a pending secret directly into a writable store (`keychain://<name>`)
     /// and wipes it from memory.
     Save { secret_id: String, name: String },
@@ -102,7 +113,7 @@ pub enum PendingSecretResult {
     },
     Revealed {
         secret_id: String,
-        value: String,
+        value: WireSecret,
         bytes: u32,
     },
     Verified {
@@ -135,19 +146,26 @@ pub enum RecoveryTier {
     Replaceable,
 }
 
+/// Where a recovery-relevant secret originates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", content = "reference", rename_all = "snake_case")]
+pub enum RecoverySource {
+    /// Derived from this computer's local `device.key` (can be copied via `Request::DestPassword`).
+    DeviceKey,
+    /// Referenced via a configured secret reference (`op://...`, `keychain://...`, etc.).
+    Reference(SecretRef),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RecoveryItem {
     pub label: String,
     pub provider: String,
-    pub reference: String,
+    pub source: RecoverySource,
     pub tier: RecoveryTier,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<DestinationId>,
-    /// True when the user can copy the derived repository password via
-    /// `Request::DestPassword`.
-    #[serde(default)]
-    pub derived_from_device_key: bool,
     pub note: String,
 }
 

@@ -36,7 +36,7 @@ export function SecretRefField({
         onSuccess: (res) => {
           if (res.response === "secret_test") {
             setResult(res);
-            onVerified?.(res.ok);
+            onVerified?.(res.status === "resolved");
           }
         },
         onError: () => onVerified?.(false),
@@ -75,16 +75,20 @@ export function SecretRefField({
       {act.isError && <ErrorNotice error={act.error} />}
       {result && (
         <div className="stack" style={{ gap: 6 }}>
-          {result.ok ? (
+          {result.status === "resolved" ? (
             <div className="row">
               <Chip tone="ok">
-                Resolved ({result.bytes ?? 0} bytes · {result.duration_ms} ms)
+                Resolved ({result.bytes} bytes · {result.duration_ms} ms)
               </Chip>
             </div>
           ) : (
-            <Notice tone="bad" title={result.error ?? "Could not resolve secret reference"} />
+            <Notice tone="bad" title={result.error || "Could not resolve secret reference"} />
           )}
-          <DebugLog logs={result.logs} markdown={result.markdown} defaultOpen={!result.ok} />
+          <DebugLog
+            logs={result.logs}
+            markdown={result.markdown}
+            defaultOpen={result.status !== "resolved"}
+          />
         </div>
       )}
     </div>

@@ -34,4 +34,3 @@ Applies to `gdrive` storage in `sietch-repo`, `gdrive` sign-in, and the future s
 
 - [PDR-0001: User-owned Google OAuth client](../pdr/0001-user-owned-google-oauth-client.md)
 - [ADR-0008: Every destination is a storage plugin](0008-storage-providers-as-plugins.md)
-- [B-0003: Guided destination onboarding](../../features/B-0003/brief.md)

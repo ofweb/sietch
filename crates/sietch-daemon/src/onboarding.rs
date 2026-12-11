@@ -4,18 +4,20 @@
 //! recovery summary, and secret-aware invite inspection.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sietch_config::{Invite, Loaded, Storage};
+use sietch_config::{Invite, Loaded, PasswordEdit, Storage};
 use sietch_proto::{
-    DebugEntry, Failure, InviteDestinationView, InviteSecretCheck, JoinInspectView,
-    PendingSecretAction, PendingSecretResult, RecoveryItem, RecoverySummaryView, RecoveryTier,
-    RedactedEnv, Response, SignInAction, SignInStatusView, format_debug_markdown,
+    DebugEntry, Failure, InviteDestinationView, InviteSecretCheck, JoinInspectView, PasswordChange,
+    PendingSecretAction, PendingSecretResult, RecoveryItem, RecoverySource, RecoverySummaryView,
+    RecoveryTier, RedactedEnv, Response, SignInAction, SignInStatusView, WireSecret,
+    format_debug_markdown,
 };
 use sietch_repo::{DriveEndpoints, SignIn};
 use sietch_secrets::{
-    CommandTrace, ExposeSecret, Resolver, SecretString, scrub_secrets, store_credential,
+    ExposeSecret, Resolver, SecretString, list_credentials, scrub_secrets, store_credential,
 };
 use sietch_types::{DestinationId, DeviceId, PluginId, SecretRef, UnixTime};
 
@@ -30,8 +32,13 @@ Back up to any mounted local folder, external USB disk, or network share.\n\n\
 /// How long an ephemeral in-memory secret stays available for copy & exact-match verification.
 const PENDING_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Maximum concurrent waiting Google OAuth loopback sign-in listeners.
+const MAX_WAITING_OAUTH_SESSIONS: usize = 4;
+
 struct PendingSecret {
+    label: String,
     value: SecretString,
+    revealed: bool,
     expires_at: Instant,
 }
 
@@ -51,8 +58,10 @@ enum OAuthState {
 }
 
 struct OAuthSession {
+    destination: Option<DestinationId>,
     auth_url: String,
     created_at: Instant,
+    cancelled: Arc<AtomicBool>,
     state: OAuthState,
 }
 
@@ -75,7 +84,7 @@ impl OnboardingState {
         Ok(hex::encode(bytes))
     }
 
-    fn stage_secret(&self, secret: SecretString) -> Result<(String, u32), Failure> {
+    fn stage_secret(&self, label: String, secret: SecretString) -> Result<(String, u32), Failure> {
         let id = Self::random_id()?;
         let bytes = u32::try_from(secret.expose_secret().len()).unwrap_or(u32::MAX);
         let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -84,7 +93,9 @@ impl OnboardingState {
         map.insert(
             id.clone(),
             PendingSecret {
+                label,
                 value: secret,
+                revealed: false,
                 expires_at: now + PENDING_TTL,
             },
         );
@@ -142,11 +153,11 @@ impl OnboardingState {
                 client_id,
                 client_secret,
             } => {
-                let (cid, csecret_ref) = if let Some(dest_id) = destination {
+                let (cid, csecret_ref) = if let Some(dest_id) = destination.as_ref() {
                     let loaded = loaded.ok_or_else(|| {
                         Failure::new("no configuration loaded; pass client_id and client_secret")
                     })?;
-                    let dest = loaded.config.destination.get(&dest_id).ok_or_else(|| {
+                    let dest = loaded.config.destination.get(dest_id).ok_or_else(|| {
                         Failure::new(format!("there is no destination `{dest_id}`"))
                     })?;
                     match dest.storage(home).map_err(Failure::new)? {
@@ -168,8 +179,11 @@ impl OnboardingState {
                 };
 
                 let traced = resolver.resolve_traced(&csecret_ref);
-                let mut initial_logs: Vec<DebugEntry> =
-                    traced.traces.into_iter().map(convert_trace).collect();
+                let mut initial_logs: Vec<DebugEntry> = traced
+                    .traces
+                    .into_iter()
+                    .map(secrets_ops::convert_trace)
+                    .collect();
                 let resolved_secret = match traced.secret {
                     Ok(secret) => secret.to_secret_string(),
                     Err(err) => {
@@ -184,14 +198,65 @@ impl OnboardingState {
                 let sign_in = SignIn::start(endpoints, &cid).map_err(Failure::new)?;
                 let auth_url = sign_in.url().to_owned();
                 let session_id = Self::random_id()?;
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let secret_label = destination
+                    .as_ref()
+                    .map_or_else(|| "gdrive-token".to_owned(), |d| format!("{d}-token"));
 
                 {
                     let mut map = self.oauth.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    map.retain(|_, s| {
+                        let keep = now.saturating_duration_since(s.created_at) < PENDING_TTL;
+                        if !keep {
+                            s.cancelled.store(true, Ordering::Relaxed);
+                        }
+                        keep
+                    });
+                    // Cancel any prior waiting session for the same destination.
+                    if let Some(dest_id) = destination.as_ref() {
+                        for existing in map.values_mut() {
+                            if matches!(existing.state, OAuthState::Waiting)
+                                && existing.destination.as_ref() == Some(dest_id)
+                            {
+                                existing.cancelled.store(true, Ordering::Relaxed);
+                                existing.state = OAuthState::Failed {
+                                    error: "superseded by a newer sign-in attempt".to_owned(),
+                                    logs: Vec::new(),
+                                    markdown: String::new(),
+                                };
+                            }
+                        }
+                    }
+                    // Enforce an upper bound on concurrent waiting loopback listeners.
+                    let mut waiting: Vec<(String, Instant)> = map
+                        .iter()
+                        .filter(|(_, s)| matches!(s.state, OAuthState::Waiting))
+                        .map(|(k, s)| (k.clone(), s.created_at))
+                        .collect();
+                    if waiting.len() >= MAX_WAITING_OAUTH_SESSIONS {
+                        waiting.sort_by_key(|(_, created)| *created);
+                        let to_cancel = waiting.len() + 1 - MAX_WAITING_OAUTH_SESSIONS;
+                        for (old_id, _) in waiting.into_iter().take(to_cancel) {
+                            if let Some(old) = map.get_mut(&old_id) {
+                                old.cancelled.store(true, Ordering::Relaxed);
+                                old.state = OAuthState::Failed {
+                                    error:
+                                        "cancelled because too many sign-in sessions were active"
+                                            .to_owned(),
+                                    logs: Vec::new(),
+                                    markdown: String::new(),
+                                };
+                            }
+                        }
+                    }
                     map.insert(
                         session_id.clone(),
                         OAuthSession {
+                            destination,
                             auth_url: auth_url.clone(),
-                            created_at: Instant::now(),
+                            created_at: now,
+                            cancelled: Arc::clone(&cancelled),
                             state: OAuthState::Waiting,
                         },
                     );
@@ -201,13 +266,20 @@ impl OnboardingState {
                 let sid_bg = session_id.clone();
                 std::thread::spawn(move || {
                     let started = Instant::now();
-                    let result = sign_in.finish(&resolved_secret, Duration::from_secs(300));
+                    let result = sign_in.finish_cancellable(
+                        &resolved_secret,
+                        Duration::from_secs(300),
+                        &cancelled,
+                    );
                     let duration_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     let mut map = state_ref.oauth.lock().unwrap_or_else(|e| e.into_inner());
                     let Some(session) = map.get_mut(&sid_bg) else {
                         return;
                     };
+                    if cancelled.load(Ordering::Relaxed) {
+                        return;
+                    }
                     match result {
                         Ok(refresh_token) => {
                             let bytes = u32::try_from(refresh_token.expose_secret().len())
@@ -238,7 +310,7 @@ impl OnboardingState {
                                 &summary,
                                 &initial_logs,
                             );
-                            match state_ref.stage_secret(refresh_token) {
+                            match state_ref.stage_secret(secret_label, refresh_token) {
                                 Ok((secret_id, bytes)) => {
                                     session.state = OAuthState::Ready {
                                         secret_id,
@@ -303,30 +375,43 @@ impl OnboardingState {
         action: PendingSecretAction,
     ) -> Result<PendingSecretResult, Failure> {
         match action {
-            PendingSecretAction::Generate { label: _ } => {
+            PendingSecretAction::Generate { label } => {
                 let password = generate_strong_password()?;
-                let (secret_id, bytes) = self.stage_secret(password)?;
+                let (secret_id, bytes) = self.stage_secret(label, password)?;
                 Ok(PendingSecretResult::Staged { secret_id, bytes })
             }
-            PendingSecretAction::Stage { label: _, value } => {
+            PendingSecretAction::Stage { label, value } => {
                 if value.is_empty() {
                     return Err(Failure::new("secret value cannot be empty"));
                 }
-                let (secret_id, bytes) = self.stage_secret(SecretString::from(value))?;
+                let (secret_id, bytes) =
+                    self.stage_secret(label, SecretString::from(value.into_inner()))?;
                 Ok(PendingSecretResult::Staged { secret_id, bytes })
             }
             PendingSecretAction::Save { secret_id, name } => {
-                let pending = self.take_secret(&secret_id)?;
-                let bytes = u32::try_from(pending.expose_secret().len()).unwrap_or(u32::MAX);
+                let pending = self.take_pending(&secret_id)?;
+                let bytes = u32::try_from(pending.value.expose_secret().len()).unwrap_or(u32::MAX);
                 let dir = secrets_ops::credentials_dir(paths);
-                match store_credential(&dir, &name, &pending, resolver.env(), resolver.timeout()) {
+                match store_credential(
+                    &dir,
+                    &name,
+                    &pending.value,
+                    resolver.env(),
+                    resolver.timeout(),
+                ) {
                     Ok(trace) => {
                         resolver.forget();
                         let reference = SecretRef::new(format!("keychain://{name}"))
                             .map_err(|err| Failure::new(err.to_string()))?;
-                        let logs = vec![convert_trace(trace)];
-                        let summary =
-                            format!("Saved `{reference}` ({bytes} bytes) and wiped from memory.");
+                        let logs = vec![secrets_ops::convert_trace(trace)];
+                        let label_note = if pending.label.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", pending.label)
+                        };
+                        let summary = format!(
+                            "Saved `{reference}`{label_note} ({bytes} bytes) and wiped from memory."
+                        );
                         let markdown = format_debug_markdown("Save secret", &summary, &logs);
                         Ok(PendingSecretResult::Saved {
                             reference,
@@ -338,21 +423,14 @@ impl OnboardingState {
                     Err(err) => {
                         // Put it back so the user can still copy/save elsewhere if sealing failed.
                         let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-                        map.insert(
-                            secret_id,
-                            PendingSecret {
-                                value: pending,
-                                expires_at: Instant::now() + PENDING_TTL,
-                            },
-                        );
-                        Err(Failure::new(err.0))
+                        map.insert(secret_id, pending);
+                        Err(Failure::new(err.message))
                     }
                 }
             }
             PendingSecretAction::Reveal { secret_id } => {
-                let secret = self.peek_secret(&secret_id)?;
-                let value = secret.expose_secret().to_owned();
-                let bytes = u32::try_from(value.len()).unwrap_or(u32::MAX);
+                let value = self.reveal_once(&secret_id)?;
+                let bytes = u32::try_from(value.expose().len()).unwrap_or(u32::MAX);
                 Ok(PendingSecretResult::Revealed {
                     secret_id,
                     value,
@@ -363,12 +441,15 @@ impl OnboardingState {
                 secret_id,
                 reference,
             } => {
-                let expected = self.peek_secret(&secret_id)?;
+                let (label, expected) = self.peek_secret(&secret_id)?;
                 let expected_bytes =
                     u32::try_from(expected.expose_secret().len()).unwrap_or(u32::MAX);
                 let traced = resolver.resolve_traced(&reference);
-                let mut logs: Vec<DebugEntry> =
-                    traced.traces.into_iter().map(convert_trace).collect();
+                let mut logs: Vec<DebugEntry> = traced
+                    .traces
+                    .into_iter()
+                    .map(secrets_ops::convert_trace)
+                    .collect();
                 for entry in &mut logs {
                     entry.stderr = scrub_secrets(&entry.stderr, &[expected.expose_secret()]);
                 }
@@ -380,9 +461,14 @@ impl OnboardingState {
                             expected.expose_secret().as_bytes(),
                         );
                         if matched {
-                            let _ = self.take_secret(&secret_id);
+                            let _ = self.take_pending(&secret_id);
+                            let label_note = if label.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({label})")
+                            };
                             let summary = format!(
-                                "Exact match verified for `{reference}` ({resolved_bytes} bytes); in-memory copy cleared."
+                                "Exact match verified for `{reference}`{label_note} ({resolved_bytes} bytes); in-memory copy cleared."
                             );
                             let markdown =
                                 format_debug_markdown("Verify secret exact match", &summary, &logs);
@@ -431,12 +517,35 @@ impl OnboardingState {
         }
     }
 
-    fn peek_secret(&self, secret_id: &str) -> Result<SecretString, Failure> {
+    fn reveal_once(&self, secret_id: &str) -> Result<WireSecret, Failure> {
+        let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        map.retain(|_, item| item.expires_at > now);
+        let Some(item) = map.get_mut(secret_id) else {
+            return Err(Failure::new(
+                "this temporary secret expired (10 minute limit) or was already cleared; generate or sign in again",
+            ));
+        };
+        if item.revealed {
+            return Err(Failure::new(
+                "this temporary secret was already revealed once; verify it or generate a new one",
+            ));
+        }
+        item.revealed = true;
+        Ok(WireSecret::new(item.value.expose_secret().to_owned()))
+    }
+
+    fn peek_secret(&self, secret_id: &str) -> Result<(String, SecretString), Failure> {
         let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         map.retain(|_, item| item.expires_at > now);
         map.get(secret_id)
-            .map(|item| SecretString::from(item.value.expose_secret().to_owned()))
+            .map(|item| {
+                (
+                    item.label.clone(),
+                    SecretString::from(item.value.expose_secret().to_owned()),
+                )
+            })
             .ok_or_else(|| {
                 Failure::new(
                     "this temporary secret expired (10 minute limit) or was already cleared; generate or sign in again",
@@ -444,17 +553,15 @@ impl OnboardingState {
             })
     }
 
-    fn take_secret(&self, secret_id: &str) -> Result<SecretString, Failure> {
+    fn take_pending(&self, secret_id: &str) -> Result<PendingSecret, Failure> {
         let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         map.retain(|_, item| item.expires_at > now);
-        map.remove(secret_id)
-            .map(|item| item.value)
-            .ok_or_else(|| {
-                Failure::new(
-                    "this temporary secret expired (10 minute limit) or was already cleared; generate or sign in again",
-                )
-            })
+        map.remove(secret_id).ok_or_else(|| {
+            Failure::new(
+                "this temporary secret expired (10 minute limit) or was already cleared; generate or sign in again",
+            )
+        })
     }
 }
 
@@ -479,8 +586,7 @@ pub fn dest_set(
     now: UnixTime,
     destination: &DestinationId,
     settings: &BTreeMap<String, String>,
-    password: Option<&SecretRef>,
-    clear_password: bool,
+    password: &PasswordChange,
 ) -> Result<Response, Failure> {
     let files = config::read_sources(&paths.config_dir, &paths.home)?;
     let Some((path, text)) = files
@@ -491,14 +597,14 @@ pub fn dest_set(
             "there is no destination `{destination}` in the config"
         )));
     };
-    let updated = sietch_config::update_destination(
-        text,
-        destination.as_str(),
-        settings,
-        password,
-        clear_password,
-    )
-    .map_err(|err| Failure::new(err.to_string()))?;
+    let password_edit = match password {
+        PasswordChange::Keep => PasswordEdit::Keep,
+        PasswordChange::Set(reference) => PasswordEdit::Set(reference),
+        PasswordChange::Clear => PasswordEdit::Clear,
+    };
+    let updated =
+        sietch_config::update_destination(text, destination.as_str(), settings, password_edit)
+            .map_err(|err| Failure::new(err.to_string()))?;
     config::load(
         &paths.config_dir,
         &paths.home,
@@ -518,79 +624,98 @@ pub fn dest_set(
 
 pub fn recovery_summary(
     device: &DeviceId,
-    home: &str,
+    paths: &Paths,
     loaded: Option<&Loaded>,
 ) -> RecoverySummaryView {
     let mut items = Vec::new();
-    let Some(loaded) = loaded else {
-        return RecoverySummaryView {
-            device: device.clone(),
-            items,
-        };
+    let mut seen_keychain = BTreeSet::new();
+    let record_keychain = |reference: &SecretRef, seen: &mut BTreeSet<String>| {
+        if let Some(name) = reference.as_str().strip_prefix("keychain://") {
+            seen.insert(name.to_owned());
+        }
     };
 
-    for (dest_id, dest) in &loaded.config.destination {
-        match &dest.password {
-            None => {
-                items.push(RecoveryItem {
-                    label: format!("{dest_id} repository password"),
-                    provider: "This computer (device.key)".to_owned(),
-                    reference: "derived from device.key".to_owned(),
-                    tier: RecoveryTier::LocalOnly,
-                    destination: Some(dest_id.clone()),
-                    derived_from_device_key: true,
-                    note: "Stored only on this computer. Save a copy of this password in a password manager so you can restore backups if this computer is lost.".to_owned(),
-                });
+    if let Some(loaded) = loaded {
+        for (dest_id, dest) in &loaded.config.destination {
+            match &dest.password {
+                None => {
+                    items.push(RecoveryItem {
+                        label: format!("{dest_id} repository password"),
+                        provider: "This computer (device.key)".to_owned(),
+                        source: RecoverySource::DeviceKey,
+                        tier: RecoveryTier::LocalOnly,
+                        destination: Some(dest_id.clone()),
+                        note: "Stored only on this computer. Save a copy of this password in a password manager so you can restore backups if this computer is lost.".to_owned(),
+                    });
+                }
+                Some(pw) => {
+                    record_keychain(pw, &mut seen_keychain);
+                    let (tier, provider, note) = classify_recovery_ref(pw, loaded);
+                    items.push(RecoveryItem {
+                        label: format!("{dest_id} repository password"),
+                        provider,
+                        source: RecoverySource::Reference(pw.clone()),
+                        tier,
+                        destination: Some(dest_id.clone()),
+                        note,
+                    });
+                }
             }
-            Some(pw) => {
-                let (tier, provider, note) = classify_recovery_ref(pw, loaded);
+
+            if let Ok(Storage::Gdrive(drive)) = dest.storage(&paths.home) {
+                record_keychain(&drive.client_secret, &mut seen_keychain);
+                let (tier, provider, note) = classify_recovery_ref(&drive.client_secret, loaded);
                 items.push(RecoveryItem {
-                    label: format!("{dest_id} repository password"),
+                    label: format!("{dest_id} Google OAuth client secret"),
                     provider,
-                    reference: pw.to_string(),
+                    source: RecoverySource::Reference(drive.client_secret.clone()),
                     tier,
                     destination: Some(dest_id.clone()),
-                    derived_from_device_key: false,
-                    note,
+                    note: format!("Client ID: `{}`. {note}", drive.client_id),
                 });
+                if let Some(token) = &drive.token {
+                    record_keychain(token, &mut seen_keychain);
+                    items.push(RecoveryItem {
+                        label: format!("{dest_id} Google Drive sign-in token"),
+                        provider: provider_label_for_scheme(token.scheme(), loaded),
+                        source: RecoverySource::Reference(token.clone()),
+                        tier: RecoveryTier::Replaceable,
+                        destination: Some(dest_id.clone()),
+                        note: "Machine-local sign-in; if this computer is replaced, simply sign in to Google Drive again.".to_owned(),
+                    });
+                }
             }
         }
 
-        if let Ok(Storage::Gdrive(drive)) = dest.storage(home) {
-            let (tier, provider, note) = classify_recovery_ref(&drive.client_secret, loaded);
-            items.push(RecoveryItem {
-                label: format!("{dest_id} Google OAuth client secret"),
-                provider,
-                reference: drive.client_secret.to_string(),
-                tier,
-                destination: Some(dest_id.clone()),
-                derived_from_device_key: false,
-                note: format!("Client ID: `{}`. {note}", drive.client_id),
-            });
-            if let Some(token) = &drive.token {
+        for (name, provider) in &loaded.config.secret_provider {
+            if let Some(token) = &provider.token {
+                record_keychain(token, &mut seen_keychain);
                 items.push(RecoveryItem {
-                    label: format!("{dest_id} Google Drive sign-in token"),
+                    label: format!("{name} service account token"),
                     provider: provider_label_for_scheme(token.scheme(), loaded),
-                    reference: token.to_string(),
+                    source: RecoverySource::Reference(token.clone()),
                     tier: RecoveryTier::Replaceable,
-                    destination: Some(dest_id.clone()),
-                    derived_from_device_key: false,
-                    note: "Machine-local sign-in; if this computer is replaced, simply sign in to Google Drive again.".to_owned(),
+                    destination: None,
+                    note: "Machine-local password-manager login; create a new service account token if this computer is replaced.".to_owned(),
                 });
             }
         }
     }
 
-    for (name, provider) in &loaded.config.secret_provider {
-        if let Some(token) = &provider.token {
+    // Also report any host-bound sealed credentials in this computer's
+    // credential store that are not already covered above.
+    for name in list_credentials(&secrets_ops::credentials_dir(paths)) {
+        if seen_keychain.contains(&name) {
+            continue;
+        }
+        if let Ok(reference) = SecretRef::new(format!("keychain://{name}")) {
             items.push(RecoveryItem {
-                label: format!("{name} service account token"),
-                provider: provider_label_for_scheme(token.scheme(), loaded),
-                reference: token.to_string(),
-                tier: RecoveryTier::Replaceable,
+                label: format!("Sealed credential `{name}`"),
+                provider: "This computer's credential store".to_owned(),
+                source: RecoverySource::Reference(reference),
+                tier: RecoveryTier::LocalOnly,
                 destination: None,
-                derived_from_device_key: false,
-                note: "Machine-local password-manager login; create a new service account token if this computer is replaced.".to_owned(),
+                note: "Sealed to this computer's TPM2/host key and unreadable on another machine. Keep a copy off-machine if needed for recovery.".to_owned(),
             });
         }
     }
@@ -738,12 +863,23 @@ fn provider_label_for_scheme(scheme: &str, loaded: &Loaded) -> String {
 
 fn generate_strong_password() -> Result<SecretString, Failure> {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
-    let mut raw = [0_u8; 32];
-    getrandom::fill(&mut raw)
-        .map_err(|err| Failure::new(format!("couldn't generate password: {err}")))?;
-    let mut out = String::with_capacity(32);
-    for byte in raw {
-        out.push(ALPHABET[usize::from(byte) % ALPHABET.len()] as char);
+    const LEN: usize = 32;
+    // Rejection threshold: largest multiple of ALPHABET.len() (59) <= 256 is 236,
+    // avoiding modulo bias across the alphabet.
+    let limit = u8::try_from((256 / ALPHABET.len()) * ALPHABET.len()).expect("fits in u8");
+    let mut out = String::with_capacity(LEN);
+    let mut buf = [0_u8; 48];
+    while out.len() < LEN {
+        getrandom::fill(&mut buf)
+            .map_err(|err| Failure::new(format!("couldn't generate password: {err}")))?;
+        for &byte in &buf {
+            if byte < limit {
+                out.push(ALPHABET[usize::from(byte) % ALPHABET.len()] as char);
+                if out.len() == LEN {
+                    break;
+                }
+            }
+        }
     }
     Ok(SecretString::from(out))
 }
@@ -758,22 +894,90 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         == 0
 }
 
-fn convert_trace(trace: CommandTrace) -> DebugEntry {
-    DebugEntry {
-        action: trace.action,
-        program: trace.program,
-        args: trace.args,
-        env: trace
-            .env
-            .into_iter()
-            .map(|e| RedactedEnv {
-                name: e.name,
-                redacted: e.redacted,
-            })
-            .collect(),
-        exit_code: trace.exit_code,
-        duration_ms: trace.duration_ms,
-        stderr: trace.stderr,
-        detail: trace.detail,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_secret_reveal_is_strictly_one_time_and_verify_still_works() {
+        let state = OnboardingState::new();
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config_dir: temp.path().join("config"),
+            data_dir: temp.path().join("data"),
+            socket: temp.path().join("sietch.sock"),
+            home: temp.path().to_string_lossy().into_owned(),
+            setup: crate::PathSetup::Default,
+        };
+        let env = sietch_secrets::Env::default();
+        let resolver = Resolver::new(env);
+
+        let staged = state
+            .handle_pending(
+                &paths,
+                &resolver,
+                PendingSecretAction::Generate {
+                    label: "usb-password".to_owned(),
+                },
+            )
+            .unwrap();
+        let PendingSecretResult::Staged { secret_id, bytes } = staged else {
+            panic!("expected staged");
+        };
+        assert_eq!(bytes, 32);
+
+        // First reveal succeeds.
+        let first = state
+            .handle_pending(
+                &paths,
+                &resolver,
+                PendingSecretAction::Reveal {
+                    secret_id: secret_id.clone(),
+                },
+            )
+            .unwrap();
+        let PendingSecretResult::Revealed { value, .. } = first else {
+            panic!("expected revealed");
+        };
+        assert_eq!(value.expose().len(), 32);
+
+        // Second reveal must fail.
+        let second = state.handle_pending(
+            &paths,
+            &resolver,
+            PendingSecretAction::Reveal {
+                secret_id: secret_id.clone(),
+            },
+        );
+        assert!(second.is_err(), "second reveal must be rejected");
+
+        // Exact-match verify still works after the single reveal and clears the secret.
+        let env_with_pw = sietch_secrets::Env::default().set("TEST_PW", value.expose());
+        let resolver_verify = Resolver::new(env_with_pw);
+        let verified = state
+            .handle_pending(
+                &paths,
+                &resolver_verify,
+                PendingSecretAction::Verify {
+                    secret_id: secret_id.clone(),
+                    reference: SecretRef::new("env://TEST_PW").unwrap(),
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            verified,
+            PendingSecretResult::Verified { matched: true, .. }
+        ));
+
+        // After exact match, the secret is wiped from memory.
+        let after = state.handle_pending(
+            &paths,
+            &resolver_verify,
+            PendingSecretAction::Verify {
+                secret_id,
+                reference: SecretRef::new("env://TEST_PW").unwrap(),
+            },
+        );
+        assert!(after.is_err(), "secret must be wiped after verify");
     }
 }

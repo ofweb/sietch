@@ -590,8 +590,9 @@ function DestinationCard({ dest, plans }: { dest: DestinationView; plans: string
         request: "dest_set",
         destination: dest.name,
         settings,
-        password: password.trim() || null,
-        clear_password: false,
+        password: password.trim()
+          ? { mode: "set", reference: password.trim() }
+          : { mode: "keep" },
       },
       { onSuccess: () => setEditing(false) },
     );

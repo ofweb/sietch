@@ -296,10 +296,15 @@ function RecoveryRow({ item }: { item: RecoveryItem }) {
           </Chip>
         </div>
         <div className="item-sub">
-          <span className="mono">{item.reference}</span> — {item.note}
+          <span className="mono">
+            {item.source.kind === "device_key"
+              ? "derived from device.key"
+              : item.source.reference}
+          </span>{" "}
+          — {item.note}
         </div>
       </div>
-      {item.derived_from_device_key && item.destination && (
+      {item.source.kind === "device_key" && item.destination && (
         <Button size="small" busy={act.isPending} onClick={copyDerived}>
           <Icon name={copied ? "check" : "copy"} />
           {copied ? "Copied password" : "Copy password"}

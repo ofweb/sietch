@@ -33,5 +33,4 @@ Applies to the built-in `gdrive` destination and the future shipped `gdrive` sto
 ## Related records
 
 - [Onboarding and plugins](../../direction/onboarding-and-plugins.md)
-- [B-0003: Guided destination onboarding](../../features/B-0003/brief.md)
 - [ADR-0012: Google Drive as a destination](../adr/0012-google-drive.md)
