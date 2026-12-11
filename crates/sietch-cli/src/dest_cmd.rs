@@ -2,12 +2,13 @@
 
 use clap::{Args, Subcommand};
 use er::*;
-use sietch_proto::{Request, Response};
+use sietch_proto::{
+    PasswordChange, PendingSecretAction, PendingSecretResult, Request, Response, SignInAction,
+    SignInStatusView,
+};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use sietch_config::Storage;
-use sietch_repo::{DriveEndpoints, SignIn};
 use sietch_types::{DestinationId, DeviceId, PluginId, SecretRef};
 
 use crate::client::{answer, unexpected};
@@ -24,9 +25,14 @@ pub enum DestCommand {
     /// Add a destination: a folder (a disk or a mounted share) with
     /// `--path`, or a folder in Google Drive with `--plugin gdrive`.
     Add(AddArgs),
-    /// Sign in to a `gdrive` destination's Google account in the browser,
-    /// and print the token to keep where `token` points.
+    /// Sign in to a `gdrive` destination's Google account in the browser
+    /// through the daemon's secret providers.
     SignIn(SignInArgs),
+    /// Print the embedded setup guide for a destination plugin (e.g. `gdrive`).
+    Guide(GuideArgs),
+    /// Update settings or secret references on an existing destination without
+    /// hand-editing `sietch.toml`.
+    Set(SetArgs),
     /// Remove a destination from the config. Its repository stays.
     Rm(RmArgs),
     /// Print the password that opens a device's repository in a
@@ -142,6 +148,77 @@ pub struct SignInArgs {
     /// Only print the address to open, instead of opening a browser.
     #[arg(long)]
     pub no_browser: bool,
+    /// Print only the refresh token on stdout (for scripting).
+    #[arg(long)]
+    pub raw: bool,
+    /// Save the refresh token into this computer's credential store
+    /// (`keychain://<dest>-token`) and update the destination automatically.
+    #[arg(long)]
+    pub save: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct GuideArgs {
+    /// Storage plugin name (for example `gdrive` or `local`).
+    pub plugin: PluginId,
+}
+
+#[derive(Debug, Args)]
+pub struct SetArgs {
+    /// The destination, as named in the config.
+    pub destination: DestinationId,
+    /// Update `local` path.
+    #[arg(long)]
+    pub path: Option<String>,
+    /// Update `gdrive` folder name in My Drive.
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// Update `gdrive` OAuth client ID.
+    #[arg(long)]
+    pub client_id: Option<String>,
+    /// Update `gdrive` OAuth client secret reference.
+    #[arg(long)]
+    pub client_secret: Option<SecretRef>,
+    /// Update `gdrive` refresh token reference.
+    #[arg(long)]
+    pub token: Option<SecretRef>,
+    /// Update repository password secret reference.
+    #[arg(long)]
+    pub password: Option<SecretRef>,
+    /// Clear the explicit password reference (derive from `device.key` instead).
+    #[arg(long, conflicts_with = "password")]
+    pub clear_password: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl SetArgs {
+    fn settings(&self) -> BTreeMap<String, String> {
+        [
+            ("path", self.path.clone()),
+            ("folder", self.folder.clone()),
+            ("client_id", self.client_id.clone()),
+            (
+                "client_secret",
+                self.client_secret.as_ref().map(ToString::to_string),
+            ),
+            ("token", self.token.as_ref().map(ToString::to_string)),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+        .collect()
+    }
+
+    fn password_change(&self) -> PasswordChange {
+        if self.clear_password {
+            PasswordChange::Clear
+        } else if let Some(reference) = &self.password {
+            PasswordChange::Set(reference.clone())
+        } else {
+            PasswordChange::Keep
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -187,7 +264,19 @@ impl DestCommand {
                 settings: args.settings(),
                 password: args.password.clone(),
             },
-            Self::SignIn(_) => return None,
+            Self::SignIn(args) => Request::DestSignIn(SignInAction::Start {
+                destination: Some(args.destination.clone()),
+                client_id: None,
+                client_secret: None,
+            }),
+            Self::Guide(args) => Request::DestGuide {
+                plugin: args.plugin.clone(),
+            },
+            Self::Set(args) => Request::DestSet {
+                destination: args.destination.clone(),
+                settings: args.settings(),
+                password: args.password_change(),
+            },
             Self::Rm(args) => Request::DestRemove {
                 destination: args.destination.clone(),
             },
@@ -207,7 +296,8 @@ impl DestCommand {
             Self::Rm(args) => args.json,
             Self::Password(args) => args.json,
             Self::Check(args) => args.json,
-            Self::SignIn(_) => false,
+            Self::Set(args) => args.json,
+            Self::SignIn(_) | Self::Guide(_) => false,
         }
     }
 }
@@ -288,6 +378,12 @@ pub fn run(env: &Env, command: &DestCommand) -> ErResult<(), CliError> {
             eprintln!("Repository: {location}");
             println!("{password}");
         }
+        (Response::ConfigChanged { file }, DestCommand::Set(args)) => {
+            println!("Updated destination `{}` in {file}.", args.destination)
+        }
+        (Response::DestGuide { markdown, .. }, DestCommand::Guide(_)) => {
+            print!("{markdown}");
+        }
         (Response::ConfigChanged { file }, DestCommand::Rm(args)) => println!(
             "Removed destination `{}` from {file}; its repository is still there.",
             args.destination
@@ -297,45 +393,108 @@ pub fn run(env: &Env, command: &DestCommand) -> ErResult<(), CliError> {
     Ok(())
 }
 
-/// Signs in to Google Drive here, where the browser is: the token never
-/// passes through the daemon, and sietch never writes it anywhere.
+/// Signs in to Google Drive through the daemon's secret providers.
 fn sign_in(env: &Env, args: &SignInArgs) -> ErResult<(), CliError> {
-    let loaded = env.read_config()?.load()?;
     let id = &args.destination;
-    let dest = loaded
-        .config
-        .destination
-        .get(id)
-        .er(|| CliError::new(format!("there is no destination `{id}`")))?;
-    let storage = dest
-        .storage(&env.home)
-        .er_val(|problem: String| format!("destination `{id}`: {problem}"))?;
-    let Storage::Gdrive(drive) = storage else {
-        er_bail!(CliError::new(format!(
-            "destination `{id}` isn't in Google Drive: only `gdrive` destinations sign in"
-        )));
+    let response = answer(
+        env,
+        Request::DestSignIn(SignInAction::Start {
+            destination: Some(id.clone()),
+            client_id: None,
+            client_secret: None,
+        }),
+    )?;
+    let Response::SignInStatus(SignInStatusView::Started {
+        session_id,
+        auth_url,
+    }) = response
+    else {
+        return Err(unexpected(&response));
     };
-    let secret = sietch_secrets::Resolver::new(sietch_secrets::Env::process())
-        .resolve(&drive.client_secret)
-        .er(|| CliError::new(format!("can't read `{}`", drive.client_secret)))?;
-    let sign_in = SignIn::start(DriveEndpoints::from_env(), &drive.client_id)
-        .er_val(|problem: String| problem)?;
-    eprintln!(
-        "Sign in to the Google account for `{id}`, and allow sietch to see the files it \
-         creates:\n\n    {}\n",
-        sign_in.url()
-    );
-    if !args.no_browser && sietch_os::open_in_browser(sign_in.url()).is_err() {
+
+    if !args.raw {
+        eprintln!(
+            "Sign in to the Google account for `{id}`, and allow sietch to see the files it \
+             creates:\n\n    {auth_url}\n"
+        );
+    } else {
+        eprintln!("{auth_url}");
+    }
+    if !args.no_browser
+        && sietch_os::has_graphical_session()
+        && sietch_os::open_in_browser(&auth_url).is_err()
+    {
         eprintln!("(No browser opened: open the address above.)");
     }
-    let token = sign_in
-        .finish(&secret.to_secret_string(), Duration::from_secs(300))
-        .er_val(|problem: String| problem)?;
-    eprintln!(
-        "Signed in. The token below lets this device reach `{id}`: keep it in your password \
-         manager and point `token` at it (`token = \"op://...\"` in [destination.{id}]). sietch \
-         doesn't store it.\n"
-    );
-    println!("{}", secrecy::ExposeSecret::expose_secret(&token));
+
+    let secret_id = loop {
+        std::thread::sleep(Duration::from_millis(150));
+        let poll = answer(
+            env,
+            Request::DestSignIn(SignInAction::Poll {
+                session_id: session_id.clone(),
+            }),
+        )?;
+        match poll {
+            Response::SignInStatus(
+                SignInStatusView::Waiting { .. } | SignInStatusView::Started { .. },
+            ) => {
+                continue;
+            }
+            Response::SignInStatus(SignInStatusView::Ready { secret_id, .. }) => break secret_id,
+            Response::SignInStatus(SignInStatusView::Failed { error, .. }) => {
+                return Err(er_new!(CliError::new(error)));
+            }
+            other => return Err(unexpected(&other)),
+        }
+    };
+
+    if args.save {
+        let cred_name = format!("{id}-token");
+        let saved = answer(
+            env,
+            Request::PendingSecret(PendingSecretAction::Save {
+                secret_id,
+                name: cred_name,
+            }),
+        )?;
+        let Response::PendingSecret(PendingSecretResult::Saved { reference, .. }) = saved else {
+            return Err(unexpected(&saved));
+        };
+        let mut settings = BTreeMap::new();
+        settings.insert("token".to_owned(), reference.to_string());
+        let updated = answer(
+            env,
+            Request::DestSet {
+                destination: id.clone(),
+                settings,
+                password: PasswordChange::Keep,
+            },
+        )?;
+        let Response::ConfigChanged { file } = updated else {
+            return Err(unexpected(&updated));
+        };
+        if !args.raw {
+            println!("Saved refresh token as `{reference}` and updated `{id}` in {file}.");
+        } else {
+            println!("{reference}");
+        }
+        return Ok(());
+    }
+
+    let revealed = answer(
+        env,
+        Request::PendingSecret(PendingSecretAction::Reveal { secret_id }),
+    )?;
+    let Response::PendingSecret(PendingSecretResult::Revealed { value, .. }) = revealed else {
+        return Err(unexpected(&revealed));
+    };
+    if !args.raw {
+        eprintln!(
+            "Signed in. The token below lets this device reach `{id}`: keep it in your password \
+             manager and point `token` at it (`sietch dest set {id} --token op://...`).\n"
+        );
+    }
+    println!("{}", value.expose());
     Ok(())
 }

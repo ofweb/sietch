@@ -9,6 +9,7 @@
 use std::{
     io::{BufRead as _, BufReader, Write as _},
     net::{TcpListener, TcpStream},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -97,11 +98,26 @@ impl SignIn {
         client_secret: &SecretString,
         timeout: Duration,
     ) -> Result<SecretString, String> {
+        let never = AtomicBool::new(false);
+        self.finish_cancellable(client_secret, timeout, &never)
+    }
+
+    /// Waits up to `timeout` (stopping early when `cancelled` becomes true)
+    /// for the browser to come back, and trades its code for a refresh token.
+    pub fn finish_cancellable(
+        self,
+        client_secret: &SecretString,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<SecretString, String> {
         let deadline = Instant::now() + timeout;
         self.listener
             .set_nonblocking(true)
             .map_err(|err| format!("can't wait for the browser: {err}"))?;
         let code = loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("sign-in was superseded by a newer sign-in attempt".to_owned());
+            }
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     if let Some(answer) = self.answer(stream)? {

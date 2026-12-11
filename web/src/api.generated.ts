@@ -277,6 +277,10 @@ device: DeviceId,
  */
 items: Array<InboxItem>, };
 
+export type InviteDestinationView = { name: DestinationId, plugin: PluginId, needs_sign_in: boolean, };
+
+export type InviteSecretCheck = { destination: DestinationId, field: string, reference: SecretRef, scheme: string, provider_configured: boolean, resolvable: boolean, resolved_bytes?: number | null, error?: string | null, };
+
 export type JobId = number;
 
 export type JobKind = { "kind": "run", plan: PlanId, } | { "kind": "cleanup", plan: PlanId, dry_run: boolean, } | { "kind": "restore", snapshot: string, 
@@ -355,6 +359,13 @@ destination?: DestinationId | null, } | { "kind": "check", destination: Destinat
  */
 read_data?: boolean, });
 
+export type JoinInspectView = { device: DeviceId, from: DeviceId, destinations: Array<InviteDestinationView>, 
+/**
+ * Secret schemes referenced by the invite that don't have a configured
+ * provider on this computer yet (e.g. `"op"`).
+ */
+missing_providers: Array<string>, checks: Array<InviteSecretCheck>, };
+
 export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]?: JsonValue } | null;
 
 export type ListedSnapshot = { destination: DestinationId, id: string, time: UnixTime, host: string, 
@@ -383,6 +394,12 @@ rule: RuleRef | null,
  * The plans everything here goes to, when that is the same throughout.
  */
 plans: Array<PlanId> | null, included: Totals, left_out: Totals, not_walked?: boolean, collapsed?: boolean, error: string | null, children?: Array<NodeView>, };
+
+export type PasswordChange = { "mode": "keep" } | { "mode": "set", "reference": SecretRef } | { "mode": "clear" };
+
+export type PendingSecretAction = { "action": "generate", label: string, } | { "action": "stage", label: string, value: WireSecret, } | { "action": "save", secret_id: string, name: string, } | { "action": "reveal", secret_id: string, } | { "action": "verify", secret_id: string, reference: SecretRef, };
+
+export type PendingSecretResult = { "outcome": "staged", secret_id: string, bytes: number, } | { "outcome": "saved", reference: SecretRef, bytes: number, logs: Array<DebugEntry>, markdown: string, } | { "outcome": "revealed", secret_id: string, value: WireSecret, bytes: number, } | { "outcome": "verified", matched: boolean, reference: SecretRef, resolved_bytes?: number | null, expected_bytes: number, error?: string | null, logs: Array<DebugEntry>, markdown: string, };
 
 export type PlanCleanup = { plan: PlanId, destination: DestinationId, retention: Retention, kept: Array<SnapshotInfo>, removed: Array<SnapshotInfo>, 
 /**
@@ -493,6 +510,14 @@ last_at?: UnixTime | null, last?: ReceiveSummary | null, error?: Failure | null,
 
 export type ReceivesView = { now: UnixTime, receives: Array<ReceiveView>, };
 
+export type RecoveryItem = { label: string, provider: string, source: RecoverySource, tier: RecoveryTier, destination?: DestinationId | null, note: string, };
+
+export type RecoverySource = { "kind": "device_key" } | { "kind": "reference", "reference": SecretRef };
+
+export type RecoverySummaryView = { device: DeviceId, items: Array<RecoveryItem>, };
+
+export type RecoveryTier = "off_machine" | "local_only" | "replaceable";
+
 export type RedactedEnv = { name: string, redacted: string, };
 
 export type Reply = { "event": Event } | { "done": Response } | { "error": Failure };
@@ -586,7 +611,7 @@ match: MatcherSpec,
  * The folder here that takes the place of the one the match starts
  * from: absolute, or below `~/`.
  */
-into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: WireSecret | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: WireSecret, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, };
+into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: WireSecret | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: WireSecret, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, } | { "request": "dest_guide", plugin: PluginId, } | { "request": "dest_set", destination: DestinationId, settings: { [key in string]?: string }, password: PasswordChange, } | { "request": "dest_sign_in" } & SignInAction | { "request": "pending_secret" } & PendingSecretAction | { "request": "recovery_summary" } | { "request": "join_inspect", invite: string, };
 
 export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
 /**
@@ -601,7 +626,7 @@ problems?: Array<Failure>, } | { "response": "synced", destinations: Array<Desti
 /**
  * Where the repository is, for `restic -r`.
  */
-location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "secrets" } & SecretsView | { "response": "secret_setup_result", file: string, provider: string, token_ref?: SecretRef | null, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_stored", reference: SecretRef, bytes: number, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_health" } & SecretHealthView | { "response": "secret_test" } & SecretTestView | { "response": "secret_removed", name: string, credential: boolean, file?: string | null, } | { "response": "ok" };
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "secrets" } & SecretsView | { "response": "secret_setup_result", file: string, provider: string, token_ref?: SecretRef | null, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_stored", reference: SecretRef, bytes: number, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_health" } & SecretHealthView | { "response": "secret_test" } & SecretTestView | { "response": "secret_removed", name: string, credential: boolean, file?: string | null, } | { "response": "dest_guide", plugin: PluginId, markdown: string, } | { "response": "sign_in_status" } & SignInStatusView | { "response": "pending_secret" } & PendingSecretResult | { "response": "recovery_summary" } & RecoverySummaryView | { "response": "join_inspect" } & JoinInspectView | { "response": "ok" };
 
 export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
 
@@ -707,6 +732,14 @@ one_password_cli: ToolCheck,
  * Embedded Markdown setup guide (`docs/1password.md`).
  */
 one_password_guide: string, };
+
+export type SignInAction = { "action": "start", destination?: DestinationId | null, client_id?: string | null, client_secret?: SecretRef | null, } | { "action": "poll", session_id: string, };
+
+export type SignInStatusView = { "status": "started", session_id: string, auth_url: string, } | { "status": "waiting", session_id: string, auth_url: string, } | { "status": "ready", session_id: string, 
+/**
+ * Ephemeral in-memory handle (expires after 10 minutes or on verify/save).
+ */
+secret_id: string, bytes: number, logs: Array<DebugEntry>, markdown: string, } | { "status": "failed", session_id: string, error: string, logs: Array<DebugEntry>, markdown: string, };
 
 export type SnapshotInfo = { id: string, time: UnixTime, host: string, 
 /**

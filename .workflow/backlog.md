@@ -1,20 +1,11 @@
 # Backlog
 
-## B-0003: Guided destination onboarding, Google Drive sign-in, and recovery summary
-
-- Status: Ready for Shape
-- Value: Turns Google Drive and destination setup into one guided UI and CLI flow with embedded docs, in-flow OAuth sign-in, read-only or writable token storage, join support, and a recovery summary.
-- Direction: [Onboarding and plugins](direction/onboarding-and-plugins.md)
-- Feature Brief: [B-0003 brief](features/B-0003/brief.md)
-- Relationships: Shares onboarding contract with [B-0004](features/B-0004/brief.md).
-
 ## B-0004: WASM plugin host, Backblaze B2 add-only storage, and third-party plugins
 
 - Status: Ready for Shape
 - Value: Adds sandboxed WASM plugins with explicit capability grants, ships Backblaze B2 with add-only ransomware protection, migrates 1Password, Google Drive, and ntfy into shipped plugins, and supports third-party password managers and storage.
 - Direction: [Onboarding and plugins](direction/onboarding-and-plugins.md)
 - Feature Brief: [B-0004 brief](features/B-0004/brief.md)
-- Relationships: Extends the onboarding and diagnostic model from [B-0003](features/B-0003/brief.md).
 
 ## B-0005: macOS and Windows support
 

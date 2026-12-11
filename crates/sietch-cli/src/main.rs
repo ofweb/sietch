@@ -330,6 +330,9 @@ mod tests {
             "dest init usb --new-chunker-params",
             "dest add usb --path /mnt/usb --password env://PW",
             "dest add drive --plugin gdrive --client-id id --client-secret env://S --token env://T",
+            "dest guide gdrive",
+            "dest set drive --token env://T",
+            "dest sign-in drive --no-browser",
             "dest rm usb",
             "dest password usb --device desk",
             "snapshots --plan docs --device desk",
@@ -344,6 +347,7 @@ mod tests {
             "history /home/u/docs/a.txt",
             "invite desk --out -",
             "join Cargo.toml --path nas=/mnt/nas --password nas=env://PW",
+            "join Cargo.toml --inspect",
             "devices",
             "devices rm desk",
             "config show --device desk",
@@ -368,6 +372,8 @@ mod tests {
             "secrets health 1password",
             "secrets test env://PW",
             "secrets rm 1password",
+            "secrets generate repo-pw",
+            "secrets recovery",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

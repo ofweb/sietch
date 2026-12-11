@@ -516,6 +516,50 @@ pub fn defines_secret_provider(text: &str, name: &str) -> bool {
     })
 }
 
+/// How `update_destination` alters a destination's `password` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordEdit<'a> {
+    Keep,
+    Set(&'a sietch_types::SecretRef),
+    Clear,
+}
+
+/// Updates settings and/or password on an existing `[destination.<id>]`,
+/// preserving comments and untouched fields.
+pub fn update_destination(
+    text: &str,
+    id: &str,
+    settings: &std::collections::BTreeMap<String, String>,
+    password: PasswordEdit<'_>,
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let destinations = doc
+        .get_mut("destination")
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoDestination(id.to_owned()))?;
+    let table = destinations
+        .get_mut(id)
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoDestination(id.to_owned()))?;
+    for (key, val) in settings {
+        if val.is_empty() {
+            table.remove(key);
+        } else {
+            table.insert(key, value(val.as_str()));
+        }
+    }
+    match password {
+        PasswordEdit::Keep => {}
+        PasswordEdit::Clear => {
+            table.remove("password");
+        }
+        PasswordEdit::Set(pw) => {
+            table.insert("password", value(pw.as_str()));
+        }
+    }
+    Ok(doc.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

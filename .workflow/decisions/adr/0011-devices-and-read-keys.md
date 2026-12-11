@@ -34,4 +34,3 @@ Applies to device keys, `invite`/`join`/`devices`, repository layout, read keys,
 
 - [ADR-0006: Shared state as SQLite session records](0006-shared-state-as-sqlite-records.md)
 - [ADR-0010: Records, device keys and sync](0010-records-keys-and-sync.md)
-- [B-0003: Guided destination onboarding](../../features/B-0003/brief.md)

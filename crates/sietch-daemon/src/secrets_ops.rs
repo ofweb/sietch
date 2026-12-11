@@ -42,7 +42,7 @@ pub fn sync_provider_tokens(resolver: &Resolver, loaded: Option<&Loaded>) {
     resolver.set_provider_tokens(tokens);
 }
 
-fn convert_trace(trace: CommandTrace) -> DebugEntry {
+pub(crate) fn convert_trace(trace: CommandTrace) -> DebugEntry {
     DebugEntry {
         action: trace.action,
         program: trace.program,
