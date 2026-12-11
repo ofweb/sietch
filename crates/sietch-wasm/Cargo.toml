@@ -2,6 +2,7 @@
 name = "sietch-wasm"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 description = "The rule engine for the web UI, as WebAssembly: checks, tests and edits config text in the browser."

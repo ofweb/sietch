@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 repository = "https://github.com/ofweb/sietch"
+license = "AGPL-3.0-or-later"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
