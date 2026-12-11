@@ -236,6 +236,19 @@ h3 {
   color: var(--text-3);
 }
 
+.source-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  text-decoration: none;
+}
+
+.source-link:hover {
+  color: var(--text-2);
+  text-decoration: underline;
+}
+
 .live {
   display: flex;
   align-items: center;

@@ -19,6 +19,21 @@ const nav: NavItem[] = [
   { to: "/destinations", label: "Destinations", icon: "drive" },
 ];
 
+/**
+ * Where this build's source is. The AGPL (section 13) asks whoever runs a
+ * changed sietch for others to offer them its source: point this at yours.
+ */
+export const SOURCE_URL = "https://github.com/ofweb/sietch";
+
+function SourceLink({ className }: { className: string }) {
+  return (
+    <a className={className} href={SOURCE_URL} target="_blank" rel="noreferrer">
+      <Icon name="code" />
+      <span>Source code</span>
+    </a>
+  );
+}
+
 /** What fits in the phone's bottom bar; the rest is under More. */
 const PHONE_BAR = 5;
 
@@ -70,6 +85,7 @@ function MoreMenu({ page, items }: { page: Page; items: NavItem[] }) {
       {open && (
         <div className="more-menu">
           <NavLinks page={page} inbox={0} items={items} />
+          <SourceLink className="nav-link" />
         </div>
       )}
     </div>
@@ -133,6 +149,7 @@ export function Layout({
             {liveText[live]}
           </span>
           <ThemeSwitch />
+          <SourceLink className="source-link" />
         </div>
       </nav>
       <header className="topbar">
