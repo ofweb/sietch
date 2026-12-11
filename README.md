@@ -157,6 +157,8 @@ crate layout, pitfalls and the working agreement. Then read
 
 ## Licence
 
+Copyright (C) 2026 Sune Scheuerlein-Tougaard
+
 sietch is free software under the [GNU Affero General Public License](LICENSE),
 version 3 or any later version. If you change it and let others use your
 changed version, including over a network through its web UI, you must offer
