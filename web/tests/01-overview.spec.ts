@@ -1,4 +1,4 @@
-import { expect, shot, test } from "./fixtures";
+import { expect, isPhone, shot, test } from "./fixtures";
 
 test("the overview shows every computer and its plans", async ({ page, world, signIn }, info) => {
   await signIn(page, world.laptop);
@@ -22,4 +22,13 @@ test("the overview shows every computer and its plans", async ({ page, world, si
   // Backing up by hand shows up live, through the event socket.
   await laptop.getByTestId("plan-documents").getByRole("button", { name: "Back up now" }).click();
   await expect(laptop.getByTestId("plan-documents").getByText("Backed up just now")).toBeVisible();
+});
+
+// The AGPL asks that people using sietch over the network can get its source.
+test("every page links to sietch's source code", async ({ page, world, signIn }, info) => {
+  await signIn(page, world.laptop);
+  if (isPhone(info)) await page.getByRole("button", { name: "More" }).click();
+  const link = page.getByRole("link", { name: "Source code" }).locator("visible=true");
+  await expect(link).toHaveAttribute("href", "https://github.com/ofweb/sietch");
+  await shot(page, info, "source-link");
 });
