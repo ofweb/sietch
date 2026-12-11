@@ -93,7 +93,7 @@ function Running({ job }: { job: JobView }) {
       <div className="item-main stack" style={{ gap: 6 }}>
         <div className="row">
           <span className="item-title">{jobTitle(job)}</span>
-          {job.cancelling ? <Chip tone="warn">Stopping…</Chip> : <Chip tone="info">Running</Chip>}
+          {job.cancelling ? <Chip tone="warn">Stopping…</Chip> : <Chip tone="accent">Running</Chip>}
         </div>
         <div className="progress" aria-label="In progress">
           <span />

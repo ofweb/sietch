@@ -162,7 +162,7 @@ export function Icon({ name, label }: { name: IconName; label?: string }) {
 export function Logo() {
   return (
     <svg viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="8" fill="var(--accent)" />
+      <path d="M0 0H32V23L23 32H0Z" fill="var(--accent)" />
       <path
         d="M6 22c4-7 8-10 10-10s6 3 10 10"
         fill="none"

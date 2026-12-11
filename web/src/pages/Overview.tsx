@@ -18,7 +18,7 @@ import { useAct, useDevices, useInbox, useStatus } from "../queries";
 import { Link } from "../router";
 
 function planState(plan: PlanView, now: UnixTime): { tone?: Tone; text: string } {
-  if (plan.job?.state === "running") return { tone: "info", text: "Backing up now" };
+  if (plan.job?.state === "running") return { tone: "accent", text: "Backing up now" };
   if (plan.job?.state === "waiting") return { tone: "info", text: "Waiting to run" };
   if (plan.failures > 0) {
     return { tone: "bad", text: plan.failures === 1 ? "Last run failed" : `Failed ${plan.failures}×` };
@@ -62,7 +62,7 @@ function PlanRow({
   const state = planState(plan, status.now);
   const busy = plan.job !== undefined && plan.job !== null;
   return (
-    <li data-testid={`plan-${plan.plan}`}>
+    <li data-testid={`plan-${plan.plan}`} data-failed={plan.failures > 0 || undefined}>
       <div className="item-main">
         <div className="row" style={{ gap: 10 }}>
           <span className="item-title">{plan.plan}</span>
@@ -87,9 +87,7 @@ function PlanRow({
           <div className="item-sub">{waitingBecause(plan.job.blocked)}</div>
         )}
         {plan.last_error && plan.failures > 0 && (
-          <div className="item-sub" style={{ color: "var(--bad)" }}>
-            {oneLine(plan.last_error)}
-          </div>
+          <div className="hazard">{oneLine(plan.last_error)}</div>
         )}
       </div>
       {plan.job?.state === "running" && <Progress job={plan.job} />}
@@ -114,8 +112,7 @@ function DeviceCard({ device, held }: { device: DeviceView; held: Map<string, nu
   const now = status.data?.now;
   return (
     <section className="card" aria-label={device.device} data-testid={`device-${device.device}`}>
-      <div className="card-head">
-        <Icon name="laptop" />
+      <div className="card-head" data-tab={device.this ? "this" : "other"}>
         <h2>{device.device}</h2>
         {device.this ? (
           <Chip tone="accent">This computer</Chip>
@@ -170,6 +167,37 @@ function DeviceCard({ device, held }: { device: DeviceView; held: Map<string, nu
   );
 }
 
+/** This computer's plans at a glance, before the detail. */
+function Readouts({ status }: { status: StatusView }) {
+  const plans = status.plans;
+  const failing = plans.filter((p) => p.failures > 0).length;
+  const running = plans.filter((p) => p.job?.state === "running").length;
+  const overdue = plans.filter((p) => p.stale && p.failures === 0).length;
+  const fine = plans.filter((p) => p.last_success && p.failures === 0 && !p.stale).length;
+  return (
+    <dl className="readouts" aria-label="This computer's plans" data-testid="readouts">
+      <div className="readout" data-tone={fine === plans.length ? "ok" : undefined}>
+        <dt>Backed up</dt>
+        <dd>
+          {fine}/{plans.length}
+        </dd>
+      </div>
+      <div className="readout" data-tone={failing > 0 ? "bad" : undefined}>
+        <dt>Failing</dt>
+        <dd>{failing}</dd>
+      </div>
+      <div className="readout" data-tone={overdue > 0 ? "warn" : undefined}>
+        <dt>Overdue</dt>
+        <dd>{overdue}</dd>
+      </div>
+      <div className="readout" data-tone={running > 0 ? "accent" : undefined}>
+        <dt>Running</dt>
+        <dd>{running}</dd>
+      </div>
+    </dl>
+  );
+}
+
 function Welcome() {
   return (
     <div className="card">
@@ -212,6 +240,7 @@ export function Overview() {
           : "How this computer's backups are doing."}
       </PageHead>
       <div className="stack">
+        {own.data && own.data.plans.length > 0 && <Readouts status={own.data} />}
         {(devices.isPending || own.isPending) && (
           <>
             <Skeleton />
