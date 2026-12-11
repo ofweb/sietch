@@ -50,7 +50,7 @@ printf 'correct horse'"#,
     let secret = resolver(bin.path())
         .resolve(&reference("op://sietch/usb/password"))
         .unwrap();
-    assert_eq!(secret.expose(), "correct horse");
+    assert_eq!(secret.expose_secret(), "correct horse");
 }
 
 #[test]
@@ -65,7 +65,7 @@ echo ops_from_tpm"#,
     let secret = resolver(bin.path())
         .resolve(&reference("systemd-creds://op-token"))
         .unwrap();
-    assert_eq!(secret.expose(), "ops_from_tpm");
+    assert_eq!(secret.expose_secret(), "ops_from_tpm");
 }
 
 #[test]
@@ -117,4 +117,96 @@ fn a_hung_program_is_given_up_on() {
         "{err}"
     );
     assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn keychain_seals_and_decrypts_at_runtime_and_feeds_op_bootstrap_token() {
+    let bin = tempfile::tempdir().unwrap();
+    let creds_dir = tempfile::tempdir().unwrap();
+    // Fake systemd-creds that wraps bytes with a recognizable prefix (no plaintext match).
+    fake(
+        bin.path(),
+        "systemd-creds",
+        r#"case "$1" in
+  encrypt)
+    out="$5"
+    printf 'SEALED:' > "$out"
+    tr 'A-Za-z' 'N-ZA-Mn-za-m' >> "$out"
+    ;;
+  decrypt)
+    in="$4"
+    sed 's/^SEALED://' "$in" | tr 'A-Za-z' 'N-ZA-Mn-za-m'
+    ;;
+  *)
+    echo "unexpected: $*" >&2; exit 1 ;;
+esac"#,
+    );
+    fake(
+        bin.path(),
+        "op",
+        r#"case "$1" in
+  --version)
+    echo "2.30.0"
+    ;;
+  vault)
+    [ "$OP_SERVICE_ACCOUNT_TOKEN" = "ops_secret_token_42" ] || { echo "bad token: $OP_SERVICE_ACCOUNT_TOKEN" >&2; exit 1; }
+    echo '[{"id":"v1","name":"sietch"}]'
+    ;;
+  read)
+    [ "$OP_SERVICE_ACCOUNT_TOKEN" = "ops_secret_token_42" ] || { echo "bad token" >&2; exit 1; }
+    printf 'repo-pass-99'
+    ;;
+  *)
+    echo "unexpected: $*" >&2; exit 1 ;;
+esac"#,
+    );
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = vec![PathBuf::from(bin.path())];
+    dirs.extend(std::env::split_paths(&path));
+    let env = Env::process().set("PATH", std::env::join_paths(dirs).unwrap());
+
+    let token = sietch_secrets::SecretString::from("ops_secret_token_42");
+    let trace = sietch_secrets::store_credential(
+        creds_dir.path(),
+        "1password-service-account",
+        &token,
+        &env,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(trace.exit_code, Some(0));
+    // Stored file must not contain plaintext.
+    let on_disk =
+        fs::read_to_string(creds_dir.path().join("1password-service-account.cred")).unwrap();
+    assert!(!on_disk.contains("ops_secret_token_42"));
+    assert_eq!(
+        sietch_secrets::list_credentials(creds_dir.path()),
+        vec!["1password-service-account".to_owned()]
+    );
+
+    let resolver = Resolver::new(env).with_credentials_dir(creds_dir.path());
+    let token_ref = reference("keychain://1password-service-account");
+    resolver.set_provider_token("op", Some(token_ref.clone()));
+
+    let health = resolver.check_1password_health(Some(&token_ref));
+    let sietch_secrets::OnePasswordStatus::Connected { vaults } = &health.status else {
+        panic!("expected connected health: {health:?}");
+    };
+    assert_eq!(health.op_version.as_deref(), Some("2.30.0"));
+    assert_eq!(vaults.len(), 1);
+    assert_eq!(vaults[0].name, "sietch");
+    // Traces must never contain the token plaintext.
+    for entry in &health.traces {
+        assert!(!entry.stderr.contains("ops_secret_token_42"));
+        assert!(!format!("{entry:?}").contains("ops_secret_token_42"));
+    }
+
+    let traced = resolver.resolve_traced(&reference("op://sietch/drive/secret"));
+    let resolved = traced.secret.unwrap();
+    assert_eq!(resolved.expose_secret(), "repo-pass-99");
+    for entry in &traced.traces {
+        assert!(!format!("{entry:?}").contains("repo-pass-99"));
+        assert!(!format!("{entry:?}").contains("ops_secret_token_42"));
+    }
 }

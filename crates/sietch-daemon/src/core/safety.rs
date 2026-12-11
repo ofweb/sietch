@@ -132,7 +132,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             let url = match ping {
                 Ping::Url(url) => url,
                 Ping::Secret(reference) => match secrets.resolve(&reference) {
-                    Ok(secret) => secret.expose().trim().to_owned(),
+                    Ok(secret) => secret.expose_secret().trim().to_owned(),
                     Err(err) => {
                         eprintln!("plan `{plan}`: can't read its ping URL: {err}");
                         return;

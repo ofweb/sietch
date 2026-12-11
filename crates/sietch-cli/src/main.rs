@@ -17,6 +17,7 @@ mod queue_cmd;
 mod receive_cmd;
 mod rules_cmd;
 mod run_cmd;
+mod secrets_cmd;
 mod snapshots_cmd;
 mod status_cmd;
 mod table;
@@ -104,6 +105,10 @@ enum Command {
     Ui(ui_cmd::UiArgs),
     /// Check system health and print redacted diagnostics.
     Doctor(doctor_cmd::DoctorArgs),
+    /// Manage the OS credential store, password managers, and test secret
+    /// references.
+    #[command(subcommand)]
+    Secrets(secrets_cmd::SecretsCommand),
     /// What needs looking at, on every device: failing and overdue plans,
     /// devices not heard from.
     Inbox(ui_cmd::InboxArgs),
@@ -148,6 +153,7 @@ impl Command {
             Self::Config(command) => command.request()?,
             Self::Ui(args) => args.request(),
             Self::Doctor(args) => args.request(),
+            Self::Secrets(command) => command.request(),
             Self::Inbox(args) => args.request(),
             Self::Plans(command) => command.request(),
             Self::Receive(args) => args.request(home)?,
@@ -253,6 +259,7 @@ fn run(cli: Cli) -> ErResult<ExitCode, CliError> {
         Command::Config(command) => config_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Ui(args) => ui_cmd::ui(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Doctor(args) => doctor_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Secrets(command) => secrets_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Inbox(args) => ui_cmd::inbox(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Plans(command) => ui_cmd::plans(&env, &command).map(|()| ExitCode::SUCCESS),
         Command::Receive(args) => receive_cmd::run(&env, &args),
@@ -354,6 +361,13 @@ mod tests {
             "copy desk:/home/anna/a.pdf ~/Downloads --wait",
             "ui --no-browser",
             "doctor",
+            "secrets ls",
+            "secrets setup 1password --vault sietch",
+            "secrets default keychain",
+            "secrets store my-secret --stdin",
+            "secrets health 1password",
+            "secrets test env://PW",
+            "secrets rm 1password",
         ];
         let mut covered = std::collections::BTreeSet::new();
         for line in commands {

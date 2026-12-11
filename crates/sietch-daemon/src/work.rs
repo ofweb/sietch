@@ -98,6 +98,7 @@ pub(crate) fn open_in(
             .storage_secrets
             .get(reference.as_str())
             .cloned()
+            .map(sietch_secrets::SecretString::from)
             .ok_or_else(|| format!("the daemon sent no `{reference}`"))
     };
     let place = access::place(id, dest, &input.home, &secret)?;
@@ -113,7 +114,7 @@ pub(crate) fn open_in(
         )?,
     };
     access::repository(id, &place, owner)?
-        .open(password.expose())
+        .open(password.expose_secret())
         .map_err(|err| crate::failure(access::open_failed(id, owner, &input.device), &err))
 }
 

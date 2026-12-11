@@ -329,7 +329,7 @@ impl Pass<'_> {
             .access
             .password(&place.id, &place.config, &place.place, device)
             .map_err(|f| f.one_line())?;
-        let repo = repository.open(password.expose()).map_err(|err| {
+        let repo = repository.open(password.expose_secret()).map_err(|err| {
             crate::failure(access::open_failed(&place.id, device, self.this()), &err).one_line()
         })?;
         let key = RecordKey::derive(&repo.master_key());

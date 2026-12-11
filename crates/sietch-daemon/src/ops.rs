@@ -154,7 +154,7 @@ pub fn dest_init(
         causes: f.causes,
     })?;
     let repo = target
-        .init(password.expose(), like.as_ref())
+        .init(password.expose_secret(), like.as_ref())
         .map_err(|err| crate::failure(failed(), &err))?;
     Ok(Response::Initialised {
         destination: id.clone(),
@@ -457,7 +457,7 @@ pub fn dest_password(
         destination: id.clone(),
         device: owner.clone(),
         location: repository(id, &place, owner)?.location(),
-        password: password.expose().to_owned(),
+        password: password.expose_secret().to_owned(),
     })
 }
 

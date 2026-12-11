@@ -329,13 +329,13 @@ fn sign_in(env: &Env, args: &SignInArgs) -> ErResult<(), CliError> {
         eprintln!("(No browser opened: open the address above.)");
     }
     let token = sign_in
-        .finish(secret.expose(), Duration::from_secs(300))
+        .finish(&secret.to_secret_string(), Duration::from_secs(300))
         .er_val(|problem: String| problem)?;
     eprintln!(
         "Signed in. The token below lets this device reach `{id}`: keep it in your password \
          manager and point `token` at it (`token = \"op://...\"` in [destination.{id}]). sietch \
          doesn't store it.\n"
     );
-    println!("{token}");
+    println!("{}", secrecy::ExposeSecret::expose_secret(&token));
     Ok(())
 }

@@ -105,8 +105,8 @@ impl FakeDrive {
         DriveSettings {
             folder: folder.to_owned(),
             client_id: CLIENT_ID.to_owned(),
-            client_secret: CLIENT_SECRET.to_owned(),
-            refresh_token: REFRESH_TOKEN.to_owned(),
+            client_secret: secrecy::SecretString::from(CLIENT_SECRET),
+            refresh_token: secrecy::SecretString::from(REFRESH_TOKEN),
             endpoints: DriveEndpoints::at(&self.url),
         }
     }

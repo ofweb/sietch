@@ -74,7 +74,6 @@ Acceptance:
 - [Onboarding and plugins](../../direction/onboarding-and-plugins.md)
 - [PDR-0001: User-owned Google OAuth client](../../decisions/pdr/0001-user-owned-google-oauth-client.md)
 - [PDR-0002: Secret store control and redacted diagnostics](../../decisions/pdr/0002-secret-store-control-and-redacted-diagnostics.md)
-- [B-0002: Native OS credential store and secret-provider onboarding](../B-0002/brief.md)
 - [B-0003: Guided destination onboarding](../B-0003/brief.md)
 - [ADR-0008: Every destination is a storage plugin](../../decisions/adr/0008-storage-providers-as-plugins.md)
 - [ADR-0018: Use secrecy for all in-memory secrets](../../decisions/adr/0018-secrecy-for-all-secrets.md)

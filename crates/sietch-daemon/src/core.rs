@@ -237,6 +237,10 @@ impl<H: Host, R: Runner> Core<H, R> {
                         }
                         self.config.loaded = Some(Arc::new(loaded));
                         self.config.problem = None;
+                        crate::secrets_ops::sync_provider_tokens(
+                            &self.secrets,
+                            self.config.loaded.as_deref(),
+                        );
                     }
                     Err(problem) => {
                         eprintln!("config: {}", problem.one_line());
@@ -1321,6 +1325,80 @@ impl<H: Host, R: Runner> Core<H, R> {
                     )))
                 })
             }
+            Request::SecretsList => {
+                let loaded = self.config.loaded.clone();
+                self.off_core(reply, move |paths| {
+                    Ok(Response::Secrets(crate::secrets_ops::list(
+                        paths,
+                        loaded.as_deref(),
+                    )))
+                })
+            }
+            Request::SecretSetup {
+                name,
+                kind,
+                token,
+                token_ref,
+                vault,
+                writable,
+                make_default,
+            } => {
+                let secrets = Arc::clone(&self.secrets);
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    crate::secrets_ops::setup(
+                        paths,
+                        &secrets,
+                        now,
+                        &name,
+                        &kind,
+                        token,
+                        token_ref,
+                        vault,
+                        writable,
+                        make_default,
+                    )
+                })
+            }
+            Request::SecretDefault { provider } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    crate::secrets_ops::set_default(paths, now, &provider)
+                })
+            }
+            Request::SecretStore { name, value } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core_changing(reply, &[Change::Config], move |paths| {
+                    crate::secrets_ops::store(paths, &secrets, &name, value)
+                })
+            }
+            Request::SecretHealth { provider } => {
+                let loaded = self.config.loaded.clone();
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    Ok(Response::SecretHealth(crate::secrets_ops::health(
+                        paths,
+                        loaded.as_deref(),
+                        &secrets,
+                        provider.as_deref(),
+                    )))
+                })
+            }
+            Request::SecretTest { reference } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |_paths| {
+                    Ok(Response::SecretTest(crate::secrets_ops::test_reference(
+                        &secrets, &reference,
+                    )))
+                })
+            }
+            Request::SecretRemove { name, credential } => {
+                let secrets = Arc::clone(&self.secrets);
+                let now = self.host.now();
+                self.off_core_changing(reply, &[Change::Config, Change::Status], move |paths| {
+                    crate::secrets_ops::remove(paths, &secrets, now, &name, credential)
+                })
+            }
         }
     }
 
@@ -1519,6 +1597,13 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::ReceiveRemove { .. }
         | Request::Inbox
         | Request::UiLink
-        | Request::Doctor => &[],
+        | Request::Doctor
+        | Request::SecretsList
+        | Request::SecretSetup { .. }
+        | Request::SecretDefault { .. }
+        | Request::SecretStore { .. }
+        | Request::SecretHealth { .. }
+        | Request::SecretTest { .. }
+        | Request::SecretRemove { .. } => &[],
     }
 }

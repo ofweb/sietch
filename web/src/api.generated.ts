@@ -95,6 +95,8 @@ export type CredsStatus = "tpm2_and_host" | "host_key_only" | "unavailable";
 
 export type DaemonHealth = { "status": "reachable", socket: string, uptime_secs: number, pid: number, } | { "status": "unreachable", socket: string, problem: string, };
 
+export type DebugEntry = { action: string, program: string, args?: Array<string>, env?: Array<RedactedEnv>, exit_code?: number | null, duration_ms: number, stderr?: string, detail?: string | null, };
+
 export type DestinationId = string;
 
 export type DestinationSync = { destination: DestinationId, 
@@ -491,6 +493,8 @@ last_at?: UnixTime | null, last?: ReceiveSummary | null, error?: Failure | null,
 
 export type ReceivesView = { now: UnixTime, receives: Array<ReceiveView>, };
 
+export type RedactedEnv = { name: string, redacted: string, };
+
 export type Reply = { "event": Event } | { "done": Response } | { "error": Failure };
 
 export type Request = { "request": "status", device?: DeviceId | null, } | { "request": "queue" } | { "request": "enqueue", job: JobKind, 
@@ -582,7 +586,7 @@ match: MatcherSpec,
  * The folder here that takes the place of the one the match starts
  * from: absolute, or below `~/`.
  */
-into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" };
+into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: WireSecret | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: WireSecret, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, };
 
 export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
 /**
@@ -597,7 +601,7 @@ problems?: Array<Failure>, } | { "response": "synced", destinations: Array<Desti
 /**
  * Where the repository is, for `restic -r`.
  */
-location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "ok" };
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "secrets" } & SecretsView | { "response": "secret_setup_result", file: string, provider: string, token_ref?: SecretRef | null, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_stored", reference: SecretRef, bytes: number, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_health" } & SecretHealthView | { "response": "secret_test" } & SecretTestView | { "response": "secret_removed", name: string, credential: boolean, file?: string | null, } | { "response": "ok" };
 
 export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
 
@@ -678,7 +682,31 @@ partial?: boolean, files: number, size: ByteSize, files_new: number, files_chang
  */
 held?: HeldRun | null, };
 
+export type SecretHealthView = { provider: string, summary: string, cli_path?: string | null, cli_version?: string | null, logs: Array<DebugEntry>, markdown: string, } & ({ "status": "connected", vaults: Array<VaultView>, } | { "status": "failed", error: string, });
+
+export type SecretProviderView = { name: string, kind: string, scheme: string, token_ref?: SecretRef | null, has_token: boolean, vault?: string | null, writable: boolean, };
+
 export type SecretRef = string;
+
+export type SecretTestView = { reference: SecretRef, duration_ms: number, logs: Array<DebugEntry>, markdown: string, } & ({ "status": "resolved", bytes: number, } | { "status": "failed", error: string, });
+
+export type SecretsView = { 
+/**
+ * `"keychain"` or the name of a configured provider.
+ */
+default_provider: string, keychain: CredsHealth, 
+/**
+ * Names of credentials sealed in `keychain://` (never their values).
+ */
+stored_credentials: Array<string>, providers: Array<SecretProviderView>, 
+/**
+ * Live status of the `op` binary on the daemon's `PATH`.
+ */
+one_password_cli: ToolCheck, 
+/**
+ * Embedded Markdown setup guide (`docs/1password.md`).
+ */
+one_password_guide: string, };
 
 export type SnapshotInfo = { id: string, time: UnixTime, host: string, 
 /**
@@ -746,6 +774,10 @@ export type Unmet = { "ac_power": { wanted: boolean, } } | { "metered": { wanted
 
 export type Unreadable = { path: string, error: string, };
 
+export type VaultView = { id: string, name: string, };
+
 export type Verdict = "included" | "excluded" | "not_selected";
+
+export type WireSecret = string;
 
 export type WrittenAt = { file: string, line: number, };

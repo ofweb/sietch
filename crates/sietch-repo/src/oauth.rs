@@ -13,6 +13,7 @@ use std::{
 };
 
 use base64::Engine as _;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
@@ -91,7 +92,11 @@ impl SignIn {
 
     /// Waits up to `timeout` for the browser to come back, and trades its
     /// code for a refresh token.
-    pub fn finish(self, client_secret: &str, timeout: Duration) -> Result<String, String> {
+    pub fn finish(
+        self,
+        client_secret: &SecretString,
+        timeout: Duration,
+    ) -> Result<SecretString, String> {
         let deadline = Instant::now() + timeout;
         self.listener
             .set_nonblocking(true)
@@ -173,14 +178,14 @@ impl SignIn {
         Ok(field("code"))
     }
 
-    fn exchange(&self, code: &str, client_secret: &str) -> Result<String, String> {
+    fn exchange(&self, code: &str, client_secret: &SecretString) -> Result<SecretString, String> {
         let response = self
             .endpoints
             .agent()
             .post(&self.endpoints.token)
             .send_form([
                 ("client_id", self.client_id.as_str()),
-                ("client_secret", client_secret),
+                ("client_secret", client_secret.expose_secret()),
                 ("code", code),
                 ("code_verifier", self.verifier.as_str()),
                 ("redirect_uri", self.redirect.as_str()),
@@ -209,6 +214,7 @@ impl SignIn {
         }
         tokens
             .refresh_token
+            .map(SecretString::from)
             .ok_or_else(|| "Google's sign-in sent no refresh token; sign in again".to_owned())
     }
 }
@@ -283,10 +289,10 @@ mod tests {
         assert!(url.contains("drive.file"), "{url}");
         let browser = std::thread::spawn(move || browse(&url));
         let token = sign_in
-            .finish(CLIENT_SECRET, Duration::from_secs(10))
+            .finish(&SecretString::from(CLIENT_SECRET), Duration::from_secs(10))
             .unwrap();
         browser.join().unwrap();
-        assert_eq!(token, REFRESH_TOKEN);
+        assert_eq!(token.expose_secret(), REFRESH_TOKEN);
     }
 
     #[test]
@@ -294,7 +300,10 @@ mod tests {
         let drive = FakeDrive::start();
         let sign_in = SignIn::start(DriveEndpoints::at(drive.url()), CLIENT_ID).unwrap();
         let err = sign_in
-            .finish(CLIENT_SECRET, Duration::from_millis(100))
+            .finish(
+                &SecretString::from(CLIENT_SECRET),
+                Duration::from_millis(100),
+            )
             .unwrap_err();
         assert!(err.contains("in time"), "{err}");
     }

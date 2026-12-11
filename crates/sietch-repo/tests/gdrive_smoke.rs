@@ -30,8 +30,8 @@ fn real_drive_round_trip() {
     let storage = DriveStorage::new(DriveSettings {
         folder,
         client_id,
-        client_secret,
-        refresh_token,
+        client_secret: secrecy::SecretString::from(client_secret),
+        refresh_token: secrecy::SecretString::from(refresh_token),
         endpoints: DriveEndpoints::google(),
     });
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
