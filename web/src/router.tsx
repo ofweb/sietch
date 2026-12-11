@@ -11,6 +11,7 @@ export const pages = [
   "/inbox",
   "/devices",
   "/destinations",
+  "/diagnostics",
   "/setup",
 ] as const;
 export type Page = (typeof pages)[number];

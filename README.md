@@ -72,16 +72,10 @@ just sietch status
 `just install` does three things:
 - builds an optimized `sietch`;
 - copies it to `~/.local/bin`;
-- writes systemd user units that start the daemon when it's first needed.
-
-It then prints the two commands that turn the units on:
+- runs `sietch daemon install`, which writes systemd user units, installs a desktop menu entry and icon, reloads systemd, and enables and starts the daemon (pass `--no-start` to only write files; `loginctl enable-linger` is left at your system default).
 
 ```bash
 just install
-```
-
-```bash
-systemctl --user daemon-reload && systemctl --user enable --now sietch.socket sietch.service
 ```
 
 Then add where backups go and what to back up. The config this writes is
@@ -134,7 +128,9 @@ sietch join sietch-invite-desk.toml
 | `sietch ls <folder>` and `sietch history <file>` | what's backed up, and every version of it |
 | `sietch restore latest <path> --plan <plan> --to <folder>` | get files back |
 | `sietch explain <path>` and `sietch preview` | which rules pick what |
-| `sietch ui` | the web UI, signed in |
+| `sietch ui` | the web UI, signed in (opens `/setup` on a new computer) |
+| `sietch doctor` | check system health and print redacted diagnostics (`--json`, `--markdown`) |
+| `sietch daemon logs` | show recent daemon logs (`start`, `stop`, `restart`, `status`, `install` also available) |
 
 Every command has `--help`.
 

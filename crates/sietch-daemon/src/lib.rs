@@ -6,6 +6,7 @@ mod access;
 mod config;
 mod core;
 mod device;
+pub mod doctor;
 mod history;
 mod host;
 mod ops;

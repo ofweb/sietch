@@ -27,7 +27,7 @@ test("invite a computer, join it, and remove a lost one", async ({ browser, page
     const context = await browser.newContext();
     const denPage = await context.newPage();
     await signIn(denPage, den);
-    await denPage.getByRole("link", { name: "Set up backups" }).click();
+    await expect(denPage).toHaveURL(/\/setup$/);
     await denPage.getByRole("button", { name: /Join my other computers/ }).click();
     await denPage.getByLabel("Invite").fill(invite ?? "");
     await denPage.getByRole("button", { name: "Join" }).click();

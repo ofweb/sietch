@@ -68,7 +68,7 @@ function NavLinks({ page, inbox, items }: { page: Page; inbox: number; items: Na
 
 function MoreMenu({ page, items }: { page: Page; items: NavItem[] }) {
   const [open, setOpen] = useState(false);
-  const here = items.some((item) => item.to === page);
+  const here = items.some((item) => item.to === page) || page === "/diagnostics";
   useEffect(() => setOpen(false), [page]);
   return (
     <div className="more-wrap">
@@ -85,6 +85,14 @@ function MoreMenu({ page, items }: { page: Page; items: NavItem[] }) {
       {open && (
         <div className="more-menu">
           <NavLinks page={page} inbox={0} items={items} />
+          <Link
+            to="/diagnostics"
+            className="nav-link"
+            aria-current={page === "/diagnostics" ? "page" : undefined}
+          >
+            <Icon name="activity" />
+            <span>Diagnostics</span>
+          </Link>
           <SourceLink className="nav-link" />
         </div>
       )}
@@ -149,6 +157,14 @@ export function Layout({
             {liveText[live]}
           </span>
           <ThemeSwitch />
+          <Link
+            to="/diagnostics"
+            className="source-link"
+            aria-current={page === "/diagnostics" ? "page" : undefined}
+          >
+            <Icon name="activity" />
+            <span>Diagnostics</span>
+          </Link>
           <SourceLink className="source-link" />
         </div>
       </nav>

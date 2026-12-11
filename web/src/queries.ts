@@ -21,6 +21,7 @@ export const keys = {
     ["compare", device, path, from, to] as const,
   config: ["config"] as const,
   configHistory: ["config_history"] as const,
+  doctor: ["doctor"] as const,
   preview: (files: ConfigText[], plan: PlanId | null) => ["preview", files, plan] as const,
 };
 
@@ -115,6 +116,12 @@ export const useConfigHistory = () =>
     queryFn: () => ask({ request: "config_history" }, "config_history"),
   });
 
+export const useDoctor = () =>
+  useQuery({
+    queryKey: keys.doctor,
+    queryFn: () => ask({ request: "doctor" }, "doctor"),
+  });
+
 /** What the rules pick on this computer, with `files` (edits not saved
  * yet) standing in for the files they name. */
 export const usePreview = (files: ConfigText[] | null, plan: PlanId | null) =>
@@ -204,6 +211,7 @@ const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string
     ["receives"],
     ["config"],
     ["config_history"],
+    ["doctor"],
     ["preview"],
     ["explain"],
   ],

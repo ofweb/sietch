@@ -36,7 +36,7 @@ const COOKIE: &str = "sietch_session";
 pub struct UiAuth {
     addr: SocketAddr,
     session: String,
-    codes: Mutex<HashMap<String, Instant>>,
+    codes: Mutex<HashMap<String, (Instant, String)>>,
 }
 
 impl UiAuth {
@@ -48,23 +48,27 @@ impl UiAuth {
         }
     }
 
-    /// A link that signs a browser in, once, for a few minutes.
-    pub fn link(&self) -> Result<String, Failure> {
+    /// A link that signs a browser in, once, for a few minutes, then lands
+    /// at `next` (e.g. `/` or `/setup`).
+    pub fn link(&self, next: &str) -> Result<String, Failure> {
         let mut bytes = [0_u8; 16];
         getrandom::fill(&mut bytes)
             .map_err(|err| Failure::new(format!("can't make a sign-in link: {err}")))?;
         let code = hex::encode(bytes);
         let mut codes = self.codes.lock().unwrap_or_else(|e| e.into_inner());
-        codes.retain(|_, expires| *expires > Instant::now());
-        codes.insert(code.clone(), Instant::now() + LINK_LIFETIME);
+        codes.retain(|_, (expires, _)| *expires > Instant::now());
+        codes.insert(
+            code.clone(),
+            (Instant::now() + LINK_LIFETIME, next.to_owned()),
+        );
         Ok(format!("http://{}/login?code={code}", self.addr))
     }
 
-    fn redeem(&self, code: &str) -> bool {
+    fn redeem(&self, code: &str) -> Option<String> {
         let mut codes = self.codes.lock().unwrap_or_else(|e| e.into_inner());
         codes
             .remove(code)
-            .is_some_and(|expires| expires > Instant::now())
+            .and_then(|(expires, next)| (expires > Instant::now()).then_some(next))
     }
 
     /// The `Host` values this server answers to.
@@ -193,17 +197,17 @@ async fn login(
     if let Err(response) = check_host(&shared, &headers) {
         return response;
     }
-    if !shared.auth.redeem(&query.code) {
+    let Some(next) = shared.auth.redeem(&query.code) else {
         return plain(
             StatusCode::FORBIDDEN,
             "This sign-in link has been used or has expired. Run `sietch ui` again.",
         );
-    }
+    };
     let cookie = format!(
         "{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000",
         shared.auth.session
     );
-    ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+    ([(header::SET_COOKIE, cookie)], Redirect::to(&next)).into_response()
 }
 
 async fn request(State(shared): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
@@ -481,12 +485,12 @@ mod tests {
     #[test]
     fn links_work_once() {
         let auth = UiAuth::new("127.0.0.1:7457".parse().unwrap(), "s".repeat(64));
-        let link = auth.link().unwrap();
+        let link = auth.link("/setup").unwrap();
         let code = link.split("code=").nth(1).unwrap();
         assert!(link.starts_with("http://127.0.0.1:7457/login?code="));
-        assert!(auth.redeem(code));
-        assert!(!auth.redeem(code));
-        assert!(!auth.redeem("made-up"));
+        assert_eq!(auth.redeem(code).as_deref(), Some("/setup"));
+        assert!(auth.redeem(code).is_none());
+        assert!(auth.redeem("made-up").is_none());
     }
 
     #[test]

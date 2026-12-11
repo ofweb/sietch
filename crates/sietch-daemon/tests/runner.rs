@@ -24,6 +24,7 @@ fn worker(dir: &Path, script: &str) -> ProcessRunner {
         home: "/home/u".to_owned(),
         data_dir: dir.to_owned(),
         socket: dir.join("sietch.sock"),
+        custom_paths: true,
     };
     ProcessRunner::new(exe, paths, Arc::new(secrets))
 }

@@ -1,0 +1,612 @@
+//! Linux systemd user service, XDG desktop integration, credential store
+//! probing, and external tool discovery.
+//!
+//! Pure helpers (unit/desktop parsing, path matching) compile on every
+//! platform; live `systemctl`/`journalctl`/`loginctl`/`systemd-creds` probes
+//! run on Linux and degrade cleanly elsewhere.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Result of running a short-lived system command (`systemctl`, `journalctl`,
+/// etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandReport {
+    pub program: String,
+    pub args: Vec<String>,
+    pub code: Option<i32>,
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandReport {
+    /// Human-readable command line for printing what sietch ran.
+    pub fn display_command(&self) -> String {
+        if self.args.is_empty() {
+            self.program.clone()
+        } else {
+            format!("{} {}", self.program, self.args.join(" "))
+        }
+    }
+}
+
+/// Snapshot of systemd user units, desktop entry alignment, and linger status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemdProbe {
+    pub available: bool,
+    pub service_installed: bool,
+    pub socket_installed: bool,
+    pub service_state: String,
+    pub socket_state: String,
+    pub unit_exec_start: Option<String>,
+    pub exec_start_matches: Option<bool>,
+    pub desktop_installed: bool,
+    pub icon_installed: bool,
+    pub desktop_exec: Option<String>,
+    pub desktop_matches: Option<bool>,
+    pub linger: Option<bool>,
+    pub linger_note: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredsBackendStatus {
+    Tpm2AndHost,
+    HostKeyOnly,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredsProbe {
+    pub backend: String,
+    pub status: CredsBackendStatus,
+    pub detail: String,
+    pub stderr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolProbe {
+    pub name: String,
+    pub required: bool,
+    pub found: bool,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub note: Option<String>,
+}
+
+/// Whether this process has a graphical session capable of opening a browser.
+pub fn has_graphical_session() -> bool {
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let non_empty = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+        non_empty("DISPLAY") || non_empty("WAYLAND_DISPLAY")
+    } else {
+        true
+    }
+}
+
+pub fn xdg_config_home(home: &str) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| Path::new(home).join(".config"), PathBuf::from)
+}
+
+pub fn xdg_data_home(home: &str) -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| Path::new(home).join(".local/share"), PathBuf::from)
+}
+
+pub fn systemd_user_dir(home: &str) -> PathBuf {
+    xdg_config_home(home).join("systemd/user")
+}
+
+pub fn applications_dir(home: &str) -> PathBuf {
+    xdg_data_home(home).join("applications")
+}
+
+pub fn icons_dir(home: &str) -> PathBuf {
+    xdg_data_home(home).join("icons/hicolor/scalable/apps")
+}
+
+/// Formats an executable path for `ExecStart=` / `Exec=`, quoting it when it
+/// contains whitespace.
+pub fn format_exec_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if raw.chars().any(char::is_whitespace) {
+        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.into_owned()
+    }
+}
+
+pub fn render_service_unit(template: &str, exe: &Path) -> String {
+    template.replace("/usr/bin/sietch", &format_exec_path(exe))
+}
+
+pub fn render_desktop_entry(template: &str, exe: &Path) -> String {
+    template.replace("/usr/bin/sietch", &format_exec_path(exe))
+}
+
+/// Extracts the executable path from a systemd `ExecStart=` line.
+pub fn parse_unit_exec_start(unit_text: &str) -> Option<String> {
+    for line in unit_text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("ExecStart=") {
+            // Systemd allows leading modifier prefixes like `-`, `@`, `+`, `!`.
+            let rest = rest.trim_start_matches(['-', '@', '+', '!', ':']).trim();
+            if let Some(exec) = first_shell_token(rest) {
+                return Some(exec);
+            }
+        }
+    }
+    None
+}
+
+/// Extracts the executable path from a desktop entry `Exec=` line.
+pub fn parse_desktop_exec(desktop_text: &str) -> Option<String> {
+    for line in desktop_text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Exec=")
+            && let Some(exec) = first_shell_token(rest.trim())
+        {
+            return Some(exec);
+        }
+    }
+    None
+}
+
+fn first_shell_token(input: &str) -> Option<String> {
+    let mut chars = input.chars().peekable();
+    while chars.peek().is_some_and(|c| c.is_whitespace()) {
+        chars.next();
+    }
+    let first = *chars.peek()?;
+    if first == '"' || first == '\'' {
+        let quote = chars.next()?;
+        let mut out = String::new();
+        while let Some(c) = chars.next() {
+            if c == '\\' && quote == '"' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if c == quote {
+                break;
+            } else {
+                out.push(c);
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    } else {
+        let token: String = chars.take_while(|c| !c.is_whitespace()).collect();
+        (!token.is_empty()).then_some(token)
+    }
+}
+
+/// Whether `configured` points to the same binary as `running` (canonicalizing
+/// when both paths exist on disk).
+pub fn paths_match(configured: &str, running: &Path) -> bool {
+    let left = Path::new(configured);
+    if left == running {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(running)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Runs `program` with `args`, capturing stdout and stderr.
+pub fn run_command(program: &str, args: &[&str]) -> std::io::Result<CommandReport> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()?;
+    Ok(CommandReport {
+        program: program.to_owned(),
+        args: args.iter().map(|s| (*s).to_owned()).collect(),
+        code: output.status.code(),
+        success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// Reads the most recent lines from the user daemon's systemd journal.
+pub fn daemon_journal_tail(lines: usize) -> std::io::Result<CommandReport> {
+    let count = lines.to_string();
+    run_command(
+        "journalctl",
+        &["--user", "-u", "sietch.service", "-n", &count, "--no-pager"],
+    )
+}
+
+/// Finds an executable named `name` on the current process's `PATH`.
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if is_executable(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Checks whether `name` is available on `PATH` and optionally captures its
+/// version string.
+pub fn probe_tool(
+    name: &str,
+    version_args: &[&str],
+    required: bool,
+    note: Option<&str>,
+) -> ToolProbe {
+    let Some(path) = find_on_path(name) else {
+        return ToolProbe {
+            name: name.to_owned(),
+            required,
+            found: false,
+            path: None,
+            version: None,
+            note: note.map(ToOwned::to_owned),
+        };
+    };
+    let version = if version_args.is_empty() {
+        None
+    } else {
+        Command::new(&path)
+            .args(version_args)
+            .stdin(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                text.lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().chars().take(120).collect())
+            })
+    };
+    ToolProbe {
+        name: name.to_owned(),
+        required,
+        found: true,
+        path: Some(path.to_string_lossy().into_owned()),
+        version,
+        note: note.map(ToOwned::to_owned),
+    }
+}
+
+/// Probes Linux systemd user units, desktop entry, icon, and linger state.
+pub fn probe_systemd(home: &str, running_exe: &Path) -> SystemdProbe {
+    let unit_dir = systemd_user_dir(home);
+    let service_path = unit_dir.join("sietch.service");
+    let socket_path = unit_dir.join("sietch.socket");
+    let service_installed = service_path.is_file();
+    let socket_installed = socket_path.is_file();
+    let unit_exec_start = std::fs::read_to_string(&service_path)
+        .ok()
+        .and_then(|text| parse_unit_exec_start(&text));
+    let exec_start_matches = unit_exec_start
+        .as_deref()
+        .map(|exec| paths_match(exec, running_exe));
+
+    let desktop_path = applications_dir(home).join("sietch.desktop");
+    let desktop_installed = desktop_path.is_file();
+    let desktop_exec = std::fs::read_to_string(&desktop_path)
+        .ok()
+        .and_then(|text| parse_desktop_exec(&text));
+    let desktop_matches = desktop_exec
+        .as_deref()
+        .map(|exec| paths_match(exec, running_exe));
+    let icon_installed = icons_dir(home).join("sietch.svg").is_file();
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        return SystemdProbe {
+            available: false,
+            service_installed,
+            socket_installed,
+            service_state: "unavailable".to_owned(),
+            socket_state: "unavailable".to_owned(),
+            unit_exec_start,
+            exec_start_matches,
+            desktop_installed,
+            icon_installed,
+            desktop_exec,
+            desktop_matches,
+            linger: None,
+            linger_note: "systemd user services apply to Linux.".to_owned(),
+            error: None,
+        };
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let mut available = true;
+        let mut error = None;
+
+        let query_unit = |unit: &str, installed: bool| -> (String, Option<String>) {
+            match run_command("systemctl", &["--user", "is-active", unit]) {
+                Ok(report) => {
+                    let state = report.stdout.trim().to_owned();
+                    let err = report.stderr.trim().to_owned();
+                    if state.is_empty() && !err.is_empty() {
+                        ("unavailable".to_owned(), Some(err))
+                    } else if !installed && (state.is_empty() || state == "inactive") {
+                        ("not-installed".to_owned(), None)
+                    } else if state.is_empty() {
+                        ("unknown".to_owned(), None)
+                    } else {
+                        (state, None)
+                    }
+                }
+                Err(io_err) => ("unavailable".to_owned(), Some(io_err.to_string())),
+            }
+        };
+
+        let (service_state, svc_err) = query_unit("sietch.service", service_installed);
+        let (socket_state, sock_err) = query_unit("sietch.socket", socket_installed);
+        if let Some(err) = svc_err.or(sock_err) {
+            available = false;
+            error = Some(err);
+        }
+
+        let linger = probe_linger();
+        let linger_note = match linger {
+            Some(true) => "Scheduled backups run even while you are logged out.".to_owned(),
+            Some(false) => {
+                "Backups run only while logged in. Run `loginctl enable-linger` to back up while logged out."
+                    .to_owned()
+            }
+            None => "Could not determine linger status (`loginctl show-user`).".to_owned(),
+        };
+
+        SystemdProbe {
+            available,
+            service_installed,
+            socket_installed,
+            service_state,
+            socket_state,
+            unit_exec_start,
+            exec_start_matches,
+            desktop_installed,
+            icon_installed,
+            desktop_exec,
+            desktop_matches,
+            linger,
+            linger_note,
+            error,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_linger() -> Option<bool> {
+    let user = std::env::var("USER")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .or_else(|| std::env::var("LOGNAME").ok().filter(|u| !u.is_empty()))
+        .or_else(|| {
+            run_command("id", &["-un"])
+                .ok()
+                .filter(|r| r.success)
+                .map(|r| r.stdout.trim().to_owned())
+                .filter(|u| !u.is_empty())
+        })?;
+    if let Ok(report) = run_command("loginctl", &["show-user", &user, "-p", "Linger", "--value"])
+        && report.success
+    {
+        match report.stdout.trim() {
+            "yes" => return Some(true),
+            "no" => return Some(false),
+            _ => {}
+        }
+    }
+    // Fallback: systemd stores linger enablement as a marker file per user.
+    let marker = Path::new("/var/lib/systemd/linger").join(&user);
+    if Path::new("/var/lib/systemd/linger").is_dir() {
+        return Some(marker.exists());
+    }
+    None
+}
+
+/// Probes whether Linux `systemd-creds --user` can encrypt and decrypt
+/// credentials in memory, and whether TPM2 is available.
+pub fn probe_systemd_creds() -> CredsProbe {
+    let backend = "systemd-creds --user".to_owned();
+    #[cfg(not(target_os = "linux"))]
+    {
+        return CredsProbe {
+            backend,
+            status: CredsBackendStatus::Unavailable,
+            detail: "systemd-creds is only used on Linux.".to_owned(),
+            stderr: None,
+        };
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        const PROBE: &[u8] = b"sietch-doctor-probe";
+        let encrypted = match pipe_command(
+            "systemd-creds",
+            &["encrypt", "--user", "--name=sietch-doctor-probe", "-", "-"],
+            PROBE,
+        ) {
+            Ok((true, stdout, _)) if !stdout.is_empty() => stdout,
+            Ok((_, _, stderr)) => {
+                return CredsProbe {
+                    backend,
+                    status: CredsBackendStatus::Unavailable,
+                    detail:
+                        "Unavailable on this host; use env:// or file:// secret references instead."
+                            .to_owned(),
+                    stderr: non_empty_trimmed(&stderr),
+                };
+            }
+            Err(err) => {
+                return CredsProbe {
+                    backend,
+                    status: CredsBackendStatus::Unavailable,
+                    detail:
+                        "`systemd-creds` could not be executed; use env:// or file:// secret references instead."
+                            .to_owned(),
+                    stderr: Some(err.to_string()),
+                };
+            }
+        };
+
+        match pipe_command(
+            "systemd-creds",
+            &["decrypt", "--user", "--name=sietch-doctor-probe", "-", "-"],
+            &encrypted,
+        ) {
+            Ok((true, stdout, _)) if stdout == PROBE => {
+                if has_tpm2() {
+                    CredsProbe {
+                        backend,
+                        status: CredsBackendStatus::Tpm2AndHost,
+                        detail: "Ready (sealed with TPM2 + host key).".to_owned(),
+                        stderr: None,
+                    }
+                } else {
+                    CredsProbe {
+                        backend,
+                        status: CredsBackendStatus::HostKeyOnly,
+                        detail: "Ready (host-key only; no TPM2 detected).".to_owned(),
+                        stderr: None,
+                    }
+                }
+            }
+            Ok((_, _, stderr)) => CredsProbe {
+                backend,
+                status: CredsBackendStatus::Unavailable,
+                detail: "Encrypted probe could not be decrypted; use env:// or file:// instead."
+                    .to_owned(),
+                stderr: non_empty_trimmed(&stderr),
+            },
+            Err(err) => CredsProbe {
+                backend,
+                status: CredsBackendStatus::Unavailable,
+                detail: "`systemd-creds decrypt` failed; use env:// or file:// instead.".to_owned(),
+                stderr: Some(err.to_string()),
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_tpm2() -> bool {
+    if let Ok(report) = run_command("systemd-analyze", &["has-tpm2", "--quiet"]) {
+        if report.success {
+            return true;
+        }
+        // Only fall back when `has-tpm2` isn't supported by an older
+        // `systemd-analyze`; a normal exit code 1 means "no TPM2".
+        if report.stderr.contains("Unknown command") {
+            return run_command("systemd-creds", &["has-tpm2", "--quiet"]).is_ok_and(|r| r.success);
+        }
+        return false;
+    }
+    run_command("systemd-creds", &["has-tpm2", "--quiet"]).is_ok_and(|r| r.success)
+}
+
+#[cfg(target_os = "linux")]
+fn pipe_command(
+    program: &str,
+    args: &[&str],
+    input: &[u8],
+) -> std::io::Result<(bool, Vec<u8>, String)> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let output = child.wait_with_output()?;
+    Ok((
+        output.status.success(),
+        output.stdout,
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn non_empty_trimmed(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(600).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_exec_start_plain_and_quoted() {
+        let plain = "[Service]\nExecStart=/home/alice/.local/bin/sietch daemon run\n";
+        assert_eq!(
+            parse_unit_exec_start(plain).as_deref(),
+            Some("/home/alice/.local/bin/sietch")
+        );
+
+        let quoted = "[Service]\nExecStart=\"/opt/my tools/sietch\" daemon run\n";
+        assert_eq!(
+            parse_unit_exec_start(quoted).as_deref(),
+            Some("/opt/my tools/sietch")
+        );
+    }
+
+    #[test]
+    fn parses_desktop_exec_plain_and_quoted() {
+        let plain = "[Desktop Entry]\nExec=/usr/local/bin/sietch ui --yes\n";
+        assert_eq!(
+            parse_desktop_exec(plain).as_deref(),
+            Some("/usr/local/bin/sietch")
+        );
+
+        let quoted = "[Desktop Entry]\nExec=\"/home/a b/bin/sietch\" ui --yes\n";
+        assert_eq!(
+            parse_desktop_exec(quoted).as_deref(),
+            Some("/home/a b/bin/sietch")
+        );
+    }
+
+    #[test]
+    fn formats_exec_path_with_and_without_spaces() {
+        assert_eq!(
+            format_exec_path(Path::new("/usr/local/bin/sietch")),
+            "/usr/local/bin/sietch"
+        );
+        assert_eq!(
+            format_exec_path(Path::new("/opt/my tools/sietch")),
+            "\"/opt/my tools/sietch\""
+        );
+    }
+}
