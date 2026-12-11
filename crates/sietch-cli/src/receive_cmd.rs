@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
-use exn::Exn;
+use er::*;
 use sietch_proto::{ReceiveView, Request, Response};
 use sietch_rules::{MatcherSpec, tilde};
 use sietch_sched::JobKind;
@@ -125,13 +125,13 @@ impl std::str::FromStr for Source {
 }
 
 impl AddArgs {
-    fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    fn request(&self, home: &str) -> ErResult<Request, CliError> {
         if self.source.path.contains(GLOB_CHARS) {
-            return Err(Exn::new(CliError::new(format!(
+            er_bail!(CliError::new(format!(
                 "`{}` has a character globs use; write its receive in the config instead, \
                  as `sietch config show` explains",
                 self.source.path
-            ))));
+            )));
         }
         let folder = format!("glob:{}/**", self.source.path);
         let matcher = match &self.matcher {
@@ -164,7 +164,7 @@ impl ReceiveArgs {
     /// What this command asks the daemon. `run` without a name lists the
     /// receives first, then queues each.
     #[cfg(test)]
-    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<Request, CliError> {
         Ok(match &self.command {
             None | Some(ReceiveCommand::Ls(_)) => Request::ReceiveList,
             Some(ReceiveCommand::Add(args)) => args.request(home)?,
@@ -191,7 +191,7 @@ fn run_one(name: &str, wait: bool) -> Request {
     )
 }
 
-pub fn run(env: &Env, args: &ReceiveArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn run(env: &Env, args: &ReceiveArgs) -> ErResult<ExitCode, CliError> {
     match &args.command {
         None => list(env, false),
         Some(ReceiveCommand::Ls(ls)) => list(env, ls.json),
@@ -263,14 +263,14 @@ pub fn run(env: &Env, args: &ReceiveArgs) -> Result<ExitCode, Exn<CliError>> {
     }
 }
 
-fn receives(env: &Env) -> Result<Vec<ReceiveView>, Exn<CliError>> {
+fn receives(env: &Env) -> ErResult<Vec<ReceiveView>, CliError> {
     match answer(env, Request::ReceiveList)? {
         Response::Receives(view) => Ok(view.receives),
         other => Err(unexpected(&other)),
     }
 }
 
-fn list(env: &Env, json: bool) -> Result<ExitCode, Exn<CliError>> {
+fn list(env: &Env, json: bool) -> ErResult<ExitCode, CliError> {
     let view = match answer(env, Request::ReceiveList)? {
         Response::Receives(view) => view,
         other => return Err(unexpected(&other)),
@@ -324,7 +324,7 @@ impl CopyArgs {
         &self,
         home: &str,
         from: Option<(String, sietch_types::DestinationId)>,
-    ) -> Result<Request, Exn<CliError>> {
+    ) -> ErResult<Request, CliError> {
         let (snapshot, destination) = match from {
             Some((snapshot, destination)) => (snapshot, Some(destination)),
             None => ("latest".to_owned(), None),
@@ -343,7 +343,7 @@ impl CopyArgs {
     }
 
     #[cfg(test)]
-    pub fn test_request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn test_request(&self, home: &str) -> ErResult<Request, CliError> {
         self.request(home, None)
     }
 }
@@ -353,9 +353,9 @@ impl CopyArgs {
 fn holding(
     env: &Env,
     source: &Source,
-) -> Result<(String, sietch_types::DestinationId), Exn<CliError>> {
+) -> ErResult<(String, sietch_types::DestinationId), CliError> {
     let not_backed_up = || {
-        Exn::new(CliError::new(format!(
+        er_new!(CliError::new(format!(
             "`{}` has no backup of {}; `sietch ls {} --device {}` shows what it has",
             source.device, source.path, source.path, source.device
         )))
@@ -391,7 +391,7 @@ fn holding(
     Ok((run.snapshot, run.destination))
 }
 
-pub fn copy(env: &Env, args: &CopyArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn copy(env: &Env, args: &CopyArgs) -> ErResult<ExitCode, CliError> {
     let from = holding(env, &args.source)?;
     let request = args.request(&env.home, Some(from))?;
     crate::jobs::queue(env, request, args.json)
@@ -431,7 +431,7 @@ mod tests {
             from,
             matcher,
             into,
-        } = add.request("/home/u").unwrap()
+        } = add.request("/home/u").er_unwrap()
         else {
             panic!();
         };

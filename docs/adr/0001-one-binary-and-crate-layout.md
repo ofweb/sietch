@@ -43,3 +43,12 @@ prevents compiling the rule engine to WebAssembly and slows down tests.
 [ADR 0005](0005-storage-through-rustic.md) replaces `sietch-restic` (pure) and
 `sietch-runner` (shell) with one shell crate, `sietch-repo`, that owns
 `rustic_core`. The layering is unchanged.
+
+## Amendment (2026-12-10)
+
+The binary uses [`er`](https://github.com/Viterkim/er) instead of `exn`. Both
+keep a tree of causes under a typed top error; `er` adds context with one
+short call (`.er(..)`) and records where each error was made, which is what
+`exn` was there for. Libraries keep `thiserror`. The CLI still prints only
+the messages (`error:` and `caused by:` lines), not `er`'s report with source
+locations, because people running sietch read them.

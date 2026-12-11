@@ -27,10 +27,9 @@ use sietch_daemon::Paths;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use exn::{Exn, Frame};
+use er::*;
 use sietch_rules::EvalContext;
 use sietch_types::UnixTime;
-use thiserror::Error;
 
 use crate::files::ConfigFiles;
 
@@ -124,7 +123,7 @@ impl Command {
     /// same `request()` each command's `run` sends. `preview` and `explain`
     /// work it out here, without a daemon, and give the daemon's request
     /// for the same answer.
-    fn request(&self, home: &str) -> Result<Option<sietch_proto::Request>, Exn<CliError>> {
+    fn request(&self, home: &str) -> ErResult<Option<sietch_proto::Request>, CliError> {
         Ok(Some(match self {
             Self::Run(args) => args.request(),
             Self::Cleanup(args) => args.request(),
@@ -155,16 +154,15 @@ impl Command {
     }
 }
 
-/// An error for people: a message, with causes attached by `exn`.
-#[derive(Debug, Error)]
-#[error("{0}")]
-pub struct CliError(String);
-
-impl CliError {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
+/// An error for people: a message, with what caused it below it in the
+/// tree.
+///
+/// A plain message rather than typed fields because the CLI only shows it;
+/// nothing branches on it. Display is the bare message so `error:` lines
+/// read as sentences, not as Rust values.
+#[derive(Er)]
+#[er(fmt_display = "{0}")]
+pub struct CliError(pub String);
 
 /// What commands need from the environment.
 pub struct Env {
@@ -174,7 +172,7 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn read_config(&self) -> Result<ConfigFiles, Exn<CliError>> {
+    pub fn read_config(&self) -> ErResult<ConfigFiles, CliError> {
         ConfigFiles::read(&self.paths.config_dir, self.home.clone())
     }
 
@@ -193,26 +191,25 @@ pub fn count(n: u64, noun: &str) -> String {
     }
 }
 
-pub fn print_json<T: serde::Serialize>(value: &T) -> Result<(), Exn<CliError>> {
-    let text = serde_json::to_string_pretty(value)
-        .map_err(|err| Exn::new(CliError::new(format!("can't write JSON: {err}"))))?;
+pub fn print_json<T: serde::Serialize>(value: &T) -> ErResult<(), CliError> {
+    let text = serde_json::to_string_pretty(value).er(|| CliError::new("can't write JSON"))?;
     println!("{text}");
     Ok(())
 }
 
-fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
+fn run(cli: Cli) -> ErResult<ExitCode, CliError> {
     let Some(command) = cli.command else {
         use clap::CommandFactory;
         Cli::command()
             .print_help()
-            .map_err(|err| Exn::new(CliError::new(err.to_string())))?;
+            .er(|| CliError::new("can't print the help"))?;
         println!();
         return Ok(ExitCode::SUCCESS);
     };
     if let Command::Worker = command {
         return Ok(sietch_daemon::worker_main());
     }
-    let paths = Paths::from_env(cli.config.as_deref()).map_err(client::exn)?;
+    let paths = Paths::from_env(cli.config.as_deref()).map_err(client::failure)?;
     let env = Env {
         home: paths.home.clone(),
         paths,
@@ -259,22 +256,26 @@ fn run(cli: Cli) -> Result<ExitCode, Exn<CliError>> {
 }
 
 /// Prints a problem that doesn't stop the command, and what caused it.
-pub fn warn(err: &Exn<CliError>) {
-    eprintln!("warning: {err}");
+pub fn warn(err: &ErTree<CliError>) {
+    eprintln!("warning: {}", err.top);
     causes(err);
 }
 
 /// Prints an error and what caused it, outermost first.
-fn report(err: &Exn<CliError>) {
-    eprintln!("error: {err}");
+fn report(err: &ErTree<CliError>) {
+    eprintln!("error: {}", err.top);
     causes(err);
 }
 
-fn causes(err: &Exn<CliError>) {
-    let mut frame: &Frame = err.frame();
-    while let Some(cause) = frame.children().first() {
-        eprintln!("  caused by: {}", cause.error());
-        frame = cause;
+/// Every error below the top one, in report order. Source locations are left
+/// out: they help whoever debugs sietch, not whoever runs it.
+fn causes(err: &ErTree<CliError>) {
+    for item in err.er_walk_tree() {
+        if let ErWalkItem::Error(entry) = item
+            && entry.kind != ErEntryKind::Root
+        {
+            eprintln!("  caused by: {}", entry.error);
+        }
     }
 }
 
@@ -355,7 +356,7 @@ mod tests {
                 .command
                 .unwrap()
                 .request("/home/u")
-                .unwrap()
+                .er_unwrap()
                 .unwrap_or_else(|| panic!("`{line}` sends no request"));
             covered.insert(request.name());
         }
@@ -373,7 +374,7 @@ mod tests {
                 .command
                 .unwrap()
                 .request("/home/u")
-                .unwrap()
+                .er_unwrap()
                 .unwrap()
         };
         assert_eq!(

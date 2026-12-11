@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use clap::{Args, Subcommand};
-use exn::{Exn, ResultExt};
+use er::*;
 
 use crate::{CliError, Env};
 
@@ -25,16 +25,16 @@ pub enum DaemonCommand {
 const SOCKET_UNIT: &str = include_str!("../../../dist/systemd/sietch.socket");
 const SERVICE_UNIT: &str = include_str!("../../../dist/systemd/sietch.service");
 
-pub fn run(env: &Env, args: &DaemonArgs) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, args: &DaemonArgs) -> ErResult<(), CliError> {
     match args.command.as_ref().unwrap_or(&DaemonCommand::Run) {
-        DaemonCommand::Run => sietch_daemon::run(env.paths.clone()).map_err(crate::client::exn),
+        DaemonCommand::Run => sietch_daemon::run(env.paths.clone()).map_err(crate::client::failure),
         DaemonCommand::Install => install(env),
     }
 }
 
-fn install(env: &Env) -> Result<(), Exn<CliError>> {
+fn install(env: &Env) -> ErResult<(), CliError> {
     let exe = std::env::current_exe()
-        .or_raise(|| CliError::new("can't find the sietch binary to point the service at"))?;
+        .er(|| CliError::new("can't find the sietch binary to point the service at"))?;
     let dir = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map_or_else(
@@ -43,12 +43,12 @@ fn install(env: &Env) -> Result<(), Exn<CliError>> {
         )
         .join("systemd/user");
     std::fs::create_dir_all(&dir)
-        .or_raise(|| CliError::new(format!("can't create {}", dir.display())))?;
+        .er(|| CliError::new(format!("can't create {}", dir.display())))?;
     let service = SERVICE_UNIT.replace("/usr/bin/sietch", &exe.to_string_lossy());
     for (name, text) in [("sietch.socket", SOCKET_UNIT), ("sietch.service", &service)] {
         let path = dir.join(name);
         std::fs::write(&path, text)
-            .or_raise(|| CliError::new(format!("can't write {}", path.display())))?;
+            .er(|| CliError::new(format!("can't write {}", path.display())))?;
         println!("Wrote {}", crate::files::display(&path, &env.home));
     }
     println!(

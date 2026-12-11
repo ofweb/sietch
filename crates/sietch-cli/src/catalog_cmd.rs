@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use clap::Args;
-use exn::Exn;
+use er::*;
 use sietch_catalog::FileKind;
 use sietch_proto::{Request, Response};
 use sietch_types::{DeviceId, PlanId};
@@ -62,7 +62,7 @@ impl SyncArgs {
 }
 
 impl LsArgs {
-    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<Request, CliError> {
         Ok(Request::Ls {
             path: self
                 .path
@@ -77,7 +77,7 @@ impl LsArgs {
 }
 
 impl HistoryArgs {
-    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<Request, CliError> {
         Ok(Request::History {
             path: crate::explain_cmd::absolute(&self.path, home)?,
             plan: self.plan.clone(),
@@ -88,7 +88,7 @@ impl HistoryArgs {
 
 /// Fails when a destination or a device's records had a problem, so a
 /// script notices.
-pub fn sync(env: &Env, args: &SyncArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn sync(env: &Env, args: &SyncArgs) -> ErResult<ExitCode, CliError> {
     let response = answer(env, args.request())?;
     let Response::Synced { destinations } = response else {
         return Err(unexpected(&response));
@@ -160,7 +160,7 @@ fn name_in(folder: &str, path: &str) -> String {
     }
 }
 
-pub fn ls(env: &Env, args: &LsArgs) -> Result<(), Exn<CliError>> {
+pub fn ls(env: &Env, args: &LsArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request(&env.home)?)?;
     let Response::Listing {
         device,
@@ -198,7 +198,7 @@ pub fn ls(env: &Env, args: &LsArgs) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
-pub fn history(env: &Env, args: &HistoryArgs) -> Result<(), Exn<CliError>> {
+pub fn history(env: &Env, args: &HistoryArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request(&env.home)?)?;
     let Response::History {
         device,

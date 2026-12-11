@@ -2,7 +2,7 @@
 //! from any run of any device.
 
 use clap::{Args, Subcommand, ValueEnum};
-use exn::Exn;
+use er::*;
 use sietch_catalog::FileKind;
 use sietch_proto::{Difference, DumpFormat, Request, Response};
 use sietch_types::{DestinationId, DeviceId, PlanId};
@@ -56,7 +56,7 @@ impl RunsArgs {
     }
 }
 
-pub fn runs(env: &Env, args: &RunsArgs) -> Result<(), Exn<CliError>> {
+pub fn runs(env: &Env, args: &RunsArgs) -> ErResult<(), CliError> {
     if let Some(RunsCommand::Release(release)) = &args.command {
         let response = answer(env, args.request())?;
         let Response::Released { run } = response else {
@@ -131,7 +131,7 @@ pub struct CompareArgs {
 }
 
 impl CompareArgs {
-    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<Request, CliError> {
         Ok(Request::Compare {
             path: crate::explain_cmd::absolute(&self.path, home)?,
             from: self.from,
@@ -141,7 +141,7 @@ impl CompareArgs {
     }
 }
 
-pub fn compare(env: &Env, args: &CompareArgs) -> Result<(), Exn<CliError>> {
+pub fn compare(env: &Env, args: &CompareArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request(&env.home)?)?;
     let Response::Compared(comparison) = response else {
         return Err(unexpected(&response));
@@ -241,7 +241,7 @@ pub struct DumpArgs {
 }
 
 impl DumpArgs {
-    pub fn request(&self, home: &str) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self, home: &str) -> ErResult<Request, CliError> {
         Ok(Request::Dump {
             snapshot: self.snapshot.clone(),
             path: crate::explain_cmd::absolute(&self.path, home)?,
@@ -258,7 +258,7 @@ impl DumpArgs {
     }
 }
 
-pub fn dump(env: &Env, args: &DumpArgs) -> Result<(), Exn<CliError>> {
+pub fn dump(env: &Env, args: &DumpArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request(&env.home)?)?;
     let Response::Dumped(dumped) = response else {
         return Err(unexpected(&response));

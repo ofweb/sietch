@@ -3,7 +3,7 @@
 use std::io::{IsTerminal, Write};
 use std::process::ExitCode;
 
-use exn::Exn;
+use er::*;
 use serde::Serialize;
 use sietch_proto::{
     Event, InTheWayReason, JobResult, JobState, JobView, PlanCleanup, ReceiveSummary, Request,
@@ -78,7 +78,7 @@ pub const fn enqueue(job: JobKind, priority: Option<JobPriority>, wait: bool) ->
 
 /// Sends an [`Request::Enqueue`]; when it waits, follows the job to the end
 /// and shows how it went.
-pub fn queue(env: &Env, request: Request, json: bool) -> Result<ExitCode, Exn<CliError>> {
+pub fn queue(env: &Env, request: Request, json: bool) -> ErResult<ExitCode, CliError> {
     if let Request::Enqueue { wait: true, .. } = request {
         return follow(env, request, json);
     }
@@ -111,7 +111,7 @@ pub fn queue(env: &Env, request: Request, json: bool) -> Result<ExitCode, Exn<Cl
 
 /// Sends a request that follows a job, shows its progress, and then how it
 /// went.
-pub fn follow(env: &Env, request: Request, json: bool) -> Result<ExitCode, Exn<CliError>> {
+pub fn follow(env: &Env, request: Request, json: bool) -> ErResult<ExitCode, CliError> {
     let terminal = !json && std::io::stderr().is_terminal();
     let response = ask(env, request, |event| {
         if json {

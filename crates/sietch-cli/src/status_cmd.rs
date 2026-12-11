@@ -1,7 +1,7 @@
 //! `sietch status`: each plan's last run, next run, and what it waits for.
 
 use clap::Args;
-use exn::Exn;
+use er::*;
 use sietch_proto::{JobState, JobView, Request, Response};
 use sietch_sched::{Blocked, Next};
 use sietch_types::UnixTime;
@@ -68,7 +68,7 @@ impl StatusArgs {
     }
 }
 
-pub fn run(env: &Env, args: &StatusArgs) -> Result<(), Exn<CliError>> {
+pub fn run(env: &Env, args: &StatusArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request())?;
     let Response::Status(status) = response else {
         return Err(unexpected(&response));
