@@ -6,7 +6,9 @@ use std::process::Command;
 
 use clap::{Args, Subcommand};
 use er::*;
-use sietch_proto::{CredsStatus, DebugEntry, Request, Response};
+use sietch_proto::{
+    CredsStatus, DebugEntry, Request, Response, SecretHealthStatus, SecretTestOutcome, WireSecret,
+};
 use sietch_types::SecretRef;
 
 use crate::client::{answer, unexpected};
@@ -142,7 +144,7 @@ impl SecretsCommand {
             },
             Self::Store(args) => Request::SecretStore {
                 name: args.name.clone(),
-                value: String::new(),
+                value: WireSecret::new(String::new()),
             },
             Self::Health(args) => Request::SecretHealth {
                 provider: args.provider.clone(),
@@ -271,7 +273,7 @@ fn setup(env: &Env, args: &SetupArgs) -> ErResult<(), CliError> {
     let token = if kind == "keychain" {
         None
     } else if args.token_stdin {
-        Some(read_secret_stdin()?)
+        Some(WireSecret::new(read_secret_stdin()?))
     } else if args.token_ref.is_some() {
         None
     } else if io::stdin().is_terminal() {
@@ -279,7 +281,7 @@ fn setup(env: &Env, args: &SetupArgs) -> ErResult<(), CliError> {
             "Paste the {} service account token (hidden, Enter to keep existing): ",
             args.provider
         ))?;
-        (!value.is_empty()).then_some(value)
+        (!value.is_empty()).then(|| WireSecret::new(value))
     } else {
         None
     };
@@ -356,7 +358,7 @@ fn store(env: &Env, args: &StoreArgs) -> ErResult<(), CliError> {
         env,
         Request::SecretStore {
             name: args.name.clone(),
-            value,
+            value: WireSecret::new(value),
         },
     )?;
     let Response::SecretStored {
@@ -393,13 +395,14 @@ fn health(env: &Env, args: &HealthArgs) -> ErResult<(), CliError> {
     let Response::SecretHealth(view) = response else {
         return Err(unexpected(&response));
     };
+    let ok = view.is_ok();
     if args.json {
         print_json(&view)?;
     } else {
         println!(
             "{}: {} — {}",
             view.provider,
-            if view.ok { "OK" } else { "FAILED" },
+            if ok { "OK" } else { "FAILED" },
             view.summary
         );
         if let Some(path) = &view.cli_path {
@@ -410,17 +413,19 @@ fn health(env: &Env, args: &HealthArgs) -> ErResult<(), CliError> {
                 .unwrap_or_default();
             println!("  CLI: {path}{ver}");
         }
-        if !view.vaults.is_empty() {
+        if let SecretHealthStatus::Connected { vaults } = &view.outcome
+            && !vaults.is_empty()
+        {
             println!("  Accessible vaults:");
-            for vault in &view.vaults {
+            for vault in vaults {
                 println!("    - {} ({})", vault.name, vault.id);
             }
         }
-        if args.verbose || !view.ok {
+        if args.verbose || !ok {
             print_debug_logs(&view.logs);
         }
     }
-    if view.ok {
+    if ok {
         Ok(())
     } else {
         Err(er_new!(CliError::new(view.summary)))
@@ -439,27 +444,27 @@ fn test_ref(env: &Env, args: &TestArgs) -> ErResult<(), CliError> {
     };
     if args.json {
         print_json(&view)?;
-    } else if view.ok {
-        println!(
-            "Resolved ({} bytes) in {} ms: {}",
-            view.bytes.unwrap_or(0),
-            view.duration_ms,
-            view.reference
-        );
-        if args.verbose {
-            print_debug_logs(&view.logs);
-        }
-    } else {
-        let err = view.error.as_deref().unwrap_or("secret resolution failed");
-        eprintln!("Failed ({} ms): {err}", view.duration_ms);
-        print_debug_logs(&view.logs);
     }
-    if view.ok {
-        Ok(())
-    } else {
-        Err(er_new!(CliError::new(view.error.unwrap_or_else(
-            || format!("could not resolve `{}`", view.reference)
-        ))))
+    match view.outcome {
+        SecretTestOutcome::Resolved { bytes } => {
+            if !args.json {
+                println!(
+                    "Resolved ({bytes} bytes) in {} ms: {}",
+                    view.duration_ms, view.reference
+                );
+                if args.verbose {
+                    print_debug_logs(&view.logs);
+                }
+            }
+            Ok(())
+        }
+        SecretTestOutcome::Failed { error } => {
+            if !args.json {
+                eprintln!("Failed ({} ms): {error}", view.duration_ms);
+                print_debug_logs(&view.logs);
+            }
+            Err(er_new!(CliError::new(error)))
+        }
     }
 }
 

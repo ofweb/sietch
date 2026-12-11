@@ -191,11 +191,11 @@ export function OnePasswordSetup({
 
       {health && (
         <div className="stack" style={{ gap: 10 }}>
-          <Notice tone={health.ok ? undefined : "bad"} title={health.summary}>
-            {(health.vaults?.length ?? 0) > 0 && (
+          <Notice tone={health.status === "connected" ? undefined : "bad"} title={health.summary}>
+            {health.status === "connected" && health.vaults.length > 0 && (
               <div className="row" style={{ marginTop: 6 }}>
                 <span className="small">Accessible vaults:</span>
-                {(health.vaults ?? []).map((v) => (
+                {health.vaults.map((v) => (
                   <Button
                     key={v.id || v.name}
                     size="small"
@@ -207,7 +207,11 @@ export function OnePasswordSetup({
               </div>
             )}
           </Notice>
-          <DebugLog logs={health.logs} markdown={health.markdown} defaultOpen={!health.ok} />
+          <DebugLog
+            logs={health.logs}
+            markdown={health.markdown}
+            defaultOpen={health.status !== "connected"}
+          />
         </div>
       )}
     </div>
@@ -251,19 +255,23 @@ export function SecretReferenceTester({ initialRef = "" }: { initialRef?: string
       {act.isError && <ErrorNotice error={act.error} />}
       {result && (
         <div className="stack" style={{ gap: 8 }}>
-          {result.ok ? (
+          {result.status === "resolved" ? (
             <div className="row">
               <Chip tone="ok">
-                Resolved ({result.bytes ?? 0} bytes · {result.duration_ms} ms)
+                Resolved ({result.bytes} bytes · {result.duration_ms} ms)
               </Chip>
               <span className="small muted">
                 Verified through the daemon; secret value is never displayed.
               </span>
             </div>
           ) : (
-            <Notice tone="bad" title={result.error ?? "Could not resolve secret reference"} />
+            <Notice tone="bad" title={result.error} />
           )}
-          <DebugLog logs={result.logs} markdown={result.markdown} defaultOpen={!result.ok} />
+          <DebugLog
+            logs={result.logs}
+            markdown={result.markdown}
+            defaultOpen={result.status !== "resolved"}
+          />
         </div>
       )}
     </div>
@@ -397,7 +405,7 @@ export function Secrets() {
             <DebugLog
               logs={healthByProvider.keychain.logs}
               markdown={healthByProvider.keychain.markdown}
-              defaultOpen={!healthByProvider.keychain.ok}
+              defaultOpen={healthByProvider.keychain.status !== "connected"}
             />
           )}
         </div>
@@ -488,11 +496,14 @@ export function Secrets() {
                   </div>
                   {health && (
                     <div className="stack" style={{ marginTop: 12, gap: 8 }}>
-                      <Notice tone={health.ok ? undefined : "bad"} title={health.summary}>
-                        {(health.vaults?.length ?? 0) > 0 && (
+                      <Notice
+                        tone={health.status === "connected" ? undefined : "bad"}
+                        title={health.summary}
+                      >
+                        {health.status === "connected" && health.vaults.length > 0 && (
                           <div className="row" style={{ marginTop: 6 }}>
                             <span className="small">Vaults accessible to this token:</span>
-                            {(health.vaults ?? []).map((v) => (
+                            {health.vaults.map((v) => (
                               <Chip key={v.id || v.name} tone="info">
                                 {v.name}
                               </Chip>
@@ -503,7 +514,7 @@ export function Secrets() {
                       <DebugLog
                         logs={health.logs}
                         markdown={health.markdown}
-                        defaultOpen={!health.ok}
+                        defaultOpen={health.status !== "connected"}
                       />
                     </div>
                   )}

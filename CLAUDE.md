@@ -30,12 +30,16 @@ layers of crates ([ADR-0001](.workflow/decisions/adr/0001-one-binary-and-crate-l
   queue and caches. Both can be rebuilt; nothing lives only there.
 - **IPC socket:** Unix domain socket under `$XDG_RUNTIME_DIR/sietch/` (systemd
   socket-activated).
-- **Secrets:** Never written to disk by sietch. Config stores only secret
-  references (`op://...`, `env://...`, `file://...`, `systemd-creds://...`),
-  resolved at job time and handed to rustic in memory. The one exception is
-  the device's signing key, `device.key` in the config folder (mode 0600),
-  which only signs records and can't read a backup
-  ([ADR-0010](.workflow/decisions/adr/0010-records-keys-and-sync.md)).
+- **Secrets:** Plaintext secrets are never written to disk by sietch. Config
+  stores only secret references (`op://...`, `keychain://...`, `env://...`,
+  `file://...`, `systemd-creds://...`), resolved at job time and held in
+  memory with `secrecy` ([ADR-0018](.workflow/decisions/adr/0018-secrecy-for-all-secrets.md)).
+  Two host-local files live on disk (mode 0600) and cannot be rebuilt from
+  storage: `device.key` in the config folder (signs records only;
+  [ADR-0010](.workflow/decisions/adr/0010-records-keys-and-sync.md)), and
+  host-bound `systemd-creds --user` ciphertext files (`keychain://<name>`)
+  under `$XDG_DATA_HOME/sietch/credentials/` (used for machine-local provider
+  bootstrap tokens and optional local secrets; see PDR-0002).
 
 ## Pitfalls
 

@@ -53,21 +53,97 @@ pub struct Config {
     pub secret_provider: BTreeMap<String, SecretProviderConfig>,
 }
 
+/// Which store is used by default for newly sealed secrets (`[secrets]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum SecretStoreChoice {
+    Keychain,
+    Provider(String),
+}
+
+impl SecretStoreChoice {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Keychain => "keychain",
+            Self::Provider(name) => name.as_str(),
+        }
+    }
+}
+
+impl TryFrom<String> for SecretStoreChoice {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err("`secrets.default` cannot be empty".to_owned());
+        }
+        if trimmed == "keychain" {
+            Ok(Self::Keychain)
+        } else {
+            Ok(Self::Provider(trimmed.to_owned()))
+        }
+    }
+}
+
+impl From<SecretStoreChoice> for String {
+    fn from(choice: SecretStoreChoice) -> Self {
+        choice.as_str().to_owned()
+    }
+}
+
 /// Default secret store preferences (`[secrets]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretsConfig {
     /// Default secret store (`"keychain"` or a configured `[secret_provider.<name>]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
+    pub default: Option<SecretStoreChoice>,
+}
+
+/// Kind of a configured secret provider (`1password` or a plugin id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum ProviderKind {
+    OnePassword,
+    Plugin(PluginId),
+}
+
+impl ProviderKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::OnePassword => "1password",
+            Self::Plugin(id) => id.as_str(),
+        }
+    }
+}
+
+impl TryFrom<String> for ProviderKind {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        if value == "1password" {
+            Ok(Self::OnePassword)
+        } else {
+            PluginId::new(value)
+                .map(Self::Plugin)
+                .map_err(|err| format!("invalid secret provider kind: {err}"))
+        }
+    }
+}
+
+impl From<ProviderKind> for String {
+    fn from(kind: ProviderKind) -> Self {
+        kind.as_str().to_owned()
+    }
 }
 
 /// A configured secret provider (`[secret_provider.<name>]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretProviderConfig {
-    /// Provider kind (for example `"1password"`, or a plugin id).
-    pub kind: String,
+    /// Provider kind (`"1password"` or a secret-provider plugin id).
+    pub kind: ProviderKind,
     /// Secret reference to the provider's bootstrap token (never plaintext).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<SecretRef>,
@@ -89,10 +165,11 @@ impl SecretProviderConfig {
     pub fn effective_scheme(&self) -> &str {
         if let Some(scheme) = &self.scheme {
             scheme.as_str()
-        } else if self.kind == "1password" {
-            "op"
         } else {
-            self.kind.as_str()
+            match &self.kind {
+                ProviderKind::OnePassword => "op",
+                ProviderKind::Plugin(id) => id.as_str(),
+            }
         }
     }
 }
@@ -639,6 +716,20 @@ impl Config {
                     line: lines.get(index_in_file).copied().unwrap_or(1),
                 });
                 config.receive.push(receive);
+            }
+        }
+
+        let mut scheme_owners: BTreeMap<String, String> = BTreeMap::new();
+        for (name, provider) in &config.secret_provider {
+            let scheme = provider.effective_scheme().to_owned();
+            if let Some(first) = scheme_owners.insert(scheme.clone(), name.clone()) {
+                problems.push(Diagnostic {
+                    origin: None,
+                    message: format!(
+                        "secret provider `{name}` uses scheme `{scheme}://`, which is already \
+                         used by `{first}`; set a distinct `scheme` on one of them"
+                    ),
+                });
             }
         }
 

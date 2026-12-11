@@ -4,15 +4,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use sietch_config::{Loaded, SecretProviderConfig};
+use sietch_config::{Loaded, ProviderKind, SecretProviderConfig};
 use sietch_os::{CredsBackendStatus, probe_systemd_creds, probe_tool};
 use sietch_proto::{
-    CredsHealth, CredsStatus, DebugEntry, Failure, RedactedEnv, Response, SecretHealthView,
-    SecretProviderView, SecretTestView, SecretsView, ToolCheck, VaultView, format_debug_markdown,
+    CredsHealth, CredsStatus, DebugEntry, Failure, RedactedEnv, Response, SecretHealthStatus,
+    SecretHealthView, SecretProviderView, SecretTestOutcome, SecretTestView, SecretsView,
+    ToolCheck, VaultView, WireSecret, format_debug_markdown,
 };
 use sietch_secrets::{
-    CommandTrace, ExposeSecret, Resolver, SecretString, list_credentials, remove_credential,
-    store_credential,
+    CommandTrace, ExposeSecret, OnePasswordStatus, Resolver, SecretString, list_credentials,
+    remove_credential, store_credential,
 };
 use sietch_types::{SecretRef, UnixTime};
 
@@ -25,16 +26,20 @@ pub fn credentials_dir(paths: &Paths) -> std::path::PathBuf {
     paths.data_dir.join("credentials")
 }
 
-/// Syncs configured provider bootstrap token references into `resolver`.
+/// Syncs every configured 1Password provider's bootstrap token reference into
+/// `resolver`, keyed by each provider's unique `effective_scheme()`.
 pub fn sync_provider_tokens(resolver: &Resolver, loaded: Option<&Loaded>) {
-    let op_token = loaded.and_then(|l| {
-        l.config
-            .secret_provider
-            .values()
-            .find(|p| p.effective_scheme() == "op" && p.token.is_some())
-            .and_then(|p| p.token.clone())
-    });
-    resolver.set_provider_token("op", op_token);
+    let mut tokens = std::collections::HashMap::new();
+    if let Some(loaded) = loaded {
+        for provider in loaded.config.secret_provider.values() {
+            if provider.kind == ProviderKind::OnePassword
+                && let Some(token) = &provider.token
+            {
+                tokens.insert(provider.effective_scheme().to_owned(), token.clone());
+            }
+        }
+    }
+    resolver.set_provider_tokens(tokens);
 }
 
 fn convert_trace(trace: CommandTrace) -> DebugEntry {
@@ -74,7 +79,8 @@ fn creds_health() -> CredsHealth {
 pub fn list(paths: &Paths, loaded: Option<&Loaded>) -> SecretsView {
     let default_provider = loaded
         .and_then(|l| l.config.secrets.as_ref())
-        .and_then(|s| s.default.clone())
+        .and_then(|s| s.default.as_ref())
+        .map(|choice| choice.as_str().to_owned())
         .unwrap_or_else(|| "keychain".to_owned());
     let providers = loaded
         .map(|l| {
@@ -83,7 +89,7 @@ pub fn list(paths: &Paths, loaded: Option<&Loaded>) -> SecretsView {
                 .iter()
                 .map(|(name, cfg)| SecretProviderView {
                     name: name.clone(),
-                    kind: cfg.kind.clone(),
+                    kind: cfg.kind.as_str().to_owned(),
                     scheme: cfg.effective_scheme().to_owned(),
                     token_ref: cfg.token.clone(),
                     has_token: cfg.token.is_some(),
@@ -120,9 +126,9 @@ pub fn store(
     paths: &Paths,
     resolver: &Resolver,
     name: &str,
-    raw_value: String,
+    raw_value: WireSecret,
 ) -> Result<Response, Failure> {
-    let secret = SecretString::from(raw_value);
+    let secret = SecretString::from(raw_value.into_inner());
     let bytes = u32::try_from(secret.expose_secret().len()).unwrap_or(u32::MAX);
     let dir = credentials_dir(paths);
     match store_credential(&dir, name, &secret, resolver.env(), resolver.timeout()) {
@@ -142,7 +148,7 @@ pub fn store(
                 markdown,
             })
         }
-        Err(err) => Err(Failure::new(err.0)),
+        Err(err) => Err(Failure::new(err.message)),
     }
 }
 
@@ -156,7 +162,7 @@ pub fn setup(
     now: UnixTime,
     name: &str,
     kind: &str,
-    token: Option<String>,
+    token: Option<WireSecret>,
     token_ref: Option<SecretRef>,
     vault: Option<String>,
     writable: bool,
@@ -193,7 +199,7 @@ pub fn setup(
         .cloned();
 
     let effective_token_ref = if let Some(raw_token) = token.filter(|t| !t.is_empty()) {
-        let secret = SecretString::from(raw_token);
+        let secret = SecretString::from(raw_token.into_inner());
         let cred_name = format!("{name}-service-account");
         let dir = credentials_dir(paths);
         match store_credential(
@@ -209,7 +215,7 @@ pub fn setup(
                     .map_err(|err| Failure::new(err.to_string()))?;
                 Some(reference)
             }
-            Err(err) => return Err(Failure::new(err.0)),
+            Err(err) => return Err(Failure::new(err.message)),
         }
     } else if token_ref.is_some() {
         token_ref
@@ -217,12 +223,34 @@ pub fn setup(
         existing.as_ref().and_then(|e| e.token.clone())
     };
 
+    let parsed_kind = ProviderKind::try_from(kind.to_owned()).map_err(Failure::new)?;
+    let default_scheme = match &parsed_kind {
+        ProviderKind::OnePassword => "op",
+        ProviderKind::Plugin(id) => id.as_str(),
+    };
+    let scheme_taken = loaded.as_ref().is_some_and(|l| {
+        l.config
+            .secret_provider
+            .iter()
+            .any(|(other, p)| other != name && p.effective_scheme() == default_scheme)
+    });
+    let scheme = existing
+        .as_ref()
+        .and_then(|e| e.scheme.clone())
+        .or_else(|| {
+            if scheme_taken {
+                let suffix = name.trim_start_matches("1password-");
+                Some(format!("{default_scheme}-{suffix}"))
+            } else {
+                None
+            }
+        });
     let cfg = SecretProviderConfig {
-        kind: kind.to_owned(),
+        kind: parsed_kind,
         token: effective_token_ref.clone(),
         vault: vault.or_else(|| existing.as_ref().and_then(|e| e.vault.clone())),
         writable,
-        scheme: existing.and_then(|e| e.scheme),
+        scheme,
     };
 
     let mut updated = sietch_config::upsert_secret_provider(&files[0].1, name, &cfg)
@@ -240,14 +268,14 @@ pub fn setup(
         now,
     )?;
 
-    if cfg.effective_scheme() == "op" {
-        resolver.set_provider_token("op", effective_token_ref.clone());
+    if cfg.kind == ProviderKind::OnePassword {
+        resolver.set_provider_token(cfg.effective_scheme(), effective_token_ref.clone());
     }
     resolver.forget();
 
     let summary = format!(
         "Configured `{name}` ({}, {}).",
-        cfg.kind,
+        cfg.kind.as_str(),
         if cfg.writable {
             "writable"
         } else {
@@ -297,7 +325,8 @@ pub fn health(
     let target = provider.map(ToOwned::to_owned).unwrap_or_else(|| {
         loaded
             .and_then(|l| l.config.secrets.as_ref())
-            .and_then(|s| s.default.clone())
+            .and_then(|s| s.default.as_ref())
+            .map(|c| c.as_str().to_owned())
             .unwrap_or_else(|| "keychain".to_owned())
     });
 
@@ -322,14 +351,20 @@ pub fn health(
         }];
         let summary = format!("{}: {}", creds.backend, creds.detail);
         let markdown = format_debug_markdown("Credential store health", &summary, &logs);
+        let outcome = if ok {
+            SecretHealthStatus::Connected { vaults: Vec::new() }
+        } else {
+            SecretHealthStatus::Failed {
+                error: summary.clone(),
+            }
+        };
         return SecretHealthView {
             provider: "keychain".to_owned(),
-            ok,
             summary,
+            outcome,
             cli_path: sietch_os::find_on_path("systemd-creds")
                 .map(|p| p.to_string_lossy().into_owned()),
             cli_version: None,
-            vaults: Vec::new(),
             logs,
             markdown,
         };
@@ -341,39 +376,39 @@ pub fn health(
         let token_ref = cfg.and_then(|c| c.token.as_ref());
         let report = resolver.check_1password_health(token_ref);
         let logs: Vec<DebugEntry> = report.traces.into_iter().map(convert_trace).collect();
-        let vaults: Vec<VaultView> = report
-            .vaults
-            .into_iter()
-            .map(|v| VaultView {
-                id: v.id,
-                name: v.name,
-            })
-            .collect();
-        let summary = if report.ok {
-            if vaults.is_empty() {
-                "Connected to 1Password (authenticated; 0 vaults currently visible to this service account).".to_owned()
-            } else {
-                let names: Vec<&str> = vaults.iter().map(|v| v.name.as_str()).collect();
-                format!(
-                    "Connected to 1Password ({} accessible vault{}: {}).",
-                    vaults.len(),
-                    if vaults.len() == 1 { "" } else { "s" },
-                    names.join(", ")
-                )
+        let (summary, outcome) = match report.status {
+            OnePasswordStatus::Connected { vaults } => {
+                let vaults: Vec<VaultView> = vaults
+                    .into_iter()
+                    .map(|v| VaultView {
+                        id: v.id,
+                        name: v.name,
+                    })
+                    .collect();
+                let summary = if vaults.is_empty() {
+                    "Connected to 1Password (authenticated; 0 vaults currently visible to this service account).".to_owned()
+                } else {
+                    let names: Vec<&str> = vaults.iter().map(|v| v.name.as_str()).collect();
+                    format!(
+                        "Connected to 1Password ({} accessible vault{}: {}).",
+                        vaults.len(),
+                        if vaults.len() == 1 { "" } else { "s" },
+                        names.join(", ")
+                    )
+                };
+                (summary, SecretHealthStatus::Connected { vaults })
             }
-        } else {
-            report
-                .error
-                .unwrap_or_else(|| "1Password health check failed.".to_owned())
+            OnePasswordStatus::Failed { error } => {
+                (error.clone(), SecretHealthStatus::Failed { error })
+            }
         };
         let markdown = format_debug_markdown("1Password health check", &summary, &logs);
         return SecretHealthView {
             provider: target,
-            ok: report.ok,
             summary,
+            outcome,
             cli_path: report.op_path,
             cli_version: report.op_version,
-            vaults,
             logs,
             markdown,
         };
@@ -384,11 +419,10 @@ pub fn health(
     let markdown = format_debug_markdown("Secret provider health", &summary, &[]);
     SecretHealthView {
         provider: target,
-        ok: false,
-        summary,
+        summary: summary.clone(),
+        outcome: SecretHealthStatus::Failed { error: summary },
         cli_path: None,
         cli_version: None,
-        vaults: Vec::new(),
         logs: Vec::new(),
         markdown,
     }
@@ -407,10 +441,8 @@ pub fn test_reference(resolver: &Resolver, reference: &SecretRef) -> SecretTestV
             let markdown = format_debug_markdown("Secret reference test", &summary, &logs);
             SecretTestView {
                 reference: reference.clone(),
-                ok: true,
-                bytes: Some(bytes),
+                outcome: SecretTestOutcome::Resolved { bytes },
                 duration_ms: traced.duration_ms,
-                error: None,
                 logs,
                 markdown,
             }
@@ -420,10 +452,8 @@ pub fn test_reference(resolver: &Resolver, reference: &SecretRef) -> SecretTestV
             let markdown = format_debug_markdown("Secret reference test", &msg, &logs);
             SecretTestView {
                 reference: reference.clone(),
-                ok: false,
-                bytes: None,
+                outcome: SecretTestOutcome::Failed { error: msg },
                 duration_ms: traced.duration_ms,
-                error: Some(msg),
                 logs,
                 markdown,
             }

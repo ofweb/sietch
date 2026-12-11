@@ -1,12 +1,52 @@
 //! Protocol views for native OS credentials, secret providers, live health
 //! checks, reference testing, and redacted debug logs (B-0002 / PDR-0002).
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 use sietch_types::SecretRef;
+use zeroize::Zeroize;
 
 use crate::{CredsHealth, ToolCheck};
+
+/// Redacted wire wrapper for secrets sent from a client to the daemon
+/// (ADR-0018). Never prints its value in `Debug`, zeroizes on drop, and
+/// serializes transparently as a JSON string for the protocol and web UI.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(type = "string"))]
+#[serde(transparent)]
+pub struct WireSecret(String);
+
+impl WireSecret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn into_inner(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl fmt::Debug for WireSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "WireSecret(<redacted, {} bytes>)", self.0.len())
+    }
+}
+
+impl Drop for WireSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 /// Redacted environment variable metadata shown in debug logs (never values).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,22 +114,50 @@ pub struct SecretsView {
     pub one_password_guide: String,
 }
 
+/// Outcome of a live secret-provider health check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SecretHealthStatus {
+    Connected {
+        #[serde(default)]
+        vaults: Vec<VaultView>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
 /// Result of a live provider health check (`sietch secrets health`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SecretHealthView {
     pub provider: String,
-    pub ok: bool,
     pub summary: String,
+    #[serde(flatten)]
+    pub outcome: SecretHealthStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_version: Option<String>,
     #[serde(default)]
-    pub vaults: Vec<VaultView>,
-    #[serde(default)]
     pub logs: Vec<DebugEntry>,
     pub markdown: String,
+}
+
+impl SecretHealthView {
+    pub fn is_ok(&self) -> bool {
+        matches!(self.outcome, SecretHealthStatus::Connected { .. })
+    }
+}
+
+/// Outcome of testing a secret reference through the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SecretTestOutcome {
+    Resolved { bytes: u32 },
+    Failed { error: String },
 }
 
 /// Result of testing a secret reference through the daemon (`sietch secrets test`).
@@ -97,15 +165,18 @@ pub struct SecretHealthView {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SecretTestView {
     pub reference: SecretRef,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bytes: Option<u32>,
+    #[serde(flatten)]
+    pub outcome: SecretTestOutcome,
     pub duration_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
     #[serde(default)]
     pub logs: Vec<DebugEntry>,
     pub markdown: String,
+}
+
+impl SecretTestView {
+    pub fn is_ok(&self) -> bool {
+        matches!(self.outcome, SecretTestOutcome::Resolved { .. })
+    }
 }
 
 /// Formats redacted debug entries into copyable Markdown.
@@ -148,6 +219,14 @@ pub fn format_debug_markdown(title: &str, summary: &str, entries: &[DebugEntry])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_secret_redacts_debug() {
+        let secret = WireSecret::new("super-secret-token");
+        let dbg = format!("{secret:?}");
+        assert!(!dbg.contains("super-secret-token"));
+        assert!(dbg.contains("<redacted"));
+    }
 
     #[test]
     fn formats_redacted_debug_markdown() {

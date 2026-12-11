@@ -13,7 +13,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -82,6 +85,74 @@ pub struct CommandTrace {
     pub duration_ms: u64,
     pub stderr: String,
     pub detail: Option<String>,
+}
+
+/// Builder for a timed, scrubbed [`CommandTrace`].
+#[derive(Debug)]
+pub struct CommandTraceBuilder {
+    action: String,
+    program: String,
+    args: Vec<String>,
+    env: Vec<RedactedEnvVar>,
+    started: Instant,
+}
+
+impl CommandTrace {
+    /// Begins timing a traced command or lookup.
+    pub fn started(
+        action: impl Into<String>,
+        program: impl Into<String>,
+        args: impl IntoIterator<Item = impl Into<String>>,
+        env: Vec<RedactedEnvVar>,
+    ) -> CommandTraceBuilder {
+        CommandTraceBuilder {
+            action: action.into(),
+            program: program.into(),
+            args: args.into_iter().map(Into::into).collect(),
+            env,
+            started: Instant::now(),
+        }
+    }
+
+    /// Creates an immediate (0 ms) failure trace before spawning a process.
+    pub fn immediate_error(
+        action: impl Into<String>,
+        program: impl Into<String>,
+        stderr: impl Into<String>,
+    ) -> Self {
+        Self {
+            action: action.into(),
+            program: program.into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            exit_code: None,
+            duration_ms: 0,
+            stderr: stderr.into(),
+            detail: None,
+        }
+    }
+}
+
+impl CommandTraceBuilder {
+    /// Finishes the trace, computing duration and scrubbing `secrets` from `stderr`.
+    pub fn finish(
+        self,
+        exit_code: Option<i32>,
+        stderr: &str,
+        detail: Option<String>,
+        secrets: &[&str],
+    ) -> CommandTrace {
+        CommandTrace {
+            action: self.action,
+            program: self.program,
+            args: self.args,
+            env: self.env,
+            exit_code,
+            duration_ms: u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            stderr: scrub_secrets(stderr, secrets).trim().to_owned(),
+            detail,
+        }
+    }
 }
 
 /// Replaces every non-empty secret value occurring in `text` with `[REDACTED]`.
@@ -228,14 +299,36 @@ pub struct VaultInfo {
     pub name: String,
 }
 
+/// Structured error returned by [`store_credential`], carrying its redacted trace.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct CredentialStoreError {
+    pub message: String,
+    pub trace: CommandTrace,
+}
+
+impl CredentialStoreError {
+    fn new(message: impl Into<String>, trace: CommandTrace) -> Self {
+        Self {
+            message: message.into(),
+            trace,
+        }
+    }
+}
+
+/// Connectivity outcome for 1Password CLI + service account health checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnePasswordStatus {
+    Connected { vaults: Vec<VaultInfo> },
+    Failed { error: String },
+}
+
 /// Result of checking 1Password CLI + service account connectivity.
 #[derive(Debug)]
 pub struct OnePasswordHealth {
-    pub ok: bool,
+    pub status: OnePasswordStatus,
     pub op_path: Option<String>,
     pub op_version: Option<String>,
-    pub vaults: Vec<VaultInfo>,
-    pub error: Option<String>,
     pub traces: Vec<CommandTrace>,
 }
 
@@ -254,6 +347,8 @@ pub fn validate_credential_name(name: &str) -> Result<(), Problem> {
     Ok(())
 }
 
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Seals a secret into `<credentials_dir>/<name>.cred` via
 /// `systemd-creds encrypt --user` without ever writing plaintext to disk.
 pub fn store_credential(
@@ -262,49 +357,24 @@ pub fn store_credential(
     value: &SecretString,
     env: &Env,
     timeout: Duration,
-) -> Result<CommandTrace, Box<(String, CommandTrace)>> {
+) -> Result<CommandTrace, Box<CredentialStoreError>> {
     if let Err(err) = validate_credential_name(name) {
-        let trace = CommandTrace {
-            action: "store credential".to_owned(),
-            program: "systemd-creds".to_owned(),
-            args: Vec::new(),
-            env: Vec::new(),
-            exit_code: None,
-            duration_ms: 0,
-            stderr: err.to_string(),
-            detail: None,
-        };
-        return Err(Box::new((err.to_string(), trace)));
+        let msg = err.to_string();
+        let trace = CommandTrace::immediate_error("store credential", "systemd-creds", &msg);
+        return Err(Box::new(CredentialStoreError::new(msg, trace)));
     }
     if value.expose_secret().is_empty() {
-        let trace = CommandTrace {
-            action: "store credential".to_owned(),
-            program: "systemd-creds".to_owned(),
-            args: Vec::new(),
-            env: Vec::new(),
-            exit_code: None,
-            duration_ms: 0,
-            stderr: "secret value cannot be empty".to_owned(),
-            detail: None,
-        };
-        return Err(Box::new(("secret value cannot be empty".to_owned(), trace)));
+        let msg = "secret value cannot be empty";
+        let trace = CommandTrace::immediate_error("store credential", "systemd-creds", msg);
+        return Err(Box::new(CredentialStoreError::new(msg, trace)));
     }
     if let Err(err) = std::fs::create_dir_all(credentials_dir) {
         let msg = format!(
             "can't create credential directory {}: {err}",
             credentials_dir.display()
         );
-        let trace = CommandTrace {
-            action: "store credential".to_owned(),
-            program: "systemd-creds".to_owned(),
-            args: Vec::new(),
-            env: Vec::new(),
-            exit_code: None,
-            duration_ms: 0,
-            stderr: msg.clone(),
-            detail: None,
-        };
-        return Err(Box::new((msg, trace)));
+        let trace = CommandTrace::immediate_error("store credential", "systemd-creds", &msg);
+        return Err(Box::new(CredentialStoreError::new(msg, trace)));
     }
     #[cfg(unix)]
     {
@@ -313,12 +383,28 @@ pub fn store_credential(
     }
 
     let final_path = credentials_dir.join(format!("{name}.cred"));
-    let tmp_path = credentials_dir.join(format!(".{name}.cred.tmp.{}", std::process::id()));
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = credentials_dir.join(format!(".{name}.cred.tmp.{}.{seq}", std::process::id()));
     let name_arg = format!("--name={name}");
     let tmp_str = tmp_path.to_string_lossy().into_owned();
     let args = ["encrypt", "--user", &name_arg, "-", &tmp_str];
-
-    let started = Instant::now();
+    let display_args = [
+        "encrypt",
+        "--user",
+        &name_arg,
+        "-",
+        &final_path.to_string_lossy(),
+    ];
+    let stdin_meta = vec![RedactedEnvVar {
+        name: "stdin".to_owned(),
+        redacted: format!("[redacted, {} bytes]", value.expose_secret().len()),
+    }];
+    let builder = CommandTrace::started(
+        "systemd-creds encrypt",
+        "systemd-creds",
+        display_args,
+        stdin_meta,
+    );
     let run = run_program_with_io(
         env,
         timeout,
@@ -327,7 +413,6 @@ pub fn store_credential(
         &[],
         Some(value.expose_secret().as_bytes()),
     );
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let secrets_to_scrub = [value.expose_secret()];
 
     match run {
@@ -340,78 +425,35 @@ pub fn store_credential(
             if let Err(err) = std::fs::rename(&tmp_path, &final_path) {
                 let _ = std::fs::remove_file(&tmp_path);
                 let msg = format!("can't save sealed credential: {err}");
-                let trace = CommandTrace {
-                    action: "systemd-creds encrypt".to_owned(),
-                    program: "systemd-creds".to_owned(),
-                    args: args.iter().map(|s| (*s).to_owned()).collect(),
-                    env: vec![RedactedEnvVar {
-                        name: "stdin".to_owned(),
-                        redacted: format!("[redacted, {} bytes]", value.expose_secret().len()),
-                    }],
-                    exit_code,
-                    duration_ms,
-                    stderr: msg.clone(),
-                    detail: None,
-                };
-                return Err(Box::new((msg, trace)));
+                let trace = builder.finish(exit_code, &msg, None, &secrets_to_scrub);
+                return Err(Box::new(CredentialStoreError::new(msg, trace)));
             }
-            Ok(CommandTrace {
-                action: "systemd-creds encrypt".to_owned(),
-                program: "systemd-creds".to_owned(),
-                args: vec![
-                    "encrypt".to_owned(),
-                    "--user".to_owned(),
-                    name_arg,
-                    "-".to_owned(),
-                    final_path.to_string_lossy().into_owned(),
-                ],
-                env: vec![RedactedEnvVar {
-                    name: "stdin".to_owned(),
-                    redacted: format!("[redacted, {} bytes]", value.expose_secret().len()),
-                }],
+            Ok(builder.finish(
                 exit_code,
-                duration_ms,
-                stderr: scrub_secrets(&String::from_utf8_lossy(&stderr), &secrets_to_scrub)
-                    .trim()
-                    .to_owned(),
-                detail: Some(format!("Sealed to keychain://{name}")),
-            })
+                &String::from_utf8_lossy(&stderr),
+                Some(format!("Sealed to keychain://{name}")),
+                &secrets_to_scrub,
+            ))
         }
         Ok((exit_code, _stdout, stderr)) => {
             let _ = std::fs::remove_file(&tmp_path);
-            let scrubbed = scrub_secrets(&String::from_utf8_lossy(&stderr), &secrets_to_scrub)
-                .trim()
-                .to_owned();
+            let trace = builder.finish(
+                exit_code,
+                &String::from_utf8_lossy(&stderr),
+                None,
+                &secrets_to_scrub,
+            );
             let msg = format!(
                 "`systemd-creds encrypt --user` failed (exit {:?}): {}. \
                  If `systemd-creds --user` is unavailable on this host, use `env://` or `file://` secret references instead.",
                 exit_code,
-                if scrubbed.is_empty() {
+                if trace.stderr.is_empty() {
                     "no error output"
                 } else {
-                    &scrubbed
+                    &trace.stderr
                 }
             );
-            let trace = CommandTrace {
-                action: "systemd-creds encrypt".to_owned(),
-                program: "systemd-creds".to_owned(),
-                args: vec![
-                    "encrypt".to_owned(),
-                    "--user".to_owned(),
-                    name_arg,
-                    "-".to_owned(),
-                    final_path.to_string_lossy().into_owned(),
-                ],
-                env: vec![RedactedEnvVar {
-                    name: "stdin".to_owned(),
-                    redacted: format!("[redacted, {} bytes]", value.expose_secret().len()),
-                }],
-                exit_code,
-                duration_ms,
-                stderr: scrubbed,
-                detail: None,
-            };
-            Err(Box::new((msg, trace)))
+            Err(Box::new(CredentialStoreError::new(msg, trace)))
         }
         Err(err) => {
             let _ = std::fs::remove_file(&tmp_path);
@@ -419,17 +461,8 @@ pub fn store_credential(
                 "could not run `systemd-creds encrypt --user`: {err}. \
                  Use `env://` or `file://` secret references if `systemd-creds` is unavailable."
             );
-            let trace = CommandTrace {
-                action: "systemd-creds encrypt".to_owned(),
-                program: "systemd-creds".to_owned(),
-                args: vec!["encrypt".to_owned(), "--user".to_owned(), name_arg],
-                env: Vec::new(),
-                exit_code: None,
-                duration_ms,
-                stderr: err.to_string(),
-                detail: None,
-            };
-            Err(Box::new((msg, trace)))
+            let trace = builder.finish(None, &err.to_string(), None, &secrets_to_scrub);
+            Err(Box::new(CredentialStoreError::new(msg, trace)))
         }
     }
 }
@@ -537,6 +570,18 @@ impl Resolver {
         self.forget();
     }
 
+    /// Replaces the entire scheme → bootstrap-token table (used on config reload
+    /// so removed providers do not keep stale tokens).
+    pub fn set_provider_tokens(&self, tokens: HashMap<String, SecretRef>) {
+        let mut map = self
+            .provider_tokens
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *map = tokens;
+        drop(map);
+        self.forget();
+    }
+
     pub fn credentials_dir(&self) -> Option<&Path> {
         self.credentials_dir.as_deref()
     }
@@ -618,55 +663,39 @@ impl Resolver {
                 detail: None,
             });
             return OnePasswordHealth {
-                ok: false,
+                status: OnePasswordStatus::Failed {
+                    error: "1Password CLI (`op`) was not found on the daemon's PATH. Install `op` and ensure the daemon can see it."
+                        .to_owned(),
+                },
                 op_path: None,
                 op_version: None,
-                vaults: Vec::new(),
-                error: Some(
-                    "1Password CLI (`op`) was not found on the daemon's PATH. Install `op` and ensure the daemon can see it."
-                        .to_owned(),
-                ),
                 traces,
             };
         };
 
         let op_path_str = op_path.to_string_lossy().into_owned();
-        let ver_started = Instant::now();
+        let ver_trace =
+            CommandTrace::started("op --version", &op_path_str, ["--version"], Vec::new());
         let op_version =
             match run_program_with_io(&self.env, self.timeout, "op", &["--version"], &[], None) {
                 Ok((code, stdout, stderr)) => {
                     let version = String::from_utf8_lossy(&stdout).trim().to_owned();
-                    let dur = u64::try_from(ver_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    traces.push(CommandTrace {
-                        action: "op --version".to_owned(),
-                        program: op_path_str.clone(),
-                        args: vec!["--version".to_owned()],
-                        env: Vec::new(),
-                        exit_code: code,
-                        duration_ms: dur,
-                        stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
-                        detail: (!version.is_empty()).then(|| format!("version {version}")),
-                    });
+                    traces.push(ver_trace.finish(
+                        code,
+                        &String::from_utf8_lossy(&stderr),
+                        (!version.is_empty()).then(|| format!("version {version}")),
+                        &[],
+                    ));
                     (!version.is_empty()).then_some(version)
                 }
                 Err(err) => {
-                    let dur = u64::try_from(ver_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    traces.push(CommandTrace {
-                        action: "op --version".to_owned(),
-                        program: op_path_str.clone(),
-                        args: vec!["--version".to_owned()],
-                        env: Vec::new(),
-                        exit_code: None,
-                        duration_ms: dur,
-                        stderr: err.to_string(),
-                        detail: None,
-                    });
+                    traces.push(ver_trace.finish(None, &err.to_string(), None, &[]));
                     return OnePasswordHealth {
-                        ok: false,
+                        status: OnePasswordStatus::Failed {
+                            error: format!("failed to run `op --version`: {err}"),
+                        },
                         op_path: Some(op_path_str),
                         op_version: None,
-                        vaults: Vec::new(),
-                        error: Some(format!("failed to run `op --version`: {err}")),
                         traces,
                     };
                 }
@@ -686,13 +715,13 @@ impl Resolver {
                 }
                 Err(err) => {
                     return OnePasswordHealth {
-                        ok: false,
+                        status: OnePasswordStatus::Failed {
+                            error: format!(
+                                "couldn't read 1Password service account token `{reference}`: {err}"
+                            ),
+                        },
                         op_path: Some(op_path_str),
                         op_version,
-                        vaults: Vec::new(),
-                        error: Some(format!(
-                            "couldn't read 1Password service account token `{reference}`: {err}"
-                        )),
                         traces,
                     };
                 }
@@ -705,14 +734,12 @@ impl Resolver {
             });
         } else {
             return OnePasswordHealth {
-                ok: false,
+                status: OnePasswordStatus::Failed {
+                    error: "no 1Password service account token is configured yet. Paste your `ops_...` token to connect."
+                        .to_owned(),
+                },
                 op_path: Some(op_path_str),
                 op_version,
-                vaults: Vec::new(),
-                error: Some(
-                    "no 1Password service account token is configured yet. Paste your `ops_...` token to connect."
-                        .to_owned(),
-                ),
                 traces,
             };
         }
@@ -723,104 +750,68 @@ impl Resolver {
             .collect();
         let scrub_values: Vec<&str> = extra_refs.iter().map(|(_, v)| *v).collect();
         let args = ["vault", "list", "--format=json"];
-        let started = Instant::now();
+        let list_trace = CommandTrace::started("op vault list", &op_path_str, args, env_meta);
         match run_program_with_io(&self.env, self.timeout, "op", &args, &extra_refs, None) {
             Ok((code, stdout, stderr)) => {
-                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let stderr_clean = scrub_secrets(&String::from_utf8_lossy(&stderr), &scrub_values)
-                    .trim()
-                    .to_owned();
+                let stderr_text = String::from_utf8_lossy(&stderr);
                 if code == Some(0) {
-                    let parsed = parse_op_vaults(&stdout);
-                    match parsed {
+                    match parse_op_vaults(&stdout) {
                         Ok(vaults) => {
-                            traces.push(CommandTrace {
-                                action: "op vault list".to_owned(),
-                                program: op_path_str.clone(),
-                                args: args.iter().map(|s| (*s).to_owned()).collect(),
-                                env: env_meta,
-                                exit_code: code,
-                                duration_ms,
-                                stderr: stderr_clean,
-                                detail: Some(format!("{} vault(s) accessible", vaults.len())),
-                            });
+                            traces.push(list_trace.finish(
+                                code,
+                                &stderr_text,
+                                Some(format!("{} vault(s) accessible", vaults.len())),
+                                &scrub_values,
+                            ));
                             OnePasswordHealth {
-                                ok: true,
+                                status: OnePasswordStatus::Connected { vaults },
                                 op_path: Some(op_path_str),
                                 op_version,
-                                vaults,
-                                error: None,
                                 traces,
                             }
                         }
                         Err(parse_err) => {
-                            traces.push(CommandTrace {
-                                action: "op vault list".to_owned(),
-                                program: op_path_str.clone(),
-                                args: args.iter().map(|s| (*s).to_owned()).collect(),
-                                env: env_meta,
-                                exit_code: code,
-                                duration_ms,
-                                stderr: stderr_clean,
-                                detail: Some(parse_err.clone()),
-                            });
+                            traces.push(list_trace.finish(
+                                code,
+                                &stderr_text,
+                                Some(parse_err.clone()),
+                                &scrub_values,
+                            ));
                             OnePasswordHealth {
-                                ok: false,
+                                status: OnePasswordStatus::Failed { error: parse_err },
                                 op_path: Some(op_path_str),
                                 op_version,
-                                vaults: Vec::new(),
-                                error: Some(parse_err),
                                 traces,
                             }
                         }
                     }
                 } else {
-                    traces.push(CommandTrace {
-                        action: "op vault list".to_owned(),
-                        program: op_path_str.clone(),
-                        args: args.iter().map(|s| (*s).to_owned()).collect(),
-                        env: env_meta,
-                        exit_code: code,
-                        duration_ms,
-                        stderr: stderr_clean.clone(),
-                        detail: None,
-                    });
-                    let msg = if stderr_clean.is_empty() {
+                    let trace = list_trace.finish(code, &stderr_text, None, &scrub_values);
+                    let msg = if trace.stderr.is_empty() {
                         format!("`op vault list` failed with exit code {code:?}")
                     } else {
                         format!(
                             "`op vault list` failed: {}",
-                            first_line(stderr_clean.as_bytes())
+                            first_line(trace.stderr.as_bytes())
                         )
                     };
+                    traces.push(trace);
                     OnePasswordHealth {
-                        ok: false,
+                        status: OnePasswordStatus::Failed { error: msg },
                         op_path: Some(op_path_str),
                         op_version,
-                        vaults: Vec::new(),
-                        error: Some(msg),
                         traces,
                     }
                 }
             }
             Err(err) => {
-                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                traces.push(CommandTrace {
-                    action: "op vault list".to_owned(),
-                    program: op_path_str.clone(),
-                    args: args.iter().map(|s| (*s).to_owned()).collect(),
-                    env: env_meta,
-                    exit_code: None,
-                    duration_ms,
-                    stderr: err.to_string(),
-                    detail: None,
-                });
+                traces.push(list_trace.finish(None, &err.to_string(), None, &scrub_values));
                 OnePasswordHealth {
-                    ok: false,
+                    status: OnePasswordStatus::Failed {
+                        error: format!("failed to run `op vault list`: {err}"),
+                    },
                     op_path: Some(op_path_str),
                     op_version,
-                    vaults: Vec::new(),
-                    error: Some(format!("failed to run `op vault list`: {err}")),
                     traces,
                 }
             }
@@ -929,11 +920,15 @@ impl Resolver {
                 )?;
                 without_newline(text(bytes)?)
             }
-            "op" => {
+            "systemd-creds" => {
+                let bytes = self.run_traced("systemd-creds", &["cat", target], &[], &[], traces)?;
+                without_newline(text(bytes)?)
+            }
+            scheme if scheme == "op" || self.provider_token(scheme).is_some() => {
                 let mut extra_env_owned: Vec<(&str, SecretString)> = Vec::new();
                 let mut env_meta = Vec::new();
-                if let Some(token_ref) = self.provider_token("op")
-                    && token_ref.scheme() != "op"
+                if let Some(token_ref) = self.provider_token(scheme)
+                    && token_ref.scheme() != scheme
                 {
                     let token =
                         self.lookup(&token_ref, traces)
@@ -946,7 +941,9 @@ impl Resolver {
                         redacted: format!("[redacted, {} bytes from {token_ref}]", token.len()),
                     });
                     extra_env_owned.push(("OP_SERVICE_ACCOUNT_TOKEN", token.to_secret_string()));
-                } else if let Some(val) = self.env.var("OP_SERVICE_ACCOUNT_TOKEN") {
+                } else if scheme == "op"
+                    && let Some(val) = self.env.var("OP_SERVICE_ACCOUNT_TOKEN")
+                {
                     env_meta.push(RedactedEnvVar {
                         name: "OP_SERVICE_ACCOUNT_TOKEN".to_owned(),
                         redacted: format!("[redacted, {} bytes from env]", val.len()),
@@ -956,17 +953,14 @@ impl Resolver {
                     .iter()
                     .map(|(k, v)| (*k, v.expose_secret()))
                     .collect();
+                let op_uri = format!("op://{target}");
                 let bytes = self.run_traced(
                     "op",
-                    &["read", "--no-newline", reference.as_str()],
+                    &["read", "--no-newline", &op_uri],
                     &extra_refs,
                     &env_meta,
                     traces,
                 )?;
-                without_newline(text(bytes)?)
-            }
-            "systemd-creds" => {
-                let bytes = self.run_traced("systemd-creds", &["cat", target], &[], &[], traces)?;
                 without_newline(text(bytes)?)
             }
             other => return Err(Problem::UnknownScheme(other.to_owned())),

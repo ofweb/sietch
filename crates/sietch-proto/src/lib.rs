@@ -46,8 +46,8 @@ pub use rules::{
     RuleRow, TestRow, WrittenAt,
 };
 pub use secrets::{
-    DebugEntry, RedactedEnv, SecretHealthView, SecretProviderView, SecretTestView, SecretsView,
-    VaultView, format_debug_markdown,
+    DebugEntry, RedactedEnv, SecretHealthStatus, SecretHealthView, SecretProviderView,
+    SecretTestOutcome, SecretTestView, SecretsView, VaultView, WireSecret, format_debug_markdown,
 };
 #[cfg(feature = "ts")]
 pub use typescript::typescript;
@@ -337,7 +337,7 @@ pub enum Request {
         name: String,
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        token: Option<String>,
+        token: Option<WireSecret>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token_ref: Option<SecretRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -355,7 +355,7 @@ pub enum Request {
     /// (`keychain://<name>`).
     SecretStore {
         name: String,
-        value: String,
+        value: WireSecret,
     },
     /// Runs a live health check on a secret provider (or the OS store / all).
     SecretHealth {

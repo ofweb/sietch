@@ -586,7 +586,7 @@ match: MatcherSpec,
  * The folder here that takes the place of the one the match starts
  * from: absolute, or below `~/`.
  */
-into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: string | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: string, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, };
+into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: WireSecret | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: WireSecret, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, };
 
 export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
 /**
@@ -682,13 +682,13 @@ partial?: boolean, files: number, size: ByteSize, files_new: number, files_chang
  */
 held?: HeldRun | null, };
 
-export type SecretHealthView = { provider: string, ok: boolean, summary: string, cli_path?: string | null, cli_version?: string | null, vaults: Array<VaultView>, logs: Array<DebugEntry>, markdown: string, };
+export type SecretHealthView = { provider: string, summary: string, cli_path?: string | null, cli_version?: string | null, logs: Array<DebugEntry>, markdown: string, } & ({ "status": "connected", vaults: Array<VaultView>, } | { "status": "failed", error: string, });
 
 export type SecretProviderView = { name: string, kind: string, scheme: string, token_ref?: SecretRef | null, has_token: boolean, vault?: string | null, writable: boolean, };
 
 export type SecretRef = string;
 
-export type SecretTestView = { reference: SecretRef, ok: boolean, bytes?: number | null, duration_ms: number, error?: string | null, logs: Array<DebugEntry>, markdown: string, };
+export type SecretTestView = { reference: SecretRef, duration_ms: number, logs: Array<DebugEntry>, markdown: string, } & ({ "status": "resolved", bytes: number, } | { "status": "failed", error: string, });
 
 export type SecretsView = { 
 /**
@@ -777,5 +777,7 @@ export type Unreadable = { path: string, error: string, };
 export type VaultView = { id: string, name: string, };
 
 export type Verdict = "included" | "excluded" | "not_selected";
+
+export type WireSecret = string;
 
 export type WrittenAt = { file: string, line: number, };

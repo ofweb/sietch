@@ -235,14 +235,14 @@ esac"#,
     let out = sandbox.sietch(&["secrets", "health", "1password", "--json"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let health: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(health["ok"], true);
+    assert_eq!(health["status"], "connected");
     assert_eq!(health["vaults"][0]["name"], "sietch");
     assert!(!stdout(&out).contains("ops_super_secret_token_xyz"));
 
     let out = sandbox.sietch(&["secrets", "health", "1password-work", "--json"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let work_health: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(work_health["ok"], true);
+    assert_eq!(work_health["status"], "connected");
     assert_eq!(work_health["vaults"].as_array().unwrap().len(), 0);
 
     // 5. Test an op:// reference through the daemon (never exposing value).

@@ -190,10 +190,12 @@ esac"#,
     resolver.set_provider_token("op", Some(token_ref.clone()));
 
     let health = resolver.check_1password_health(Some(&token_ref));
-    assert!(health.ok, "{health:?}");
+    let sietch_secrets::OnePasswordStatus::Connected { vaults } = &health.status else {
+        panic!("expected connected health: {health:?}");
+    };
     assert_eq!(health.op_version.as_deref(), Some("2.30.0"));
-    assert_eq!(health.vaults.len(), 1);
-    assert_eq!(health.vaults[0].name, "sietch");
+    assert_eq!(vaults.len(), 1);
+    assert_eq!(vaults[0].name, "sietch");
     // Traces must never contain the token plaintext.
     for entry in &health.traces {
         assert!(!entry.stderr.contains("ops_secret_token_42"));

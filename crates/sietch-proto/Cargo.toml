@@ -17,6 +17,7 @@ sietch-catalog.workspace = true
 sietch-rules.workspace = true
 sietch-sched.workspace = true
 sietch-types.workspace = true
+zeroize.workspace = true
 
 [features]
 # The protocol's TypeScript types for the web UI (`sietch-proto::typescript`).
