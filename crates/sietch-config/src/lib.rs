@@ -50,7 +50,7 @@ pub struct Config {
 
 /// When a run is held: at least `share` percent of the plan's files
 /// changed or went since its last run, and at least `files` of them
-/// ([ADR 0017](../../docs/adr/0017-held-runs-and-alerts.md)).
+/// ([ADR 0017](../../.workflow/decisions/adr/0017-held-runs-and-alerts.md)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SafetyConfig {
@@ -117,7 +117,7 @@ pub struct DestinationConfig {
     pub plugin: PluginId,
     /// Where the repository's password comes from. Without it, the device
     /// derives a password of its own from its key
-    /// ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)), and
+    /// ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)), and
     /// `sietch dest password` shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<SecretRef>,

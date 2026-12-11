@@ -1,5 +1,5 @@
 //! Held runs and alerts: what each device publishes about its problems
-//! ([ADR 0017](../../../docs/adr/0017-held-runs-and-alerts.md)), and what
+//! ([ADR 0017](../../../.workflow/decisions/adr/0017-held-runs-and-alerts.md)), and what
 //! this device keeps to itself about them: which it told its person about,
 //! and when it last checked each destination.
 

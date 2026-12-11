@@ -1,5 +1,5 @@
 //! Which devices' records count, from the peers each device lists
-//! ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
+//! ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 //!
 //! There is no administrator: every device is its own. A device trusts
 //! itself, the devices it paired with, and the devices those list, and so

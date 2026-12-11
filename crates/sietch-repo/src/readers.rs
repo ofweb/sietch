@@ -2,7 +2,7 @@
 //! the device, and other devices read it with keys of their own: a restic
 //! key file per reader, whose password the owner seals to the reader in
 //! `sietch/<owner>/readers/<reader>`
-//! ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
+//! ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 //!
 //! restic has no read-only keys: any key opens the master key, which both
 //! reads and writes. What a reader can't do is sign the owner's records,

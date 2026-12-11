@@ -5,7 +5,7 @@
 //! them, and signed with the device's signing key, which says who wrote
 //! them. The device's encryption key, derived from the same seed, is what
 //! other devices seal the passwords to their repositories to
-//! ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
+//! ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};

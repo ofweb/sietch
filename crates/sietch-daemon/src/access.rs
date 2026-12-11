@@ -1,5 +1,5 @@
 //! How this device opens repositories
-//! ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
+//! ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 //!
 //! Each device's repository is the folder of a destination named after it.
 //! This device opens its own with the password its config names, or else

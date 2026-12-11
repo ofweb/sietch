@@ -1,4 +1,4 @@
-//! Settings as records ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)):
+//! Settings as records ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)):
 //! each device publishes its config files when they change, so every other
 //! device can see how it is set up. Nobody changes another device's
 //! settings: they are its own.

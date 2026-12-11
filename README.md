@@ -7,8 +7,9 @@ history and health, and can get them back. It does all this from one binary,
 `sietch`, with a CLI and a web UI.
 
 It's young: Linux only for now (macOS and Windows come in M13), and the
-config format can still change. [ROADMAP.md](ROADMAP.md) says what's done and
-what's next. [docs/vision.md](docs/vision.md) says why it exists.
+config format can still change. [.workflow/backlog.md](.workflow/backlog.md)
+says what's planned, and [.workflow/direction.md](.workflow/direction.md) says
+where sietch is heading.
 
 ## What you need
 
@@ -103,9 +104,10 @@ sietch plans add documents --dest usb --folder ~/Documents --schedule daily
 sietch ui
 ```
 
-The config example in [DESIGN.md's domain model](DESIGN.md#domain-model)
-shows everything a config can hold: rules, retention, safety, notifications
-and pings. For Google Drive, see [docs/google-drive.md](docs/google-drive.md).
+The config example in [docs/config.md](docs/config.md) shows what a config
+can hold: destinations, plans, retention, safety, notifications and pings. For
+rules, see [docs/rules.md](docs/rules.md); for Google Drive, see
+[docs/google-drive.md](docs/google-drive.md).
 
 ### A second computer
 
@@ -152,8 +154,9 @@ temporary folder.
 
 Before changing anything, read [CLAUDE.md](CLAUDE.md), which covers the
 crate layout, pitfalls and the working agreement. Then read
-[DESIGN.md](DESIGN.md) for the words and how it works, and
-[docs/adr](docs/adr/README.md) for the decisions.
+[.workflow/direction.md](.workflow/direction.md) and
+[.workflow/context.md](.workflow/context.md) for the direction and vocabulary,
+and `.workflow/decisions/` for product and architecture decisions.
 
 ## Licence
 

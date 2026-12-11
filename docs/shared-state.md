@@ -1,9 +1,9 @@
 # Shared state
 
 > The mechanism is decided in
-> [ADR 0006](adr/0006-shared-state-as-sqlite-records.md), and the details as
-> built in [ADR 0010](adr/0010-records-keys-and-sync.md) and
-> [ADR 0011](adr/0011-devices-and-read-keys.md). The tables under
+> [ADR-0006](../.workflow/decisions/adr/0006-shared-state-as-sqlite-records.md), and the details as
+> built in [ADR-0010](../.workflow/decisions/adr/0010-records-keys-and-sync.md) and
+> [ADR-0011](../.workflow/decisions/adr/0011-devices-and-read-keys.md). The tables under
 > **Built** exist since M4; the ones under **Later** are still a draft.
 
 Every device keeps a copy of what every device has, how each device is doing,
@@ -139,7 +139,7 @@ CREATE TABLE outbox (
 
 Each table starts with its writer, as above, so checkpoints and the "a
 device changes only its own rows" check work unchanged
-([ADR 0011](adr/0011-devices-and-read-keys.md)). Migration 2 adds them and
+([ADR-0011](../.workflow/decisions/adr/0011-devices-and-read-keys.md)). Migration 2 adds them and
 drops M4's `device_key`.
 
 ```sql

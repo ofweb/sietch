@@ -2,7 +2,7 @@
 
 Rules decide which files are backed up, and which plans back them up. This
 page describes every part of a rule, with an example. For the words used here
-(plan, destination, ...), see [The words](../DESIGN.md#the-words).
+(plan, destination, ...), see [.workflow/context.md](../.workflow/context.md).
 
 Every TOML example on this page is loaded and its `[[test]]` blocks are run
 by `cargo test` (`crates/sietch-config/tests/docs.rs`), so the examples always

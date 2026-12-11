@@ -1,6 +1,6 @@
 //! Reading every device's records from the destinations and writing this
 //! device's: the work behind `sietch sync`, done off the core
-//! ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
+//! ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 //!
 //! Every destination is listed before anything is written. Then the records
 //! of every device this one trusts are read, nearest first: a device's

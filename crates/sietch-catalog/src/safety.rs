@@ -1,6 +1,6 @@
 //! Mass changes: a run that changed or lost a large share of the plan's
 //! files is held, so cleanup keeps what came before it until someone looks
-//! ([ADR 0017](../../docs/adr/0017-held-runs-and-alerts.md)).
+//! ([ADR 0017](../../.workflow/decisions/adr/0017-held-runs-and-alerts.md)).
 
 use serde::{Deserialize, Serialize};
 

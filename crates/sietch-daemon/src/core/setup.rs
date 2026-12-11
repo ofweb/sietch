@@ -1,6 +1,6 @@
 //! Requests about pairing devices: inviting one, joining with an invite,
 //! listing and removing them, and seeing another device's settings and
-//! status ([ADR 0011](../../../docs/adr/0011-devices-and-read-keys.md)).
+//! status ([ADR 0011](../../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 
 use std::collections::BTreeMap;
 

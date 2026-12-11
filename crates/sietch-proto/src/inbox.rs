@@ -1,6 +1,6 @@
 //! What needs looking at, across every device: the web UI's Inbox and
 //! `sietch inbox`. Failing plans, held runs and failed checks come from the
-//! alerts each device publishes ([ADR 0017](../../docs/adr/0017-held-runs-and-alerts.md));
+//! alerts each device publishes ([ADR 0017](../../.workflow/decisions/adr/0017-held-runs-and-alerts.md));
 //! the rest is worked out from each device's status.
 
 use serde::{Deserialize, Serialize};

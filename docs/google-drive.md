@@ -3,7 +3,7 @@
 sietch keeps its backups in one folder of your Google Drive, `sietch` unless
 you name another. It can only see the files it created there: nothing else
 in your Drive is listed, read or changed. How it works is in
-[ADR 0012](adr/0012-google-drive.md).
+[ADR-0012](../.workflow/decisions/adr/0012-google-drive.md).
 
 You need three things: an OAuth client of your own (once), the destination
 in sietch's config (once), and a sign-in on each computer.

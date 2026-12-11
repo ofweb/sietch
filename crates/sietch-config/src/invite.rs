@@ -1,5 +1,5 @@
 //! An invite: what a new computer needs to pair with the device that made
-//! it ([ADR 0011](../../docs/adr/0011-devices-and-read-keys.md)).
+//! it ([ADR 0011](../../.workflow/decisions/adr/0011-devices-and-read-keys.md)).
 
 use std::collections::BTreeMap;
 

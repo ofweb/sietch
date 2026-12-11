@@ -1,6 +1,6 @@
 //! The catalog's pure parts: the record format devices publish their shared
 //! rows in, the keys that seal them, and how a run's file versions follow
-//! from its snapshot ([ADR 0006](../../docs/adr/0006-shared-state-as-sqlite-records.md)).
+//! from its snapshot ([ADR 0006](../../.workflow/decisions/adr/0006-shared-state-as-sqlite-records.md)).
 //!
 //! No I/O: the shell supplies randomness (nonces, new keys), the repository's
 //! master key, and the files.

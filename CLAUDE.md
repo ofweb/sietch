@@ -1,14 +1,15 @@
 # CLAUDE.md
 
-Guidance for people and agents working on **sietch**. Read [docs/vision.md](docs/vision.md)
-for where it is heading, [DESIGN.md](DESIGN.md)
-for the vocabulary and system design, [ROADMAP.md](ROADMAP.md) for milestones,
-and [docs/adr/README.md](docs/adr/README.md) for architecture decisions.
+Guidance for people and agents working on **sietch**. Read
+[.workflow/direction.md](.workflow/direction.md) for the intended end state,
+[.workflow/context.md](.workflow/context.md) for agreed terms,
+[.workflow/backlog.md](.workflow/backlog.md) and `.workflow/features/` for
+future work and Feature Briefs, and `.workflow/decisions/` for PDRs and ADRs.
 
 ## Architecture map
 
 sietch is a single binary (`sietch`) built from a Cargo workspace with three
-layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
+layers of crates ([ADR-0001](.workflow/decisions/adr/0001-one-binary-and-crate-layout.md)):
 
 | Layer | Crates | Rules |
 |---|---|---|
@@ -34,7 +35,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   resolved at job time and handed to rustic in memory. The one exception is
   the device's signing key, `device.key` in the config folder (mode 0600),
   which only signs records and can't read a backup
-  ([ADR 0010](docs/adr/0010-records-keys-and-sync.md)).
+  ([ADR-0010](.workflow/decisions/adr/0010-records-keys-and-sync.md)).
 
 ## Pitfalls
 
@@ -42,21 +43,22 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   OS-specific crates into pure crates; they compile to `wasm32-unknown-unknown`
   so `sietch-rules` can run directly in the browser.
 - **Linux first, not Linux only.** macOS and Windows follow
-  ([ADR 0007](docs/adr/0007-linux-first-then-macos-and-windows.md)): paths
+  ([ADR-0007](.workflow/decisions/adr/0007-linux-first-then-macos-and-windows.md)): paths
   above the OS are portable (`/`-separated, `/C/...` for Windows drives),
   and anything platform-specific goes in `sietch-os`.
 - **Keep restic's vocabulary internal.** User-facing UI, CLI, and docs use
-  [The words](DESIGN.md#the-words): *cleanup*, *check*, *label*, *destination*
+  [.workflow/context.md](.workflow/context.md): *cleanup*, *check*, *label*, *destination*
   (not `forget`, `prune`, `tag`, `repository`).
 - **No dragging anywhere in the UI.** Order in both the Queue and Rules is
   changed with move up/down arrows and a position menu.
 - **One protocol, full CLI parity.** Every API request in `sietch-proto` has a
   CLI command (enforced by tests) and TypeScript types are generated, never
   hand-copied.
-- **Keep docs current.** When a design decision changes or settles something,
-  update [DESIGN.md](DESIGN.md) (including its decision log) and add or amend an
-  ADR in `docs/adr/`. When rules change, update [docs/rules.md](docs/rules.md):
-  its TOML examples and their `[[test]]` blocks run as a test.
+- **Keep docs current.** Keep `.workflow/` current when direction, backlog,
+  feature behaviour, terms, or decisions change (PDRs in
+  `.workflow/decisions/pdr/`, ADRs in `.workflow/decisions/adr/`). When rules
+  change, update [docs/rules.md](docs/rules.md): its TOML examples and their
+  `[[test]]` blocks run as a test.
 
 ## Working agreement
 
@@ -83,9 +85,12 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   focused.
 - **Storage through rustic:** all `rustic_core` use stays in one shell crate
   (`sietch-repo`); repositories must stay readable by plain `restic`
-  ([ADR 0005](docs/adr/0005-storage-through-rustic.md)).
+  ([ADR-0005](.workflow/decisions/adr/0005-storage-through-rustic.md)).
 - **Newtypes over primitives:** Use `sietch-types` (`PlanId`, `DestinationId`,
   `ItemId`, `SecretRef`, `ByteSize`, ...) instead of raw `String` or `u64`.
+- **Secrets via `secrecy`:** Wrap all in-memory secrets in `secrecy`
+  (`SecretString`, `SecretBox<T>`) and call `.expose_secret()` only at the
+  final sink ([ADR-0018](.workflow/decisions/adr/0018-secrecy-for-all-secrets.md)).
 - **Errors:** `thiserror` for structured error enums in library crates; `er` in
   binaries for contextual error propagation.
 - **No `unsafe`:** `unsafe_code = "deny"` is enforced across the workspace.

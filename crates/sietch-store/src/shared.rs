@@ -1,5 +1,5 @@
 //! `shared.db`: this device's copy of every device's shared rows, and the
-//! records it publishes and applies ([ADR 0006](../../docs/adr/0006-shared-state-as-sqlite-records.md)).
+//! records it publishes and applies ([ADR 0006](../../.workflow/decisions/adr/0006-shared-state-as-sqlite-records.md)).
 //!
 //! A device changes only its own rows, always through [`Shared::commit`]: the
 //! changes are captured in a SQLite session and become the next record in the

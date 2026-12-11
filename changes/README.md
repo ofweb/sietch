@@ -16,7 +16,7 @@ parallel pull requests never conflict on a single `CHANGELOG.md`.
 ## Content
 
 Write one or two plain sentences describing the change from the user's point of
-view, using the terms in [DESIGN.md](../DESIGN.md#the-words).
+view, using the terms in [.workflow/context.md](../.workflow/context.md).
 
 Example (`changes/10-explain-command.added.md`):
 
