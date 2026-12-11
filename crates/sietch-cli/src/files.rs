@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use exn::{Exn, ResultExt};
+use er::*;
 use sietch_config::Loaded;
 use sietch_rules::tilde;
 
@@ -26,8 +26,8 @@ pub struct ConfigFiles {
 }
 
 impl ConfigFiles {
-    pub fn read(dir: &Path, home: String) -> Result<Self, Exn<CliError>> {
-        let files = sietch_daemon::read_sources(dir, &home).map_err(crate::client::exn)?;
+    pub fn read(dir: &Path, home: String) -> ErResult<Self, CliError> {
+        let files = sietch_daemon::read_sources(dir, &home).map_err(crate::client::failure)?;
         Ok(Self {
             dir: dir.to_owned(),
             home,
@@ -37,7 +37,7 @@ impl ConfigFiles {
     }
 
     /// Another device's config files, from the daemon.
-    pub fn read_remote(env: &Env, device: &DeviceId) -> Result<Self, Exn<CliError>> {
+    pub fn read_remote(env: &Env, device: &DeviceId) -> ErResult<Self, CliError> {
         let response = answer(
             env,
             Request::ConfigShow {
@@ -63,10 +63,10 @@ impl ConfigFiles {
 
     /// Writes one of this device's files. Another device's settings are
     /// its own: they're changed on it.
-    pub fn save(&self, path: &Path, text: &str) -> Result<(), Exn<CliError>> {
+    pub fn save(&self, path: &Path, text: &str) -> ErResult<(), CliError> {
         match &self.remote {
             None => write_atomic(path, text, &self.home),
-            Some(device) => exn::bail!(CliError::new(format!(
+            Some(device) => er_bail!(CliError::new(format!(
                 "`{device}`'s settings are its own: change them on `{device}`"
             ))),
         }
@@ -81,15 +81,15 @@ impl ConfigFiles {
     }
 
     /// Parses and validates the files as they are.
-    pub fn load(&self) -> Result<Loaded, Exn<CliError>> {
+    pub fn load(&self) -> ErResult<Loaded, CliError> {
         self.load_with(None)
     }
 
     /// Parses and validates the files, with `replace` standing in for one of
     /// them: how an edit is checked before it's written.
-    pub fn load_with(&self, replace: Option<(&Path, &str)>) -> Result<Loaded, Exn<CliError>> {
+    pub fn load_with(&self, replace: Option<(&Path, &str)>) -> ErResult<Loaded, CliError> {
         sietch_daemon::load(&self.dir, &self.home, &self.files, replace).map_err(|failure| {
-            Exn::new(CliError::new(format!(
+            er_new!(CliError::new(format!(
                 "{}:\n{}",
                 failure.message,
                 indent(&failure.causes.join("\n"))
@@ -115,11 +115,11 @@ impl ConfigFiles {
 
 /// Writes `text` to `path` by renaming a temporary file over it, so a crash
 /// never leaves half a config.
-pub fn write_atomic(path: &Path, text: &str, home: &str) -> Result<(), Exn<CliError>> {
+pub fn write_atomic(path: &Path, text: &str, home: &str) -> ErResult<(), CliError> {
     let tmp = path.with_extension("toml.tmp");
     let fail = || CliError::new(format!("can't write {}", display(path, home)));
-    fs::write(&tmp, text).or_raise(fail)?;
-    fs::rename(&tmp, path).or_raise(fail)
+    fs::write(&tmp, text).er(fail)?;
+    fs::rename(&tmp, path).er(fail)
 }
 
 pub fn display(path: &Path, home: &str) -> String {

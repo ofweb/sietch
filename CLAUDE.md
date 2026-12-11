@@ -86,7 +86,7 @@ layers of crates ([ADR 0001](docs/adr/0001-one-binary-and-crate-layout.md)):
   ([ADR 0005](docs/adr/0005-storage-through-rustic.md)).
 - **Newtypes over primitives:** Use `sietch-types` (`PlanId`, `DestinationId`,
   `ItemId`, `SecretRef`, `ByteSize`, ...) instead of raw `String` or `u64`.
-- **Errors:** `thiserror` for structured error enums in library crates; `exn` in
+- **Errors:** `thiserror` for structured error enums in library crates; `er` in
   binaries for contextual error propagation.
 - **No `unsafe`:** `unsafe_code = "deny"` is enforced across the workspace.
 - **Lints:** Prefer `#[expect(lint, reason = "...")]` over `#[allow(...)]`.

@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use exn::{Exn, ResultExt};
+use er::*;
 use sietch_proto::{DevicesView, Request, Response};
 use sietch_types::{DestinationId, DeviceId, SecretRef};
 
@@ -62,9 +62,9 @@ where
 }
 
 impl JoinArgs {
-    pub fn request(&self) -> Result<Request, Exn<CliError>> {
+    pub fn request(&self) -> ErResult<Request, CliError> {
         let invite = std::fs::read_to_string(&self.invite)
-            .or_raise(|| CliError::new(format!("can't read {}", self.invite.display())))?;
+            .er(|| CliError::new(format!("can't read {}", self.invite.display())))?;
         Ok(Request::Join {
             invite,
             paths: self.paths.iter().cloned().collect::<BTreeMap<_, _>>(),
@@ -104,7 +104,7 @@ impl DevicesArgs {
     }
 }
 
-pub fn invite(env: &Env, args: &InviteArgs) -> Result<(), Exn<CliError>> {
+pub fn invite(env: &Env, args: &InviteArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request())?;
     let Response::Invited { device, invite, .. } = response else {
         return Err(unexpected(&response));
@@ -117,8 +117,7 @@ pub fn invite(env: &Env, args: &InviteArgs) -> Result<(), Exn<CliError>> {
         print!("{invite}");
         return Ok(());
     }
-    write_private(&out, &invite)
-        .or_raise(|| CliError::new(format!("can't write {}", out.display())))?;
+    write_private(&out, &invite).er(|| CliError::new(format!("can't write {}", out.display())))?;
     println!(
         "Wrote the invite for `{device}` to {}. On that computer, run\n\n    sietch join {}\n\n\
          then delete the file. The two are paired once this device reads that one's records: \
@@ -144,7 +143,7 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     options.open(path)?.write_all(text.as_bytes())
 }
 
-pub fn join(env: &Env, args: &JoinArgs) -> Result<(), Exn<CliError>> {
+pub fn join(env: &Env, args: &JoinArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request()?)?;
     let Response::Joined {
         device,
@@ -162,7 +161,7 @@ pub fn join(env: &Env, args: &JoinArgs) -> Result<(), Exn<CliError>> {
     Ok(())
 }
 
-pub fn devices(env: &Env, args: &DevicesArgs) -> Result<(), Exn<CliError>> {
+pub fn devices(env: &Env, args: &DevicesArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request())?;
     let Response::Devices(view) = response else {
         return Err(unexpected(&response));

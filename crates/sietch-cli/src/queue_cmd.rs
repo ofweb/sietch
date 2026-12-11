@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand, ValueEnum};
-use exn::Exn;
+use er::*;
 use sietch_proto::{JobView, QueueView, Request, Response};
 use sietch_sched::Move;
 use sietch_types::{JobId, JobPriority};
@@ -97,7 +97,7 @@ impl QueueArgs {
     }
 }
 
-pub fn run(env: &Env, args: &QueueArgs) -> Result<ExitCode, Exn<CliError>> {
+pub fn run(env: &Env, args: &QueueArgs) -> ErResult<ExitCode, CliError> {
     let request = args.request();
     if let Request::Wait { .. } = request {
         return crate::jobs::follow(env, request, args.json);
