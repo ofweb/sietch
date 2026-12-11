@@ -151,6 +151,7 @@ pub struct Core<H: Host, R: Runner> {
     changes: broadcast::Sender<Change>,
     ui: Option<Arc<UiAuth>>,
     started_at: Instant,
+    onboarding: Arc<crate::onboarding::OnboardingState>,
 }
 
 impl<H: Host, R: Runner> Core<H, R> {
@@ -194,6 +195,7 @@ impl<H: Host, R: Runner> Core<H, R> {
             changes: broadcast::channel(256).0,
             ui: None,
             started_at: Instant::now(),
+            onboarding: Arc::new(crate::onboarding::OnboardingState::new()),
         };
         core.refresh_config();
         core.start_records(Vec::new());
@@ -1399,6 +1401,66 @@ impl<H: Host, R: Runner> Core<H, R> {
                     crate::secrets_ops::remove(paths, &secrets, now, &name, credential)
                 })
             }
+            Request::DestGuide { plugin } => crate::onboarding::dest_guide(&plugin).map(Some),
+            Request::DestSet {
+                destination,
+                settings,
+                password,
+                clear_password,
+            } => {
+                let now = self.host.now();
+                self.off_core_changing(reply, DEST_CHANGES, move |paths| {
+                    crate::onboarding::dest_set(
+                        paths,
+                        now,
+                        &destination,
+                        &settings,
+                        password.as_ref(),
+                        clear_password,
+                    )
+                })
+            }
+            Request::DestSignIn(action) => {
+                let onboarding = Arc::clone(&self.onboarding);
+                let loaded = self.config.loaded.clone();
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    onboarding
+                        .handle_sign_in(loaded.as_deref(), &paths.home, &secrets, action)
+                        .map(Response::SignInStatus)
+                })
+            }
+            Request::PendingSecret(action) => {
+                let onboarding = Arc::clone(&self.onboarding);
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    onboarding
+                        .handle_pending(paths, &secrets, action)
+                        .map(Response::PendingSecret)
+                })
+            }
+            Request::RecoverySummary => {
+                let device = self.shared.device().clone();
+                let view = crate::onboarding::recovery_summary(
+                    &device,
+                    &self.paths.home,
+                    self.config.loaded.as_deref(),
+                );
+                Ok(Some(Response::RecoverySummary(view)))
+            }
+            Request::JoinInspect { invite } => {
+                let loaded = self.config.loaded.clone();
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    crate::onboarding::join_inspect(
+                        &paths.home,
+                        loaded.as_deref(),
+                        &secrets,
+                        &invite,
+                    )
+                    .map(Response::JoinInspect)
+                })
+            }
         }
     }
 
@@ -1604,6 +1666,12 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::SecretStore { .. }
         | Request::SecretHealth { .. }
         | Request::SecretTest { .. }
-        | Request::SecretRemove { .. } => &[],
+        | Request::SecretRemove { .. }
+        | Request::DestGuide { .. }
+        | Request::DestSet { .. }
+        | Request::DestSignIn(_)
+        | Request::PendingSecret(_)
+        | Request::RecoverySummary
+        | Request::JoinInspect { .. } => &[],
     }
 }

@@ -23,6 +23,8 @@ export const keys = {
   configHistory: ["config_history"] as const,
   doctor: ["doctor"] as const,
   secrets: ["secrets"] as const,
+  recovery: ["recovery"] as const,
+  destGuide: (plugin: string) => ["dest_guide", plugin] as const,
   preview: (files: ConfigText[], plan: PlanId | null) => ["preview", files, plan] as const,
 };
 
@@ -129,6 +131,20 @@ export const useSecrets = () =>
     queryFn: () => ask({ request: "secrets_list" }, "secrets"),
   });
 
+export const useRecoverySummary = () =>
+  useQuery({
+    queryKey: keys.recovery,
+    queryFn: () => ask({ request: "recovery_summary" }, "recovery_summary"),
+  });
+
+export const useDestGuide = (plugin: string, enabled = true) =>
+  useQuery({
+    queryKey: keys.destGuide(plugin),
+    queryFn: () => ask({ request: "dest_guide", plugin }, "dest_guide"),
+    enabled,
+    staleTime: Infinity,
+  });
+
 /** What the rules pick on this computer, with `files` (edits not saved
  * yet) standing in for the files they name. */
 export const usePreview = (files: ConfigText[] | null, plan: PlanId | null) =>
@@ -182,12 +198,25 @@ function answerFor(request: Request) {
     case "dest_init":
       return "initialised" as const;
     case "dest_add":
+    case "dest_set":
     case "dest_remove":
     case "plan_add":
     case "receive_add":
     case "receive_remove":
     case "secret_default":
       return "config_changed" as const;
+    case "dest_guide":
+      return "dest_guide" as const;
+    case "dest_password":
+      return "password" as const;
+    case "dest_sign_in":
+      return "sign_in_status" as const;
+    case "pending_secret":
+      return "pending_secret" as const;
+    case "recovery_summary":
+      return "recovery_summary" as const;
+    case "join_inspect":
+      return "join_inspect" as const;
     case "secret_setup":
       return "secret_setup_result" as const;
     case "secret_store":
@@ -231,6 +260,7 @@ const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string
     ["config_history"],
     ["doctor"],
     ["secrets"],
+    ["recovery"],
     ["preview"],
     ["explain"],
   ],

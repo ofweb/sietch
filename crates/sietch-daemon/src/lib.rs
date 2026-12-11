@@ -9,6 +9,7 @@ mod device;
 pub mod doctor;
 mod history;
 mod host;
+pub mod onboarding;
 mod ops;
 mod paths;
 mod receiving;

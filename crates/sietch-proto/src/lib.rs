@@ -12,6 +12,7 @@ mod changes;
 mod devices;
 mod doctor;
 mod inbox;
+mod onboarding;
 mod receiving;
 mod results;
 mod rules;
@@ -37,6 +38,11 @@ pub use doctor::{
     UnitState, format_uptime, redact_home,
 };
 pub use inbox::{Alert, AlertKind, InboxItem, InboxView};
+pub use onboarding::{
+    InviteDestinationView, InviteSecretCheck, JoinInspectView, PendingSecretAction,
+    PendingSecretResult, RecoveryItem, RecoverySummaryView, RecoveryTier, SignInAction,
+    SignInStatusView,
+};
 pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};
 pub use results::{
     BackupSummary, CleanupSummary, DumpFormat, DumpSummary, RestoreSummary, SnapshotInfo,
@@ -373,6 +379,33 @@ pub enum Request {
         #[serde(default)]
         credential: bool,
     },
+    /// Returns the embedded Markdown setup guide for a destination plugin.
+    DestGuide {
+        plugin: PluginId,
+    },
+    /// Updates settings or secret references on an existing destination
+    /// without hand-editing `sietch.toml`.
+    DestSet {
+        destination: DestinationId,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<SecretRef>,
+        #[serde(default)]
+        clear_password: bool,
+    },
+    /// Starts or polls an in-flow Google OAuth loopback sign-in session.
+    DestSignIn(SignInAction),
+    /// Manages short-lived in-memory secrets during onboarding (generate,
+    /// stage, save to writable store, reveal once, or verify exact match).
+    PendingSecret(PendingSecretAction),
+    /// Summarizes where recovery-critical secrets and local logins live.
+    RecoverySummary,
+    /// Inspects a Join invite's secret schemes and tests references live
+    /// without modifying config.
+    JoinInspect {
+        invite: String,
+    },
 }
 
 impl Request {
@@ -427,6 +460,12 @@ impl Request {
         "secret_health",
         "secret_test",
         "secret_remove",
+        "dest_guide",
+        "dest_set",
+        "dest_sign_in",
+        "pending_secret",
+        "recovery_summary",
+        "join_inspect",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -478,6 +517,12 @@ impl Request {
             Self::SecretHealth { .. } => "secret_health",
             Self::SecretTest { .. } => "secret_test",
             Self::SecretRemove { .. } => "secret_remove",
+            Self::DestGuide { .. } => "dest_guide",
+            Self::DestSet { .. } => "dest_set",
+            Self::DestSignIn(_) => "dest_sign_in",
+            Self::PendingSecret(_) => "pending_secret",
+            Self::RecoverySummary => "recovery_summary",
+            Self::JoinInspect { .. } => "join_inspect",
         }
     }
 }
@@ -604,6 +649,14 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<String>,
     },
+    DestGuide {
+        plugin: PluginId,
+        markdown: String,
+    },
+    SignInStatus(SignInStatusView),
+    PendingSecret(PendingSecretResult),
+    RecoverySummary(RecoverySummaryView),
+    JoinInspect(JoinInspectView),
     Ok,
 }
 

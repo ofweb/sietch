@@ -22,7 +22,7 @@ pub use edit::{
     EditError, add_destination, add_plan, add_receive, defines_destination, defines_plan,
     defines_receive, defines_secret_provider, insert_rule, move_rule, remove_destination,
     remove_receive, remove_rule, remove_secret_provider, replace_rule, set_rule_enabled,
-    set_secret_default, upsert_secret_provider,
+    set_secret_default, update_destination, upsert_secret_provider,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
 pub use receive::{Receive, ReceiveSpec};

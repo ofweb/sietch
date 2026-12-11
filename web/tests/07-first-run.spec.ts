@@ -43,6 +43,8 @@ test("a new computer: lands on setup, empty pages, then setup", async ({ page, w
   await page.getByLabel("How often").selectOption("daily 03:00");
   await page.getByRole("button", { name: "Add plan" }).click();
   await expect(page.getByText("Plan documents is ready")).toBeVisible();
+  await expect(page.getByText("Only on this computer (back these up)")).toBeVisible();
+  await shot(page, info, "setup-recovery");
   await page.getByRole("button", { name: "Back up now" }).click();
   const plan = page.getByTestId("plan-documents");
   await expect(plan.getByText("Backed up just now")).toBeVisible();

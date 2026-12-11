@@ -3,8 +3,9 @@
 
 import { useRef, useState } from "react";
 
+import type { JoinInspectView, RecoveryItem, RecoveryTier } from "../api.generated";
 import { Button, Chip, ErrorNotice, Field, Icon, Notice, PageHead, Skeleton } from "../components/ui";
-import { useAct, useDestinations, useSecrets, useStatus } from "../queries";
+import { useAct, useDestinations, useRecoverySummary, useSecrets, useStatus } from "../queries";
 import { navigate } from "../router";
 import { AddDestination } from "./Destinations";
 import { OnePasswordSetup } from "./Secrets";
@@ -253,13 +254,120 @@ function Plan({ destination, onDone }: { destination: string; onDone: (plan: str
   );
 }
 
+function RecoveryRow({ item }: { item: RecoveryItem }) {
+  const act = useAct();
+  const [copied, setCopied] = useState(false);
+
+  const copyDerived = () => {
+    if (!item.destination) return;
+    act.mutate(
+      { request: "dest_password", destination: item.destination, device: null },
+      {
+        onSuccess: async (res) => {
+          if (res.response === "password") {
+            try {
+              await navigator.clipboard.writeText(res.password);
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 2_500);
+            } catch {
+              setCopied(false);
+            }
+          }
+        },
+      },
+    );
+  };
+
+  return (
+    <li>
+      <div className="item-main">
+        <div className="item-title">
+          {item.label}{" "}
+          <Chip
+            tone={
+              item.tier === "off_machine"
+                ? "ok"
+                : item.tier === "local_only"
+                  ? "warn"
+                  : "info"
+            }
+          >
+            {item.provider}
+          </Chip>
+        </div>
+        <div className="item-sub">
+          <span className="mono">{item.reference}</span> — {item.note}
+        </div>
+      </div>
+      {item.derived_from_device_key && item.destination && (
+        <Button size="small" busy={act.isPending} onClick={copyDerived}>
+          <Icon name={copied ? "check" : "copy"} />
+          {copied ? "Copied password" : "Copy password"}
+        </Button>
+      )}
+    </li>
+  );
+}
+
+function RecoveryGroup({
+  title,
+  items,
+  tone,
+}: {
+  title: string;
+  items: RecoveryItem[];
+  tone: "ok" | "warn" | "info";
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section className="card" aria-label={title}>
+      <div className="card-head">
+        <h3>{title}</h3>
+        <span className="spacer" />
+        <Chip tone={tone}>{items.length}</Chip>
+      </div>
+      <ul className="list">
+        {items.map((item, idx) => (
+          <RecoveryRow key={`${item.label}-${idx}`} item={item} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function Done({ plan }: { plan: string }) {
   const act = useAct();
+  const recovery = useRecoverySummary();
+  const byTier = (tier: RecoveryTier) =>
+    (recovery.data?.items ?? []).filter((item) => item.tier === tier);
+
   return (
     <div className="form">
       <Notice title={`Plan ${plan} is ready`}>
-        It runs on its schedule from now on. The first backup takes longest.
+        It runs on its schedule from now on. Review where your recovery-critical secrets live below,
+        then start the first backup.
       </Notice>
+
+      {recovery.data && recovery.data.items.length > 0 && (
+        <div className="stack" aria-label="Recovery summary">
+          <RecoveryGroup
+            title="Safe off this computer"
+            items={byTier("off_machine")}
+            tone="ok"
+          />
+          <RecoveryGroup
+            title="Only on this computer (back these up)"
+            items={byTier("local_only")}
+            tone="warn"
+          />
+          <RecoveryGroup
+            title="Replaceable machine-local logins"
+            items={byTier("replaceable")}
+            tone="info"
+          />
+        </div>
+      )}
+
       {act.isError && <ErrorNotice error={act.error} />}
       <div className="row">
         <Button
@@ -283,14 +391,36 @@ function Done({ plan }: { plan: string }) {
 
 function Join({ onBack }: { onBack: () => void }) {
   const act = useAct();
+  const inspectAct = useAct();
+  const secrets = useSecrets();
   const [invite, setInvite] = useState("");
+  const [inspection, setInspection] = useState<JoinInspectView | null>(null);
+  const [connect1p, setConnect1p] = useState(false);
+  const [passwordOverrides, setPasswordOverrides] = useState<Record<string, string>>({});
+
+  const inspect = (text: string) => {
+    if (!text.trim()) {
+      setInspection(null);
+      return;
+    }
+    inspectAct.mutate(
+      { request: "join_inspect", invite: text },
+      {
+        onSuccess: (res) => {
+          if (res.response === "join_inspect") setInspection(res);
+        },
+        onError: () => setInspection(null),
+      },
+    );
+  };
+
   const joined = act.data?.response === "joined" ? act.data : undefined;
   if (joined) {
     return (
       <div className="form">
         <Notice title={`This computer is ${joined.device} now`}>
-          {joined.inviter} invited it. Its destinations are added, each with a repository of
-          this computer's own once created. Add a plan for what to back up here.
+          {joined.inviter} invited it. Its destinations are added, each with a repository of this
+          computer&apos;s own once created. Add a plan for what to back up here.
         </Notice>
         <div className="row">
           <Button kind="primary" onClick={() => navigate("/destinations")}>
@@ -301,27 +431,132 @@ function Join({ onBack }: { onBack: () => void }) {
       </div>
     );
   }
+
+  const passwordsPayload: Record<string, string> = Object.fromEntries(
+    Object.entries(passwordOverrides)
+      .map(([k, v]) => [k, v.trim()] as const)
+      .filter(([, v]) => v.length > 0),
+  );
+
   return (
     <form
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
-        act.mutate({ request: "join", invite, paths: {}, passwords: {} });
+        act.mutate({ request: "join", invite, paths: {}, passwords: passwordsPayload });
       }}
     >
       <Field
         label="Invite"
-        hint="Paste the invite another computer made for this one. Where a destination's folder is somewhere else on this computer, join with `sietch join --path` instead."
+        hint="Paste the invite another computer made for this one. Sietch checks any secret providers it references before joining."
       >
         {(id) => (
           <textarea
             id={id}
             value={invite}
-            onChange={(e) => setInvite(e.target.value)}
+            onChange={(e) => {
+              setInvite(e.target.value);
+              setInspection(null);
+            }}
             placeholder={'version = 1\ndevice = "desk"\n…'}
           />
         )}
       </Field>
+
+      <div className="row">
+        <Button
+          size="small"
+          disabled={!invite.trim()}
+          busy={inspectAct.isPending}
+          onClick={() => inspect(invite)}
+        >
+          Check invite secrets
+        </Button>
+      </div>
+
+      {inspection && (
+        <div className="stack" aria-label="Invite secret check">
+          <Notice
+            tone={inspection.missing_providers.length > 0 ? "warn" : undefined}
+            title={`Invite for ${inspection.device} from ${inspection.from}`}
+          >
+            {inspection.missing_providers.length > 0
+              ? `Missing secret provider(s) on this computer: ${inspection.missing_providers.join(", ")}. Connect them below or override per-destination references.`
+              : `${inspection.destinations.length} destination(s) checked.`}
+          </Notice>
+
+          {inspection.missing_providers.includes("op") && secrets.data && (
+            <div className="stack">
+              <div className="row">
+                <Button size="small" onClick={() => setConnect1p((v) => !v)}>
+                  {connect1p ? "Hide 1Password setup" : "Connect 1Password inline"}
+                </Button>
+              </div>
+              {connect1p && (
+                <div className="card">
+                  <div className="card-body">
+                    <OnePasswordSetup
+                      view={secrets.data}
+                      onSaved={() => {
+                        setConnect1p(false);
+                        inspect(invite);
+                      }}
+                      submitLabel="Save 1Password & re-check invite"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {inspection.checks.length > 0 && (
+            <ul className="list card">
+              {inspection.checks.map((c, idx) => (
+                <li key={idx}>
+                  <div className="item-main">
+                    <div className="item-title mono">
+                      {c.destination}.{c.field} → {c.reference}
+                    </div>
+                    <div className="item-sub">
+                      {c.resolvable
+                        ? `Verified (${c.resolved_bytes ?? 0} bytes)`
+                        : (c.error ?? "Cannot resolve on this computer")}
+                    </div>
+                  </div>
+                  <Chip tone={c.resolvable ? "ok" : "warn"}>
+                    {c.resolvable ? "Ready" : "Needs attention"}
+                  </Chip>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {inspection.destinations.map((dest) => (
+            <Field
+              key={dest.name}
+              label={`Override repository password for ${dest.name} (optional)`}
+              hint={
+                dest.needs_sign_in
+                  ? "After joining, open Destinations → Edit / Sign in to sign this computer in to Google Drive."
+                  : "Leave blank to derive from device.key."
+              }
+            >
+              {(id) => (
+                <input
+                  id={id}
+                  className="mono"
+                  value={passwordOverrides[dest.name] ?? ""}
+                  onChange={(e) =>
+                    setPasswordOverrides((prev) => ({ ...prev, [dest.name]: e.target.value }))
+                  }
+                  placeholder="keychain://… or op://…"
+                />
+              )}
+            </Field>
+          ))}
+        </div>
+      )}
+
       {act.isError && <ErrorNotice error={act.error} />}
       <div className="row">
         <Button kind="primary" type="submit" disabled={!invite.trim()} busy={act.isPending}>

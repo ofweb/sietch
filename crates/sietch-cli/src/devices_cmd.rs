@@ -46,6 +46,13 @@ pub struct JoinArgs {
     /// `nas=op://Family/nas/password`.
     #[arg(long = "password", value_name = "DEST=REF", value_parser = pair::<SecretRef>)]
     pub passwords: Vec<(DestinationId, SecretRef)>,
+    /// Inspect the invite's secret providers and verify references live without
+    /// modifying config.
+    #[arg(long)]
+    pub inspect: bool,
+    /// Print JSON instead of text (with `--inspect`).
+    #[arg(long)]
+    pub json: bool,
 }
 
 fn pair<T: std::str::FromStr>(text: &str) -> Result<(DestinationId, T), String>
@@ -65,6 +72,9 @@ impl JoinArgs {
     pub fn request(&self) -> ErResult<Request, CliError> {
         let invite = std::fs::read_to_string(&self.invite)
             .er(|| CliError::new(format!("can't read {}", self.invite.display())))?;
+        if self.inspect {
+            return Ok(Request::JoinInspect { invite });
+        }
         Ok(Request::Join {
             invite,
             paths: self.paths.iter().cloned().collect::<BTreeMap<_, _>>(),
@@ -145,6 +155,39 @@ fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 
 pub fn join(env: &Env, args: &JoinArgs) -> ErResult<(), CliError> {
     let response = answer(env, args.request()?)?;
+    if let Response::JoinInspect(view) = response {
+        if args.json {
+            return crate::print_json(&view);
+        }
+        println!(
+            "Invite for `{}` from `{}` ({} destination(s)):",
+            view.device,
+            view.from,
+            view.destinations.len()
+        );
+        if !view.missing_providers.is_empty() {
+            println!(
+                "  Missing secret providers on this computer: {}",
+                view.missing_providers.join(", ")
+            );
+            println!("  Configure them with `sietch secrets setup <provider>` before joining.");
+        }
+        for check in &view.checks {
+            let status = if check.resolvable {
+                format!("OK ({} bytes)", check.resolved_bytes.unwrap_or(0))
+            } else {
+                check
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "cannot resolve".to_owned())
+            };
+            println!(
+                "  {}.{} ({}): {status}",
+                check.destination, check.field, check.reference
+            );
+        }
+        return Ok(());
+    }
     let Response::Joined {
         device,
         inviter,

@@ -7,7 +7,8 @@ use std::process::Command;
 use clap::{Args, Subcommand};
 use er::*;
 use sietch_proto::{
-    CredsStatus, DebugEntry, Request, Response, SecretHealthStatus, SecretTestOutcome, WireSecret,
+    CredsStatus, DebugEntry, PendingSecretAction, PendingSecretResult, RecoveryTier, Request,
+    Response, SecretHealthStatus, SecretTestOutcome, WireSecret,
 };
 use sietch_types::SecretRef;
 
@@ -33,6 +34,23 @@ pub enum SecretsCommand {
     /// Remove a configured secret provider (or a stored OS credential with
     /// `--credential`).
     Rm(RemoveArgs),
+    /// Generate a strong random password (saved into `keychain://` with `--save`
+    /// or printed once for copying into a read-only password manager).
+    Generate(GenerateArgs),
+    /// Show where recovery-critical secrets and local logins live on this computer.
+    Recovery(ListArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct GenerateArgs {
+    /// Label or credential name (e.g. `usb-password`).
+    pub label: String,
+    /// Save directly into this computer's credential store (`keychain://<label>`).
+    #[arg(long)]
+    pub save: bool,
+    /// Verify an exact match against a secret reference after you paste it.
+    #[arg(long, value_name = "REF")]
+    pub verify: Option<SecretRef>,
 }
 
 #[derive(Debug, Args)]
@@ -156,6 +174,10 @@ impl SecretsCommand {
                 name: args.name.clone(),
                 credential: args.credential,
             },
+            Self::Generate(args) => Request::PendingSecret(PendingSecretAction::Generate {
+                label: args.label.clone(),
+            }),
+            Self::Recovery(_) => Request::RecoverySummary,
         }
     }
 }
@@ -181,6 +203,8 @@ pub fn run(env: &Env, command: &SecretsCommand) -> ErResult<(), CliError> {
         SecretsCommand::Health(args) => health(env, args),
         SecretsCommand::Test(args) => test_ref(env, args),
         SecretsCommand::Rm(args) => remove(env, args),
+        SecretsCommand::Generate(args) => generate(env, args),
+        SecretsCommand::Recovery(args) => recovery(env, args),
     }
 }
 
@@ -488,6 +512,103 @@ fn remove(env: &Env, args: &RemoveArgs) -> ErResult<(), CliError> {
         println!("Removed stored credential `keychain://{name}`.");
     } else if let Some(file) = file {
         println!("Removed secret provider `{name}` from {file}.");
+    }
+    Ok(())
+}
+
+fn generate(env: &Env, args: &GenerateArgs) -> ErResult<(), CliError> {
+    let response = answer(
+        env,
+        Request::PendingSecret(PendingSecretAction::Generate {
+            label: args.label.clone(),
+        }),
+    )?;
+    let Response::PendingSecret(PendingSecretResult::Staged { secret_id, bytes }) = response else {
+        return Err(unexpected(&response));
+    };
+    if args.save {
+        let saved = answer(
+            env,
+            Request::PendingSecret(PendingSecretAction::Save {
+                secret_id,
+                name: args.label.clone(),
+            }),
+        )?;
+        let Response::PendingSecret(PendingSecretResult::Saved { reference, .. }) = saved else {
+            return Err(unexpected(&saved));
+        };
+        println!("Generated and sealed `{reference}` ({bytes} bytes).");
+        return Ok(());
+    }
+    let revealed = answer(
+        env,
+        Request::PendingSecret(PendingSecretAction::Reveal {
+            secret_id: secret_id.clone(),
+        }),
+    )?;
+    let Response::PendingSecret(PendingSecretResult::Revealed { value, .. }) = revealed else {
+        return Err(unexpected(&revealed));
+    };
+    println!("{value}");
+    if let Some(reference) = &args.verify {
+        let verified = answer(
+            env,
+            Request::PendingSecret(PendingSecretAction::Verify {
+                secret_id,
+                reference: reference.clone(),
+            }),
+        )?;
+        let Response::PendingSecret(PendingSecretResult::Verified { matched, error, .. }) =
+            verified
+        else {
+            return Err(unexpected(&verified));
+        };
+        if !matched {
+            return Err(er_new!(CliError::new(
+                error.unwrap_or_else(|| format!("`{reference}` did not match"))
+            )));
+        }
+        eprintln!("Exact match verified for `{reference}`.");
+    }
+    Ok(())
+}
+
+fn recovery(env: &Env, args: &ListArgs) -> ErResult<(), CliError> {
+    let response = answer(env, Request::RecoverySummary)?;
+    let Response::RecoverySummary(view) = response else {
+        return Err(unexpected(&response));
+    };
+    if args.json {
+        return print_json(&view);
+    }
+    println!("Recovery summary for `{}`", view.device);
+    if view.items.is_empty() {
+        println!("  No destinations or secret providers configured yet.");
+        return Ok(());
+    }
+    for (tier, heading) in [
+        (
+            RecoveryTier::OffMachine,
+            "Off-machine password managers (safe)",
+        ),
+        (
+            RecoveryTier::LocalOnly,
+            "Only on this computer (back these up)",
+        ),
+        (
+            RecoveryTier::Replaceable,
+            "Replaceable machine-local logins",
+        ),
+    ] {
+        let group: Vec<_> = view.items.iter().filter(|i| i.tier == tier).collect();
+        if group.is_empty() {
+            continue;
+        }
+        println!("\n{heading}:");
+        for item in group {
+            println!("  - {} [{}]: {}", item.label, item.provider, item.reference);
+            println!("    {}", item.note);
+        }
     }
     Ok(())
 }
