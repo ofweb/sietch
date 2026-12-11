@@ -15,6 +15,7 @@ mod inbox;
 mod receiving;
 mod results;
 mod rules;
+mod secrets;
 #[cfg(feature = "ts")]
 mod typescript;
 mod views;
@@ -43,6 +44,10 @@ pub use results::{
 pub use rules::{
     Checked, ConfigChange, ConfigText, EngineAnswer, EngineCall, ExplainView, Problem, RuleEdit,
     RuleRow, TestRow, WrittenAt,
+};
+pub use secrets::{
+    DebugEntry, RedactedEnv, SecretHealthView, SecretProviderView, SecretTestView, SecretsView,
+    VaultView, format_debug_markdown,
 };
 #[cfg(feature = "ts")]
 pub use typescript::typescript;
@@ -323,6 +328,51 @@ pub enum Request {
     UiLink,
     /// System health and redacted diagnostics as seen by the daemon.
     Doctor,
+    /// Lists configured secret providers, OS credential store health, and
+    /// stored credential names (never values).
+    SecretsList,
+    /// Configures or updates a secret provider (sealing any submitted token
+    /// into `keychain://` and writing only its reference to config).
+    SecretSetup {
+        name: String,
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_ref: Option<SecretRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault: Option<String>,
+        #[serde(default)]
+        writable: bool,
+        #[serde(default)]
+        make_default: bool,
+    },
+    /// Sets the default secret provider (`keychain` or a configured provider).
+    SecretDefault {
+        provider: String,
+    },
+    /// Seals a secret into this computer's native OS credential store
+    /// (`keychain://<name>`).
+    SecretStore {
+        name: String,
+        value: String,
+    },
+    /// Runs a live health check on a secret provider (or the OS store / all).
+    SecretHealth {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    /// Resolves any secret reference through the daemon, returning only byte
+    /// length, timing, and redacted debug logs.
+    SecretTest {
+        reference: SecretRef,
+    },
+    /// Removes a configured secret provider or a stored OS credential.
+    SecretRemove {
+        name: String,
+        #[serde(default)]
+        credential: bool,
+    },
 }
 
 impl Request {
@@ -370,6 +420,13 @@ impl Request {
         "inbox",
         "ui_link",
         "doctor",
+        "secrets_list",
+        "secret_setup",
+        "secret_default",
+        "secret_store",
+        "secret_health",
+        "secret_test",
+        "secret_remove",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -414,6 +471,13 @@ impl Request {
             Self::Inbox => "inbox",
             Self::UiLink => "ui_link",
             Self::Doctor => "doctor",
+            Self::SecretsList => "secrets_list",
+            Self::SecretSetup { .. } => "secret_setup",
+            Self::SecretDefault { .. } => "secret_default",
+            Self::SecretStore { .. } => "secret_store",
+            Self::SecretHealth { .. } => "secret_health",
+            Self::SecretTest { .. } => "secret_test",
+            Self::SecretRemove { .. } => "secret_remove",
         }
     }
 }
@@ -515,6 +579,31 @@ pub enum Response {
         url: String,
     },
     Doctor(DoctorView),
+    Secrets(SecretsView),
+    SecretSetupResult {
+        file: String,
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_ref: Option<SecretRef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logs: Vec<DebugEntry>,
+        markdown: String,
+    },
+    SecretStored {
+        reference: SecretRef,
+        bytes: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logs: Vec<DebugEntry>,
+        markdown: String,
+    },
+    SecretHealth(SecretHealthView),
+    SecretTest(SecretTestView),
+    SecretRemoved {
+        name: String,
+        credential: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
     Ok,
 }
 

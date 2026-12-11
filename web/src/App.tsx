@@ -2,6 +2,7 @@ import { Layout } from "./components/Layout";
 import { Devices } from "./pages/Devices";
 import { Destinations } from "./pages/Destinations";
 import { Diagnostics } from "./pages/Diagnostics";
+import { Secrets } from "./pages/Secrets";
 import { Inbox } from "./pages/Inbox";
 import { Overview } from "./pages/Overview";
 import { Files } from "./pages/Files";
@@ -33,6 +34,7 @@ export function App() {
       {page === "/inbox" && <Inbox />}
       {page === "/devices" && <Devices />}
       {page === "/destinations" && <Destinations />}
+      {page === "/secrets" && <Secrets />}
       {page === "/diagnostics" && <Diagnostics />}
       {page === "/setup" && <Setup />}
     </Layout>

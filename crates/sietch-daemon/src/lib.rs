@@ -14,6 +14,7 @@ mod paths;
 mod receiving;
 mod records;
 mod runner;
+pub mod secrets_ops;
 mod server;
 mod service;
 mod settings;

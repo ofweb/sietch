@@ -82,7 +82,10 @@ async fn serve(paths: Paths) -> Result<(), Failure> {
     };
     let exe = std::env::current_exe()
         .map_err(|err| crate::failure("can't find the sietch binary", &err))?;
-    let secrets = Arc::new(Resolver::new(Env::process()));
+    let secrets = Arc::new(
+        Resolver::new(Env::process())
+            .with_credentials_dir(crate::secrets_ops::credentials_dir(&paths)),
+    );
     let runner = ProcessRunner::new(exe, paths.clone(), Arc::clone(&secrets));
     let watchdog = sietch_os::watchdog_interval();
     let result = match TestHost::from_env() {

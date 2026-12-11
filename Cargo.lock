@@ -2865,6 +2865,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "secrecy"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3092,6 +3101,7 @@ dependencies = [
  "clap",
  "er",
  "jiff 0.2.46",
+ "secrecy",
  "serde",
  "serde_json",
  "sietch-catalog",
@@ -3134,6 +3144,7 @@ dependencies = [
  "hex",
  "http-body",
  "jiff 0.2.46",
+ "secrecy",
  "serde",
  "serde_json",
  "sietch-catalog",
@@ -3192,6 +3203,7 @@ dependencies = [
  "ignore",
  "jiff 0.2.46",
  "rustic_core",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2",
@@ -3239,6 +3251,8 @@ dependencies = [
 name = "sietch-secrets"
 version = "0.1.0"
 dependencies = [
+ "secrecy",
+ "serde_json",
  "sietch-types",
  "tempfile",
  "thiserror",

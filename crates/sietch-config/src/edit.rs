@@ -23,6 +23,8 @@ pub enum EditError {
     ReceiveExists(String),
     #[error("the file has no receive called `{0}`")]
     NoReceive(String),
+    #[error("the file has no secret provider called `{0}`")]
+    NoSecretProvider(String),
 }
 
 fn rules_mut(doc: &mut DocumentMut) -> Result<&mut ArrayOfTables, EditError> {
@@ -400,6 +402,117 @@ pub fn defines_receive(text: &str, name: &str) -> bool {
         doc.get("receive")
             .and_then(toml_edit::Item::as_array_of_tables)
             .is_some_and(|t| t.iter().any(|t| receive_name(t) == Some(name)))
+    })
+}
+
+/// Sets `[secrets] default = "<provider>"`, preserving comments and layout.
+pub fn set_secret_default(text: &str, provider: &str) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let table = doc
+        .entry("secrets")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            if !text.is_empty() && !text.ends_with("\n\n") {
+                t.decor_mut().set_prefix("\n");
+            }
+            toml_edit::Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or_else(|| EditError::Parse("`[secrets]` must be a table".to_owned()))?;
+    table.insert("default", value(provider));
+    Ok(doc.to_string())
+}
+
+/// Adds or updates `[secret_provider.<name>]`, preserving surrounding comments.
+pub fn upsert_secret_provider(
+    text: &str,
+    name: &str,
+    cfg: &crate::SecretProviderConfig,
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let providers = doc
+        .entry("secret_provider")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            toml_edit::Item::Table(t)
+        })
+        .as_table_mut()
+        .ok_or_else(|| EditError::Parse("`[secret_provider]` must be a table".to_owned()))?;
+    let mut table = providers
+        .get(name)
+        .and_then(toml_edit::Item::as_table)
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut t = Table::new();
+            if !text.is_empty() && !text.ends_with("\n\n") {
+                t.decor_mut().set_prefix("\n");
+            }
+            t
+        });
+    table.insert("kind", value(cfg.kind.as_str()));
+    match &cfg.token {
+        Some(token) => {
+            table.insert("token", value(token.as_str()));
+        }
+        None => {
+            table.remove("token");
+        }
+    }
+    match &cfg.vault {
+        Some(vault) if !vault.is_empty() => {
+            table.insert("vault", value(vault.as_str()));
+        }
+        _ => {
+            table.remove("vault");
+        }
+    }
+    if cfg.writable {
+        table.insert("writable", value(true));
+    } else {
+        table.remove("writable");
+    }
+    match &cfg.scheme {
+        Some(scheme) if !scheme.is_empty() => {
+            table.insert("scheme", value(scheme.as_str()));
+        }
+        _ => {
+            table.remove("scheme");
+        }
+    }
+    providers.insert(name, toml_edit::Item::Table(table));
+    Ok(doc.to_string())
+}
+
+/// Removes `[secret_provider.<name>]` from the file.
+pub fn remove_secret_provider(text: &str, name: &str) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let providers = doc
+        .get_mut("secret_provider")
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::NoSecretProvider(name.to_owned()))?;
+    if providers.remove(name).is_none() {
+        return Err(EditError::NoSecretProvider(name.to_owned()));
+    }
+    if providers.is_empty() {
+        doc.remove("secret_provider");
+    }
+    if let Some(secrets) = doc
+        .get_mut("secrets")
+        .and_then(toml_edit::Item::as_table_mut)
+        && secrets.get("default").and_then(toml_edit::Item::as_str) == Some(name)
+    {
+        secrets.insert("default", value("keychain"));
+    }
+    Ok(doc.to_string())
+}
+
+/// Whether the file defines `[secret_provider.<name>]`.
+pub fn defines_secret_provider(text: &str, name: &str) -> bool {
+    parse(text).is_ok_and(|doc| {
+        doc.get("secret_provider")
+            .and_then(toml_edit::Item::as_table)
+            .is_some_and(|t| t.contains_key(name))
     })
 }
 

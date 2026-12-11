@@ -62,6 +62,8 @@ thiserror = "2.0"
 toml = "1.2"
 toml_edit = "0.25"
 zeroize = "1.9"
+# In-memory secret wrappers (ADR 0018).
+secrecy = "0.10"
 # Google Drive (M6): a blocking client, as the storage interface is blocking.
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 base64 = "0.23"

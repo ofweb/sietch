@@ -22,6 +22,7 @@ export const keys = {
   config: ["config"] as const,
   configHistory: ["config_history"] as const,
   doctor: ["doctor"] as const,
+  secrets: ["secrets"] as const,
   preview: (files: ConfigText[], plan: PlanId | null) => ["preview", files, plan] as const,
 };
 
@@ -122,6 +123,12 @@ export const useDoctor = () =>
     queryFn: () => ask({ request: "doctor" }, "doctor"),
   });
 
+export const useSecrets = () =>
+  useQuery({
+    queryKey: keys.secrets,
+    queryFn: () => ask({ request: "secrets_list" }, "secrets"),
+  });
+
 /** What the rules pick on this computer, with `files` (edits not saved
  * yet) standing in for the files they name. */
 export const usePreview = (files: ConfigText[] | null, plan: PlanId | null) =>
@@ -179,7 +186,18 @@ function answerFor(request: Request) {
     case "plan_add":
     case "receive_add":
     case "receive_remove":
+    case "secret_default":
       return "config_changed" as const;
+    case "secret_setup":
+      return "secret_setup_result" as const;
+    case "secret_store":
+      return "secret_stored" as const;
+    case "secret_health":
+      return "secret_health" as const;
+    case "secret_test":
+      return "secret_test" as const;
+    case "secret_remove":
+      return "secret_removed" as const;
     case "config_set":
     case "config_revert":
       return "config_saved" as const;
@@ -212,6 +230,7 @@ const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string
     ["config"],
     ["config_history"],
     ["doctor"],
+    ["secrets"],
     ["preview"],
     ["explain"],
   ],

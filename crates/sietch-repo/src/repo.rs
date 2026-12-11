@@ -92,7 +92,7 @@ impl Destination {
     /// the plugin host (ADR 0008).
     pub fn from_config(
         storage: &sietch_config::Storage,
-        secret: &dyn Fn(&SecretRef) -> Result<String, String>,
+        secret: &dyn Fn(&SecretRef) -> Result<secrecy::SecretString, String>,
     ) -> Result<Self, String> {
         Ok(match storage {
             sietch_config::Storage::Local { path } => Self::new(Arc::new(LocalStorage::new(path))),

@@ -26,10 +26,14 @@ test("a new computer: lands on setup, empty pages, then setup", async ({ page, w
   await expect(page.getByText("No destinations yet")).toBeVisible();
   await shot(page, info, "destinations-empty");
 
-  // Setup: a folder, a plan for Documents, and the first backup.
+  // Setup: Step 1 Secrets (one-click OS credential store), Step 2 Destination,
+  // Step 3 Plan, and first backup.
   await nav("Overview");
   await page.getByRole("link", { name: "Set up backups" }).click();
   await page.getByRole("button", { name: /Start backing up this computer/ }).click();
+  await expect(page.getByText("1. Secrets")).toBeVisible();
+  await shot(page, info, "setup-secrets");
+  await page.getByRole("button", { name: /This computer's credential store/ }).click();
   await page.getByLabel("Name").fill("usb");
   await page.getByLabel("Folder", { exact: true }).fill(join(world.dir, "fresh-usb/sietch"));
   await shot(page, info, "setup-destination");

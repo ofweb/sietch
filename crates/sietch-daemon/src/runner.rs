@@ -132,14 +132,14 @@ impl Worker {
             .filter_map(|reference| {
                 resolved
                     .remove(reference.as_str())
-                    .map(|secret| (reference.to_string(), secret.expose().to_owned()))
+                    .map(|secret| (reference.to_string(), secret.expose_secret().to_owned()))
             })
             .collect();
         let input = WorkerInput {
             job: order.job.kind.clone(),
             device: order.device.clone(),
             destination: order.destination.clone(),
-            password: password.map(|password| password.expose().to_owned()),
+            password: password.map(|password| password.expose_secret().to_owned()),
             storage_secrets,
             now: order.now,
             config_dir: self.paths.config_dir,

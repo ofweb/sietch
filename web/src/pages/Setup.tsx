@@ -3,10 +3,11 @@
 
 import { useRef, useState } from "react";
 
-import { Button, ErrorNotice, Field, Icon, Notice, PageHead } from "../components/ui";
-import { useAct, useDestinations, useStatus } from "../queries";
+import { Button, Chip, ErrorNotice, Field, Icon, Notice, PageHead, Skeleton } from "../components/ui";
+import { useAct, useDestinations, useSecrets, useStatus } from "../queries";
 import { navigate } from "../router";
 import { AddDestination } from "./Destinations";
+import { OnePasswordSetup } from "./Secrets";
 
 const schedules = [
   { value: "hourly", label: "Every hour" },
@@ -17,13 +18,14 @@ const schedules = [
   { value: "manual", label: "Only when I start it" },
 ];
 
-type Step = "start" | "destination" | "plan" | "done" | "join";
+type Step = "start" | "secrets" | "destination" | "plan" | "done" | "join";
 
 function Steps({ step }: { step: Step }) {
   const order: [Step, string][] = [
-    ["destination", "1. Where"],
-    ["plan", "2. What and when"],
-    ["done", "3. Back up"],
+    ["secrets", "1. Secrets"],
+    ["destination", "2. Destination"],
+    ["plan", "3. Plan"],
+    ["done", "4. Back up"],
   ];
   const at = order.findIndex(([s]) => s === step);
   return (
@@ -64,6 +66,97 @@ function Start({ onFresh, onJoin }: { onFresh: () => void; onJoin: () => void })
           </span>
         </span>
       </button>
+    </div>
+  );
+}
+
+function PickSecrets({ onDone }: { onDone: () => void }) {
+  const secrets = useSecrets();
+  const [show1Password, setShow1Password] = useState(false);
+
+  if (secrets.isPending) return <Skeleton lines={4} />;
+  if (secrets.isError) {
+    return (
+      <div className="stack">
+        <ErrorNotice error={secrets.error} retry={() => void secrets.refetch()} />
+        <div className="row">
+          <Button onClick={onDone}>Skip to destination</Button>
+        </div>
+      </div>
+    );
+  }
+  const data = secrets.data;
+  const existing1p = data.providers.find((p) => p.kind === "1password");
+
+  return (
+    <div className="stack">
+      <p className="small muted" style={{ margin: 0 }}>
+        Choose where backup passwords and cloud credentials live. You can add or change providers
+        any time on the Secrets page.
+      </p>
+
+      <div className="choices">
+        <button
+          type="button"
+          className="choice"
+          onClick={onDone}
+          style={{ textAlign: "left" }}
+        >
+          <Icon name="key" />
+          <span style={{ flex: 1 }}>
+            <strong>This computer&apos;s credential store</strong>{" "}
+            <Chip tone={data.keychain.status === "unavailable" ? "warn" : "ok"}>
+              {data.keychain.status === "tpm2_and_host"
+                ? "TPM2 + host"
+                : data.keychain.status === "host_key_only"
+                  ? "Host-key only"
+                  : "Unavailable"}
+            </Chip>
+            <br />
+            <span className="small muted">
+              Uses Linux <code>systemd-creds --user</code> so unattended backups still work when
+              logged out. Continues in one click.
+            </span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className="choice"
+          onClick={() => setShow1Password((v) => !v)}
+          style={{ textAlign: "left" }}
+        >
+          <Icon name="cloud" />
+          <span style={{ flex: 1 }}>
+            <strong>1Password</strong>{" "}
+            {existing1p ? (
+              <Chip tone="ok">Connected ({existing1p.name})</Chip>
+            ) : data.one_password_cli.found ? (
+              <Chip tone="info">op found</Chip>
+            ) : (
+              <Chip tone="warn">op not found</Chip>
+            )}
+            <br />
+            <span className="small muted">
+              Keep backup passwords and cloud tokens in a dedicated read-only <code>sietch</code>{" "}
+              vault.
+            </span>
+          </span>
+        </button>
+      </div>
+
+      {show1Password && (
+        <div className="card">
+          <div className="card-body">
+            <OnePasswordSetup
+              view={data}
+              existing={existing1p}
+              onSaved={() => onDone()}
+              submitLabel={existing1p ? "Update & continue" : "Save & continue"}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -254,9 +347,10 @@ export function Setup() {
         <div className="card-body">
           {step !== "start" && step !== "join" && <Steps step={step} />}
           {step === "start" && (
-            <Start onFresh={() => setStep("destination")} onJoin={() => setStep("join")} />
+            <Start onFresh={() => setStep("secrets")} onJoin={() => setStep("join")} />
           )}
           {step === "join" && <Join onBack={() => setStep("start")} />}
+          {step === "secrets" && <PickSecrets onDone={() => setStep("destination")} />}
           {step === "destination" && (
             <PickDestination
               onPicked={(name) => {

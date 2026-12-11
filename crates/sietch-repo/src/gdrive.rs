@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::json;
 use ureq::{Agent, Body, http::Response};
@@ -104,8 +105,8 @@ pub struct DriveSettings {
     /// The folder's name in My Drive.
     pub folder: String,
     pub client_id: String,
-    pub client_secret: String,
-    pub refresh_token: String,
+    pub client_secret: SecretString,
+    pub refresh_token: SecretString,
     pub endpoints: DriveEndpoints,
 }
 
@@ -730,8 +731,8 @@ fn refresh(agent: &Agent, settings: &DriveSettings) -> Result<Token, String> {
         .post(&settings.endpoints.token)
         .send_form([
             ("client_id", settings.client_id.as_str()),
-            ("client_secret", settings.client_secret.as_str()),
-            ("refresh_token", settings.refresh_token.as_str()),
+            ("client_secret", settings.client_secret.expose_secret()),
+            ("refresh_token", settings.refresh_token.expose_secret()),
             ("grant_type", "refresh_token"),
         ])
         .map_err(|err| format!("can't reach Google's sign-in: {err}"))?;

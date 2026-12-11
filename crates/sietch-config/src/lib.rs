@@ -20,8 +20,9 @@ use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretR
 
 pub use edit::{
     EditError, add_destination, add_plan, add_receive, defines_destination, defines_plan,
-    defines_receive, insert_rule, move_rule, remove_destination, remove_receive, remove_rule,
-    replace_rule, set_rule_enabled,
+    defines_receive, defines_secret_provider, insert_rule, move_rule, remove_destination,
+    remove_receive, remove_rule, remove_secret_provider, replace_rule, set_rule_enabled,
+    set_secret_default, upsert_secret_provider,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
 pub use receive::{Receive, ReceiveSpec};
@@ -46,6 +47,54 @@ pub struct Config {
     pub safety: Option<SafetyConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<NotifyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<SecretsConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_provider: BTreeMap<String, SecretProviderConfig>,
+}
+
+/// Default secret store preferences (`[secrets]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretsConfig {
+    /// Default secret store (`"keychain"` or a configured `[secret_provider.<name>]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+/// A configured secret provider (`[secret_provider.<name>]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretProviderConfig {
+    /// Provider kind (for example `"1password"`, or a plugin id).
+    pub kind: String,
+    /// Secret reference to the provider's bootstrap token (never plaintext).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<SecretRef>,
+    /// Optional default vault for onboarding suggestions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault: Option<String>,
+    /// Whether sietch may save newly generated secrets into this provider
+    /// (defaults to `false`, read-only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writable: bool,
+    /// Optional secret URI scheme handled by this provider (defaults to `"op"`
+    /// for `"1password"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
+}
+
+impl SecretProviderConfig {
+    /// The URI scheme this provider handles (e.g. `"op"` for `"1password"`).
+    pub fn effective_scheme(&self) -> &str {
+        if let Some(scheme) = &self.scheme {
+            scheme.as_str()
+        } else if self.kind == "1password" {
+            "op"
+        } else {
+            self.kind.as_str()
+        }
+    }
 }
 
 /// When a run is held: at least `share` percent of the plan's files
@@ -522,6 +571,22 @@ impl Config {
                     problems.push(file_only(format!("`[notify]` is already set in {first}")));
                 }
                 config.notify = Some(notify);
+            }
+            if let Some(secrets) = part.secrets {
+                if let Some(first) = defined_in.insert("secrets".to_owned(), source.name) {
+                    problems.push(file_only(format!("`[secrets]` is already set in {first}")));
+                }
+                config.secrets = Some(secrets);
+            }
+            for (name, provider) in part.secret_provider {
+                if let Some(first) =
+                    defined_in.insert(format!("secret_provider.{name}"), source.name)
+                {
+                    problems.push(file_only(format!(
+                        "secret provider `{name}` is already defined in {first}"
+                    )));
+                }
+                config.secret_provider.insert(name, provider);
             }
             for (id, dest) in part.destination {
                 if let Some(first) = defined_in.insert(format!("destination.{id}"), source.name) {

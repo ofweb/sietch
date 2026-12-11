@@ -23,14 +23,16 @@ pub struct Access<'a> {
 }
 
 /// Reads a secret a destination's storage takes, such as a Drive sign-in.
-pub type SecretLookup<'a> = &'a dyn Fn(&SecretRef) -> Result<String, String>;
+pub type SecretLookup<'a> = &'a dyn Fn(&SecretRef) -> Result<sietch_secrets::SecretString, String>;
 
 /// Reads secrets through the daemon's resolver.
-pub fn resolving(secrets: &Resolver) -> impl Fn(&SecretRef) -> Result<String, String> + '_ {
+pub fn resolving(
+    secrets: &Resolver,
+) -> impl Fn(&SecretRef) -> Result<sietch_secrets::SecretString, String> + '_ {
     |reference| {
         secrets
             .resolve(reference)
-            .map(|secret| secret.expose().to_owned())
+            .map(|secret| secret.to_secret_string())
             .map_err(|err| crate::failure(format!("can't read `{reference}`"), &err).one_line())
     }
 }
@@ -146,7 +148,7 @@ impl Access<'_> {
         let place = place(id, config, self.home, &resolving(self.secrets))?;
         let password = self.password(id, config, &place, owner)?;
         repository(id, &place, owner)?
-            .open(password.expose())
+            .open(password.expose_secret())
             .map_err(|err| crate::failure(open_failed(id, owner, self.device), &err))
     }
 }
