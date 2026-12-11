@@ -89,21 +89,48 @@ pub fn dest_list(paths: &Paths, secrets: &Resolver) -> Result<Response, Failure>
     let mut destinations = Vec::new();
     for (id, dest) in &config.destination {
         // One that can't be reached, signed in or not, is still listed.
-        let target =
-            place(id, dest, &paths.home, &secret).and_then(|place| repository(id, &place, &device));
-        let (location, state, problem) = match target {
+        let placed = place(id, dest, &config, &paths.home, &paths.data_dir, &secret);
+        let (location, state, problem, add_only, add_only_warning) = match placed {
             Err(failure) => (
                 dest.plugin.to_string(),
                 "unreachable",
                 Some(failure.one_line()),
+                None,
+                None,
             ),
-            Ok(target) => {
-                let (state, problem) = match target.state() {
-                    State::Ready => ("ready", None),
-                    State::Empty => ("empty", None),
-                    State::Unreachable(err) => ("unreachable", Some(one_line(&err))),
-                };
-                (target.location(), state, problem)
+            Ok(placed) => {
+                let (add_only, add_only_warning) =
+                    if !matches!(dest.plugin.as_str(), "local" | "gdrive") {
+                        match placed.storage().info() {
+                            Ok(info) => (info.add_only, info.add_only_warning),
+                            Err(_) => (None, None),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                match repository(id, &placed, &device) {
+                    Err(failure) => (
+                        placed.location(),
+                        "unreachable",
+                        Some(failure.one_line()),
+                        add_only,
+                        add_only_warning,
+                    ),
+                    Ok(target) => {
+                        let (state, problem) = match target.state() {
+                            State::Ready => ("ready", None),
+                            State::Empty => ("empty", None),
+                            State::Unreachable(err) => ("unreachable", Some(one_line(&err))),
+                        };
+                        (
+                            target.location(),
+                            state,
+                            problem,
+                            add_only,
+                            add_only_warning,
+                        )
+                    }
+                }
             }
         };
         destinations.push(DestinationView {
@@ -113,6 +140,8 @@ pub fn dest_list(paths: &Paths, secrets: &Resolver) -> Result<Response, Failure>
             location,
             state: state.to_owned(),
             problem,
+            add_only,
+            add_only_warning,
         });
     }
     Ok(Response::Destinations { destinations })
@@ -131,6 +160,8 @@ pub fn dest_init(
         key: &key,
         secrets,
         home: &paths.home,
+        data_dir: &paths.data_dir,
+        config: &config,
     };
     let dest = config
         .destination
@@ -138,7 +169,14 @@ pub fn dest_init(
         .ok_or_else(|| unknown_destination(&config, id))?;
     let target = repository(
         id,
-        &place(id, dest, &paths.home, &resolving(secrets))?,
+        &place(
+            id,
+            dest,
+            &config,
+            &paths.home,
+            &paths.data_dir,
+            &resolving(secrets),
+        )?,
         &device,
     )?;
     if let State::Ready = target.state() {
@@ -177,9 +215,15 @@ fn chunker_source(
 ) -> Result<(Option<DestinationId>, Option<Repo>), Failure> {
     let mut unchecked = Vec::new();
     for (id, dest) in config.destination.iter().filter(|(id, _)| *id != target) {
-        let Ok(own) = place(id, dest, access.home, &resolving(access.secrets))
-            .and_then(|place| repository(id, &place, access.device))
-        else {
+        let Ok(own) = place(
+            id,
+            dest,
+            access.config,
+            access.home,
+            access.data_dir,
+            &resolving(access.secrets),
+        )
+        .and_then(|place| repository(id, &place, access.device)) else {
             unchecked.push(format!("`{id}`"));
             continue;
         };
@@ -219,6 +263,8 @@ pub fn snapshots(
         key: &key,
         secrets,
         home: &paths.home,
+        data_dir: &paths.data_dir,
+        config: &config,
     };
     let owner = owner.filter(|owner| **owner != device);
     let dests: Vec<DestinationId> = match (dest, plan) {
@@ -445,13 +491,22 @@ pub fn dest_password(
         key: &key,
         secrets,
         home: &paths.home,
+        data_dir: &paths.data_dir,
+        config: &config,
     };
     let dest = config
         .destination
         .get(id)
         .ok_or_else(|| unknown_destination(&config, id))?;
     let owner = owner.unwrap_or(&device);
-    let place = place(id, dest, &paths.home, &resolving(secrets))?;
+    let place = place(
+        id,
+        dest,
+        &config,
+        &paths.home,
+        &paths.data_dir,
+        &resolving(secrets),
+    )?;
     let password = access.password(id, dest, &place, owner)?;
     Ok(Response::Password {
         destination: id.clone(),
@@ -482,6 +537,8 @@ pub fn dumping(paths: &Paths, secrets: &Resolver, of: &DumpOf) -> Result<Dumping
         key: &key,
         secrets,
         home: &paths.home,
+        data_dir: &paths.data_dir,
+        config: &config,
     };
     let dest = match &of.destination {
         Some(dest) => dest.clone(),

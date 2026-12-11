@@ -4,9 +4,17 @@
 import { useRef, useState } from "react";
 
 import type { JoinInspectView, RecoveryItem, RecoveryTier } from "../api.generated";
+import { ShippedPluginConfirm } from "../components/PluginConsent";
 import { Button, Chip, ErrorNotice, Field, Icon, Notice, PageHead, Skeleton } from "../components/ui";
-import { useAct, useDestinations, useRecoverySummary, useSecrets, useStatus } from "../queries";
-import { navigate } from "../router";
+import {
+  useAct,
+  useDestinations,
+  usePlugins,
+  useRecoverySummary,
+  useSecrets,
+  useStatus,
+} from "../queries";
+import { Link, navigate } from "../router";
 import { AddDestination } from "./Destinations";
 import { OnePasswordSetup } from "./Secrets";
 
@@ -73,6 +81,7 @@ function Start({ onFresh, onJoin }: { onFresh: () => void; onJoin: () => void })
 
 function PickSecrets({ onDone }: { onDone: () => void }) {
   const secrets = useSecrets();
+  const plugins = usePlugins();
   const [show1Password, setShow1Password] = useState(false);
 
   if (secrets.isPending) return <Skeleton lines={4} />;
@@ -88,6 +97,10 @@ function PickSecrets({ onDone }: { onDone: () => void }) {
   }
   const data = secrets.data;
   const existing1p = data.providers.find((p) => p.kind === "1password");
+  const onePasswordPlugin = plugins.data?.plugins.find((p) => p.id === "1password");
+  const thirdPartySecretPlugins = (plugins.data?.plugins ?? []).filter(
+    (p) => !p.shipped && p.kind === "secret-provider" && p.enabled,
+  );
 
   return (
     <div className="stack">
@@ -147,17 +160,32 @@ function PickSecrets({ onDone }: { onDone: () => void }) {
       </div>
 
       {show1Password && (
-        <div className="card">
-          <div className="card-body">
-            <OnePasswordSetup
-              view={data}
-              existing={existing1p}
-              onSaved={() => onDone()}
-              submitLabel={existing1p ? "Update & continue" : "Save & continue"}
-            />
+        <div className="stack">
+          {onePasswordPlugin && <ShippedPluginConfirm plugin={onePasswordPlugin} />}
+          <div className="card">
+            <div className="card-body">
+              <OnePasswordSetup
+                view={data}
+                existing={existing1p}
+                onSaved={() => onDone()}
+                submitLabel={existing1p ? "Update & continue" : "Save & continue"}
+              />
+            </div>
           </div>
         </div>
       )}
+
+      {thirdPartySecretPlugins.length > 0 && (
+        <div className="small muted">
+          Installed secret-provider plugins:{" "}
+          {thirdPartySecretPlugins.map((p) => p.name).join(", ")}.{" "}
+          <Link to="/secrets">Configure on Secrets</Link>
+        </div>
+      )}
+
+      <div className="small muted">
+        Use another password manager? <Link to="/plugins">Install a secret-provider plugin…</Link>
+      </div>
     </div>
   );
 }

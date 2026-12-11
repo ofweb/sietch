@@ -12,6 +12,7 @@ export const pages = [
   "/devices",
   "/destinations",
   "/secrets",
+  "/plugins",
   "/diagnostics",
   "/setup",
 ] as const;

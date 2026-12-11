@@ -20,7 +20,7 @@ A minimal streaming storage contract removes ~250 OpenDAL crates, gives each pro
 
 ## Scope
 
-Applies to `sietch-repo`, `sietch-config`, destination commands, and the WASM plugin host (`B-0004`).
+Applies to `sietch-repo`, `sietch-config`, destination commands, and the WASM plugin host (`sietch-plugin-host`).
 
 ## Consequences
 
@@ -31,4 +31,3 @@ Applies to `sietch-repo`, `sietch-config`, destination commands, and the WASM pl
 
 - [ADR-0005: Storage through rustic_core](0005-storage-through-rustic.md)
 - [ADR-0012: Google Drive as a destination](0012-google-drive.md)
-- [B-0004: WASM plugin host, B2, and third-party plugins](../../features/B-0004/brief.md)

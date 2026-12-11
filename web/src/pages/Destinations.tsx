@@ -3,8 +3,9 @@
 
 import { useEffect, useState } from "react";
 
-import type { DestinationView, SignInStatusView } from "../api.generated";
+import type { DestinationView, PluginTestView, SignInStatusView } from "../api.generated";
 import { DebugLog, Markdown } from "../components/DebugLog";
+import { PluginBlockedNotice, ShippedPluginConfirm } from "../components/PluginConsent";
 import { PendingSecretFlow, SecretRefField } from "../components/SecretField";
 import {
   Button,
@@ -19,7 +20,15 @@ import {
   Skeleton,
   type Tone,
 } from "../components/ui";
-import { useAct, useDestGuide, useDestinations, useSecrets, useStatus } from "../queries";
+import {
+  useAct,
+  useDestGuide,
+  useDestinations,
+  usePlugins,
+  useSecrets,
+  useStatus,
+} from "../queries";
+import { Link } from "../router";
 
 const states: Record<string, { tone: Tone; text: string }> = {
   ready: { tone: "ok", text: "Ready" },
@@ -28,10 +37,15 @@ const states: Record<string, { tone: Tone; text: string }> = {
 };
 
 function pluginName(plugin: string): string {
-  return plugin === "local" ? "Folder" : plugin === "gdrive" ? "Google Drive" : plugin;
+  return plugin === "local"
+    ? "Folder"
+    : plugin === "gdrive"
+      ? "Google Drive"
+      : plugin === "b2"
+        ? "Backblaze B2"
+        : plugin;
 }
 
-type Kind = "local" | "gdrive";
 type PasswordMode = "device_key" | "reference";
 
 /** In-flow Google OAuth loopback sign-in panel used in both AddDestination and EditDestination. */
@@ -174,9 +188,11 @@ export function AddDestination({
   const add = useAct();
   const init = useAct();
   const stage = useAct();
+  const testPlugin = useAct();
   const secrets = useSecrets();
+  const pluginsQuery = usePlugins();
   const [name, setName] = useState("");
-  const [kind, setKind] = useState<Kind>("local");
+  const [kind, setKind] = useState<string>("local");
   const [path, setPath] = useState("");
   const [folder, setFolder] = useState("sietch");
   const [clientId, setClientId] = useState("");
@@ -185,6 +201,13 @@ export function AddDestination({
   const [importError, setImportError] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const [tokenVerified, setTokenVerified] = useState(false);
+  const [b2Bucket, setB2Bucket] = useState("");
+  const [b2Prefix, setB2Prefix] = useState("sietch");
+  const [b2KeyId, setB2KeyId] = useState("");
+  const [b2AppKey, setB2AppKey] = useState("");
+  const [b2Test, setB2Test] = useState<PluginTestView | null>(null);
+  const [customSettings, setCustomSettings] = useState<Record<string, string>>({});
+  const [customTest, setCustomTest] = useState<PluginTestView | null>(null);
   const [passwordMode, setPasswordMode] = useState<PasswordMode>("device_key");
   const [password, setPassword] = useState("");
   const [generatedPassword, setGeneratedPassword] = useState<{ id: string; bytes: number } | null>(
@@ -192,7 +215,13 @@ export function AddDestination({
   );
   const [added, setAdded] = useState<string | null>(null);
 
-  const guide = useDestGuide("gdrive", kind === "gdrive");
+  const allPlugins = pluginsQuery.data?.plugins ?? [];
+  const selectedPlugin = allPlugins.find((p) => p.id === kind);
+  const thirdPartyStorage = allPlugins.filter(
+    (p) => !p.shipped && p.kind === "storage" && p.enabled,
+  );
+
+  const guide = useDestGuide(kind, kind !== "local");
   const defaultProvider = secrets.data?.default_provider ?? "keychain";
   const defaultVault =
     secrets.data?.providers.find((p) => p.name === defaultProvider)?.vault ??
@@ -255,20 +284,81 @@ export function AddDestination({
   const settings: Record<string, string> =
     kind === "local"
       ? { path }
-      : {
-          folder,
-          client_id: clientId.trim(),
-          client_secret: clientSecret.trim(),
-          ...(token.trim() ? { token: token.trim() } : {}),
-        };
+      : kind === "gdrive"
+        ? {
+            folder,
+            client_id: clientId.trim(),
+            client_secret: clientSecret.trim(),
+            ...(token.trim() ? { token: token.trim() } : {}),
+          }
+        : kind === "b2"
+          ? {
+              bucket: b2Bucket.trim(),
+              prefix: b2Prefix.trim() || "sietch",
+              key_id: b2KeyId.trim(),
+              app_key: b2AppKey.trim(),
+            }
+          : Object.fromEntries(
+              Object.entries(customSettings)
+                .map(([k, v]) => [k, v.trim()] as [string, string])
+                .filter(([, v]) => v.length > 0),
+            );
+
+  const pluginAllowed = !selectedPlugin || selectedPlugin.enabled;
 
   // Never allow creating a gdrive repository before a token reference is configured!
   const ready = Boolean(
     name.trim() &&
+      pluginAllowed &&
       (kind === "local"
         ? path.trim()
-        : clientId.trim() && clientSecret.trim() && token.trim()),
+        : kind === "gdrive"
+          ? clientId.trim() && clientSecret.trim() && token.trim()
+          : kind === "b2"
+            ? b2Bucket.trim() && b2KeyId.trim() && b2AppKey.trim()
+            : selectedPlugin
+              ? selectedPlugin.fields
+                  .filter((f) => f.required)
+                  .every((f) => Boolean((customSettings[f.key] ?? "").trim()))
+              : true),
   );
+
+  const testB2 = () => {
+    setB2Test(null);
+    testPlugin.mutate(
+      {
+        request: "plugin_test",
+        plugin: "b2",
+        settings: {
+          bucket: b2Bucket.trim(),
+          prefix: b2Prefix.trim() || "sietch",
+          key_id: b2KeyId.trim(),
+          app_key: b2AppKey.trim(),
+        },
+      },
+      {
+        onSuccess: (res) => {
+          if (res.response === "plugin_test") setB2Test(res);
+        },
+      },
+    );
+  };
+
+  const testCustom = () => {
+    setCustomTest(null);
+    testPlugin.mutate(
+      {
+        request: "plugin_test",
+        plugin: kind,
+        settings,
+      },
+      {
+        onSuccess: (res) => {
+          if (res.response === "plugin_test") setCustomTest(res);
+        },
+      },
+    );
+  };
 
   const create = (destination: string) =>
     init.mutate(
@@ -356,16 +446,60 @@ export function AddDestination({
               <span className="small muted">A folder in your My Drive with your own OAuth client.</span>
             </span>
           </label>
+          <label className="choice">
+            <input
+              type="radio"
+              name="kind"
+              checked={kind === "b2"}
+              onChange={() => setKind("b2")}
+            />
+            <span>
+              <strong>Backblaze B2</strong> <Chip tone="ok">Add-only</Chip>
+              <br />
+              <span className="small muted">
+                Off-site object storage with add-only ransomware protection.
+              </span>
+            </span>
+          </label>
+          {thirdPartyStorage.map((p) => (
+            <label key={p.id} className="choice">
+              <input
+                type="radio"
+                name="kind"
+                checked={kind === p.id}
+                onChange={() => {
+                  setKind(p.id);
+                  setCustomTest(null);
+                }}
+              />
+              <span>
+                <strong>{p.name}</strong> <Chip>Plugin</Chip>
+                <br />
+                <span className="small muted">{p.summary}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="small muted" style={{ marginTop: 6 }}>
+          Need S3 or another provider?{" "}
+          <Link to="/plugins">Install a storage plugin…</Link>
         </div>
       </fieldset>
 
-      <Field label="Name" hint="How plans refer to it: usb, nas, drive.">
+      {selectedPlugin && selectedPlugin.shipped && (
+        <ShippedPluginConfirm plugin={selectedPlugin} />
+      )}
+      {selectedPlugin && !selectedPlugin.shipped && (
+        <PluginBlockedNotice plugin={selectedPlugin} />
+      )}
+
+      <Field label="Name" hint="How plans refer to it: usb, nas, drive, b2.">
         {(id) => (
           <input
             id={id}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={kind === "local" ? "usb" : "drive"}
+            placeholder={kind === "local" ? "usb" : kind === "gdrive" ? "drive" : kind}
           />
         )}
       </Field>
@@ -384,7 +518,107 @@ export function AddDestination({
             />
           )}
         </Field>
-      ) : (
+      ) : kind === "b2" ? (
+        <div className="stack">
+          <details className="guide-details">
+            <summary>Backblaze B2 add-only setup guide (docs/backblaze-b2.md)</summary>
+            <div className="card-body" style={{ paddingLeft: 0, paddingRight: 0 }}>
+              {guide.data ? (
+                <Markdown text={guide.data.markdown} />
+              ) : guide.isError ? (
+                <ErrorNotice error={guide.error} />
+              ) : (
+                <Skeleton lines={3} />
+              )}
+            </div>
+          </details>
+
+          <Field
+            label="Bucket name"
+            hint="Private B2 bucket with a lifecycle rule retaining hidden versions."
+          >
+            {(id) => (
+              <input
+                id={id}
+                value={b2Bucket}
+                onChange={(e) => setB2Bucket(e.target.value)}
+                placeholder="my-sietch-backups"
+              />
+            )}
+          </Field>
+
+          <Field label="Folder prefix" hint="Optional prefix inside the bucket (defaults to sietch).">
+            {(id) => (
+              <input
+                id={id}
+                value={b2Prefix}
+                onChange={(e) => setB2Prefix(e.target.value)}
+                placeholder="sietch"
+              />
+            )}
+          </Field>
+
+          <Field
+            label="Application key ID"
+            hint="Create a per-device application key without deleteFiles capability."
+          >
+            {(id) => (
+              <input
+                id={id}
+                className="mono"
+                value={b2KeyId}
+                onChange={(e) => setB2KeyId(e.target.value)}
+                placeholder="005a1b2c3d4e5f0000000001"
+              />
+            )}
+          </Field>
+
+          <SecretRefField
+            label="Application key"
+            hint="Secret reference (`keychain://...` or `op://...`) to the B2 application key."
+            value={b2AppKey}
+            onChange={setB2AppKey}
+            placeholder={`keychain://${name.trim() || "b2"}-app-key`}
+          />
+
+          <div className="row">
+            <Button
+              size="small"
+              disabled={!b2Bucket.trim() || !b2KeyId.trim() || !b2AppKey.trim() || !pluginAllowed}
+              busy={testPlugin.isPending}
+              onClick={testB2}
+            >
+              <Icon name="activity" />
+              Test Backblaze B2 &amp; check add-only protection
+            </Button>
+          </div>
+          {testPlugin.isError && <ErrorNotice error={testPlugin.error} />}
+          {b2Test && (
+            <div className="stack" style={{ gap: 8 }}>
+              {b2Test.ok ? (
+                b2Test.add_only === true ? (
+                  <Notice title="Add-only (protected against ransomware)">
+                    <Chip tone="ok">Add-only</Chip> {b2Test.summary}
+                  </Notice>
+                ) : (
+                  <Notice
+                    tone="warn"
+                    title={b2Test.warning ?? "This B2 key can permanently delete backups"}
+                  >
+                    {b2Test.summary} (Non-blocking — you can still continue, or swap to an add-only
+                    key without <code>deleteFiles</code>.)
+                  </Notice>
+                )
+              ) : (
+                <Notice tone="bad" title={b2Test.summary}>
+                  {b2Test.capability_denied && <div>{b2Test.capability_denied}</div>}
+                </Notice>
+              )}
+              <DebugLog logs={b2Test.logs} markdown={b2Test.markdown} defaultOpen={!b2Test.ok} />
+            </div>
+          )}
+        </div>
+      ) : kind === "gdrive" ? (
         <div className="stack">
           <details className="guide-details">
             <summary>Google Drive setup guide (docs/google-drive.md)</summary>
@@ -484,6 +718,67 @@ export function AddDestination({
               {tokenVerified && <Chip tone="ok">Token reference ready</Chip>}
             </div>
           </div>
+        </div>
+      ) : (
+        <div className="stack">
+          <details className="guide-details">
+            <summary>{selectedPlugin?.name ?? kind} setup guide</summary>
+            <div className="card-body" style={{ paddingLeft: 0, paddingRight: 0 }}>
+              {guide.data ? (
+                <Markdown text={guide.data.markdown} />
+              ) : guide.isError ? (
+                <ErrorNotice error={guide.error} />
+              ) : (
+                <Skeleton lines={3} />
+              )}
+            </div>
+          </details>
+          {(selectedPlugin?.fields ?? []).map((f) =>
+            f.secret ? (
+              <SecretRefField
+                key={f.key}
+                label={f.label}
+                hint={f.hint ?? undefined}
+                value={customSettings[f.key] ?? ""}
+                onChange={(val) => setCustomSettings((prev) => ({ ...prev, [f.key]: val }))}
+                placeholder={f.placeholder ?? undefined}
+              />
+            ) : (
+              <Field key={f.key} label={f.label} hint={f.hint ?? undefined}>
+                {(id) => (
+                  <input
+                    id={id}
+                    value={customSettings[f.key] ?? f.default_value ?? ""}
+                    onChange={(e) =>
+                      setCustomSettings((prev) => ({ ...prev, [f.key]: e.target.value }))
+                    }
+                    placeholder={f.placeholder ?? undefined}
+                  />
+                )}
+              </Field>
+            ),
+          )}
+          <div className="row">
+            <Button
+              size="small"
+              disabled={!pluginAllowed}
+              busy={testPlugin.isPending}
+              onClick={testCustom}
+            >
+              <Icon name="activity" />
+              Test {selectedPlugin?.name ?? kind}
+            </Button>
+          </div>
+          {customTest && (
+            <div className="stack" style={{ gap: 8 }}>
+              <Notice tone={customTest.ok ? undefined : "bad"} title={customTest.summary} />
+              <DebugLog
+                logs={customTest.logs}
+                markdown={customTest.markdown}
+                defaultOpen={!customTest.ok}
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -601,9 +896,12 @@ function DestinationCard({ dest, plans }: { dest: DestinationView; plans: string
   return (
     <section className="card" aria-label={dest.name} data-testid={`dest-${dest.name}`}>
       <div className="card-head">
-        <Icon name={dest.plugin === "gdrive" ? "cloud" : "drive"} />
+        <Icon name={dest.plugin === "local" ? "drive" : "cloud"} />
         <h2>{dest.name}</h2>
         <Chip>{pluginName(dest.plugin)}</Chip>
+        {dest.add_only === true && (
+          <Chip tone="ok">Add-only (protected against ransomware)</Chip>
+        )}
         <span className="spacer" />
         <Chip tone={state.tone}>{state.text}</Chip>
       </div>
@@ -614,6 +912,9 @@ function DestinationCard({ dest, plans }: { dest: DestinationView; plans: string
           <dt>Plans</dt>
           <dd>{plans.length ? plans.join(", ") : <span className="faint">none</span>}</dd>
         </dl>
+        {dest.add_only_warning && (
+          <Notice tone="warn" title={dest.add_only_warning} />
+        )}
         {dest.problem && (
           <Notice tone={dest.state === "unreachable" ? "bad" : "warn"} title={dest.problem} />
         )}

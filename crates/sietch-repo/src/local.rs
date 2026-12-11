@@ -112,6 +112,8 @@ impl Storage for LocalStorage {
             // don't protect against ransomware (ADR 0008).
             can_delete: true,
             used: Some(ByteSize::from_bytes(used)),
+            add_only: None,
+            add_only_warning: None,
         })
     }
 

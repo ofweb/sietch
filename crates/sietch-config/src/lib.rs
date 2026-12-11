@@ -20,9 +20,10 @@ use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretR
 
 pub use edit::{
     EditError, PasswordEdit, add_destination, add_plan, add_receive, defines_destination,
-    defines_plan, defines_receive, defines_secret_provider, insert_rule, move_rule,
-    remove_destination, remove_receive, remove_rule, remove_secret_provider, replace_rule,
-    set_rule_enabled, set_secret_default, update_destination, upsert_secret_provider,
+    defines_plan, defines_plugin, defines_receive, defines_secret_provider, insert_rule, move_rule,
+    remove_destination, remove_plugin, remove_receive, remove_rule, remove_secret_provider,
+    replace_rule, set_plugin_enabled, set_rule_enabled, set_secret_default, update_destination,
+    upsert_plugin, upsert_secret_provider,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
 pub use receive::{Receive, ReceiveSpec};
@@ -51,6 +52,29 @@ pub struct Config {
     pub secrets: Option<SecretsConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_provider: BTreeMap<String, SecretProviderConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin: BTreeMap<PluginId, PluginConfig>,
+}
+
+/// Configured state and explicit capability grants for a shipped or third-party
+/// WASM plugin (`[plugin.<id>]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginConfig {
+    /// Whether this plugin is enabled to run.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Install source for third-party plugins (`git+https://...#<ref>` or
+    /// `dev:<dir>`). Omitted for shipped plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Explicitly approved capabilities granted to this plugin.
+    #[serde(default)]
+    pub grants: sietch_plugin::Capabilities,
+    /// True when an update requested new capabilities that have not yet been
+    /// explicitly approved by the user; blocks execution until approved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_update: bool,
 }
 
 /// Which store is used by default for newly sealed secrets (`[secrets]`).
@@ -263,7 +287,34 @@ pub enum Storage {
     Local { path: String },
     /// A folder in Google Drive (ADR 0012).
     Gdrive(GdriveConfig),
+    /// A Backblaze B2 bucket with add-only ransomware protection (B-0004).
+    B2(B2Config),
+    /// Any third-party WASM storage plugin configured under `[plugin.<id>]`.
+    Plugin(PluginStorageConfig),
 }
+
+/// A `b2` destination's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct B2Config {
+    pub bucket: String,
+    pub prefix: String,
+    pub key_id: String,
+    pub app_key: SecretRef,
+    /// Optional API endpoint override (defaults to Backblaze B2 production).
+    pub api_url: Option<String>,
+}
+
+/// A third-party WASM storage plugin's raw settings.
+/// Secret fields are identified from the plugin manifest's `FieldSpec { secret: true }`
+/// in the daemon rather than guessed from setting values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginStorageConfig {
+    pub plugin: PluginId,
+    pub settings: BTreeMap<String, String>,
+}
+
+/// The prefix a `b2` destination uses when its config names none.
+pub const B2_PREFIX: &str = "sietch";
 
 /// A `gdrive` destination's settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +349,10 @@ impl Storage {
             Self::Gdrive(drive) => std::iter::once(&drive.client_secret)
                 .chain(drive.token.as_ref())
                 .collect(),
+            Self::B2(b2) => vec![&b2.app_key],
+            // Third-party plugin secret fields are declared in `plugin.toml`
+            // (`FieldSpec { secret: true }`) and resolved by the daemon.
+            Self::Plugin(_) => Vec::new(),
         }
     }
 }
@@ -305,16 +360,11 @@ impl Storage {
 impl DestinationConfig {
     /// The storage this destination names, with `~` expanded.
     pub fn storage(&self, home: &str) -> Result<Storage, String> {
-        // Only built-in plugins exist until the plugin host lands (ADR
-        // 0008); they are plugins in name so the config won't change when
-        // they move into WASM.
         match self.plugin.as_str() {
             "local" => self.local(home),
             "gdrive" => self.gdrive().map(Storage::Gdrive),
-            other => Err(format!(
-                "storage plugin `{other}` isn't available: `local` and `gdrive` are built in so \
-                 far"
-            )),
+            "b2" => self.b2().map(Storage::B2),
+            _ => self.generic_plugin().map(Storage::Plugin),
         }
     }
 
@@ -377,6 +427,63 @@ impl DestinationConfig {
             client_secret: secret("client_secret")?
                 .ok_or("the `gdrive` plugin needs a `client_secret`, as a secret reference")?,
             token: secret("token")?,
+        })
+    }
+
+    fn b2(&self) -> Result<B2Config, String> {
+        let settings =
+            self.string_settings("b2", &["bucket", "prefix", "key_id", "app_key", "api_url"])?;
+        let bucket = settings
+            .get("bucket")
+            .copied()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("the `b2` plugin needs a `bucket`")?;
+        let prefix = settings
+            .get("prefix")
+            .copied()
+            .unwrap_or(B2_PREFIX)
+            .trim_matches('/');
+        if prefix.contains('\\') || prefix.starts_with('.') {
+            return Err(format!(
+                "`prefix` cannot contain `\\` or start with `.`, not `{prefix}`"
+            ));
+        }
+        let key_id = settings
+            .get("key_id")
+            .copied()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("the `b2` plugin needs a `key_id`")?;
+        let app_key_raw = settings
+            .get("app_key")
+            .copied()
+            .ok_or("the `b2` plugin needs an `app_key`, as a secret reference")?;
+        let app_key = SecretRef::new(app_key_raw)
+            .map_err(|err| format!("`app_key` must be a secret reference: {err}"))?;
+        let api_url = settings
+            .get("api_url")
+            .copied()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        Ok(B2Config {
+            bucket: bucket.to_owned(),
+            prefix: prefix.to_owned(),
+            key_id: key_id.to_owned(),
+            app_key,
+            api_url,
+        })
+    }
+
+    fn generic_plugin(&self) -> Result<PluginStorageConfig, String> {
+        let mut settings = BTreeMap::new();
+        for (key, value) in &self.settings {
+            let toml::Value::String(text) = value else {
+                return Err(format!("`{key}` must be a string"));
+            };
+            settings.insert(key.clone(), text.clone());
+        }
+        Ok(PluginStorageConfig {
+            plugin: self.plugin.clone(),
+            settings,
         })
     }
 }
@@ -665,6 +772,14 @@ impl Config {
                 }
                 config.secret_provider.insert(name, provider);
             }
+            for (id, plugin) in part.plugin {
+                if let Some(first) = defined_in.insert(format!("plugin.{id}"), source.name) {
+                    problems.push(file_only(format!(
+                        "plugin `{id}` is already defined in {first}"
+                    )));
+                }
+                config.plugin.insert(id, plugin);
+            }
             for (id, dest) in part.destination {
                 if let Some(first) = defined_in.insert(format!("destination.{id}"), source.name) {
                     problems.push(file_only(format!(
@@ -728,6 +843,20 @@ impl Config {
                     message: format!(
                         "secret provider `{name}` uses scheme `{scheme}://`, which is already \
                          used by `{first}`; set a distinct `scheme` on one of them"
+                    ),
+                });
+            }
+        }
+
+        for (id, dest) in &config.destination {
+            let p = dest.plugin.as_str();
+            if !matches!(p, "local" | "gdrive" | "b2") && !config.plugin.contains_key(&dest.plugin)
+            {
+                problems.push(Diagnostic {
+                    origin: None,
+                    message: format!(
+                        "destination `{id}`: storage plugin `{p}` is not configured; install and \
+                         enable it with `sietch plugin install`"
                     ),
                 });
             }
@@ -1086,17 +1215,32 @@ action = "exclude"
     }
 
     #[test]
-    fn storage_plugins_other_than_the_built_in_ones_are_not_available_yet() {
+    fn b2_destinations_validate_bucket_key_and_secret_and_unknown_plugins_require_config() {
+        let ok = Config::from_toml(
+            "[destination.offsite]\nplugin = \"b2\"\nbucket = \"my-backups\"\nkey_id = \"005abc\"\napp_key = \"keychain://b2-key\"\n",
+            HOME,
+        )
+        .unwrap();
+        let storage = ok.config.destination[&DestinationId::new("offsite").unwrap()]
+            .storage(HOME)
+            .unwrap();
+        let Storage::B2(b2) = &storage else {
+            panic!("{storage:?}");
+        };
+        assert_eq!(b2.bucket, "my-backups");
+        assert_eq!(b2.prefix, B2_PREFIX);
+        assert_eq!(b2.key_id, "005abc");
+        assert_eq!(storage.secrets().len(), 1);
+
         let err = Config::from_toml(
-            "[destination.b2]\nplugin = \"b2\"\nbucket = \"x\"\npassword = \"env://P\"\n",
+            "[destination.s3]\nplugin = \"custom-s3\"\nbucket = \"x\"\n",
             HOME,
         )
         .unwrap_err();
-        assert_eq!(
-            messages(&err),
-            [
-                "sietch.toml:1: destination `b2`: storage plugin `b2` isn't available: `local` and `gdrive` are built in so far"
-            ]
+        assert!(
+            messages(&err)[0].contains("storage plugin `custom-s3` is not configured"),
+            "{:?}",
+            messages(&err)
         );
     }
 

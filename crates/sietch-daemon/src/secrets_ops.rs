@@ -319,7 +319,7 @@ pub fn set_default(paths: &Paths, now: UnixTime, provider: &str) -> Result<Respo
 pub fn health(
     paths: &Paths,
     loaded: Option<&Loaded>,
-    resolver: &Resolver,
+    resolver: &std::sync::Arc<Resolver>,
     provider: Option<&str>,
 ) -> SecretHealthView {
     let target = provider.map(ToOwned::to_owned).unwrap_or_else(|| {
@@ -373,6 +373,22 @@ pub fn health(
     let cfg = loaded.and_then(|l| l.config.secret_provider.get(&target));
     let kind = cfg.map_or(target.as_str(), |c| c.kind.as_str());
     if kind == "1password" || target == "1password" {
+        if let Some(l) = loaded
+            && let Err(disabled) =
+                crate::plugins_ops::ensure_shipped_enabled(&l.config, "1password")
+        {
+            let summary = disabled.one_line();
+            let markdown = format_debug_markdown("1Password health check", &summary, &[]);
+            return SecretHealthView {
+                provider: target,
+                summary: summary.clone(),
+                outcome: SecretHealthStatus::Failed { error: summary },
+                cli_path: None,
+                cli_version: None,
+                logs: Vec::new(),
+                markdown,
+            };
+        }
         let token_ref = cfg.and_then(|c| c.token.as_ref());
         let report = resolver.check_1password_health(token_ref);
         let logs: Vec<DebugEntry> = report.traces.into_iter().map(convert_trace).collect();
@@ -414,7 +430,46 @@ pub fn health(
         };
     }
 
-    let _ = paths;
+    if let Ok(plugin_id) = sietch_types::PluginId::new(kind) {
+        let mut settings = std::collections::BTreeMap::new();
+        if let Some(c) = cfg {
+            if let Some(t) = &c.token {
+                settings.insert("token".to_owned(), t.to_string());
+            }
+            if let Some(v) = &c.vault {
+                settings.insert("vault".to_owned(), v.clone());
+            }
+        }
+        if let Ok(tested) = crate::plugins_ops::test_plugin(paths, resolver, &plugin_id, &settings)
+        {
+            let outcome = if tested.ok {
+                SecretHealthStatus::Connected {
+                    vaults: tested
+                        .vaults
+                        .into_iter()
+                        .map(|name| VaultView {
+                            id: name.clone(),
+                            name,
+                        })
+                        .collect(),
+                }
+            } else {
+                SecretHealthStatus::Failed {
+                    error: tested.summary.clone(),
+                }
+            };
+            return SecretHealthView {
+                provider: target,
+                summary: tested.summary,
+                outcome,
+                cli_path: None,
+                cli_version: None,
+                logs: tested.logs,
+                markdown: tested.markdown,
+            };
+        }
+    }
+
     let summary = format!("No health check is available for provider `{target}` (kind `{kind}`).");
     let markdown = format_debug_markdown("Secret provider health", &summary, &[]);
     SecretHealthView {
@@ -428,7 +483,67 @@ pub fn health(
     }
 }
 
-pub fn test_reference(resolver: &Resolver, reference: &SecretRef) -> SecretTestView {
+pub fn test_reference(
+    paths: &Paths,
+    loaded: Option<&Loaded>,
+    resolver: &std::sync::Arc<Resolver>,
+    reference: &SecretRef,
+) -> SecretTestView {
+    // If a third-party `secret-provider` plugin handles this URI scheme, run it
+    // through the WASM plugin host with host-captured redacted diagnostics.
+    if let Some(l) = loaded {
+        let scheme = reference.scheme();
+        if let Some((_, provider_cfg)) = l
+            .config
+            .secret_provider
+            .iter()
+            .find(|(_, p)| p.kind.as_str() != "1password" && p.effective_scheme() == scheme)
+        {
+            let started = std::time::Instant::now();
+            let mut settings = std::collections::BTreeMap::new();
+            if let Some(t) = &provider_cfg.token {
+                settings.insert("token".to_owned(), t.to_string());
+            }
+            if let Some(v) = &provider_cfg.vault {
+                settings.insert("vault".to_owned(), v.clone());
+            }
+            return match crate::plugins_ops::resolve_via_secret_plugin(
+                paths,
+                resolver,
+                provider_cfg.kind.as_str(),
+                &settings,
+                reference,
+            ) {
+                Ok((secret, logs)) => {
+                    use secrecy::ExposeSecret as _;
+                    let bytes = u32::try_from(secret.expose_secret().len()).unwrap_or(u32::MAX);
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    let summary =
+                        format!("Resolved `{reference}` ({bytes} bytes) in {elapsed} ms.");
+                    let markdown = format_debug_markdown("Secret reference test", &summary, &logs);
+                    SecretTestView {
+                        reference: reference.clone(),
+                        outcome: SecretTestOutcome::Resolved { bytes },
+                        duration_ms: elapsed,
+                        logs,
+                        markdown,
+                    }
+                }
+                Err(failure) => {
+                    let msg = failure.one_line();
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    let markdown = format_debug_markdown("Secret reference test", &msg, &[]);
+                    SecretTestView {
+                        reference: reference.clone(),
+                        outcome: SecretTestOutcome::Failed { error: msg },
+                        duration_ms: elapsed,
+                        logs: Vec::new(),
+                        markdown,
+                    }
+                }
+            };
+        }
+    }
     let traced = resolver.resolve_traced(reference);
     let logs: Vec<DebugEntry> = traced.traces.into_iter().map(convert_trace).collect();
     match traced.secret {

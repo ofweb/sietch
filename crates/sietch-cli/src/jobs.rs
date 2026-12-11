@@ -172,6 +172,9 @@ fn show_finished(env: &Env, job: &JobView) {
                     ""
                 }
             );
+            if check.add_only == Some(true) {
+                println!("  protection: Add-only (protected against ransomware)");
+            }
             for warning in &check.warnings {
                 println!("  note: {warning}");
             }

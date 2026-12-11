@@ -23,6 +23,8 @@ export const keys = {
   configHistory: ["config_history"] as const,
   doctor: ["doctor"] as const,
   secrets: ["secrets"] as const,
+  plugins: ["plugins"] as const,
+  pluginGuide: (plugin: string) => ["plugin_guide", plugin] as const,
   recovery: ["recovery"] as const,
   destGuide: (plugin: string) => ["dest_guide", plugin] as const,
   preview: (files: ConfigText[], plan: PlanId | null) => ["preview", files, plan] as const,
@@ -131,6 +133,20 @@ export const useSecrets = () =>
     queryFn: () => ask({ request: "secrets_list" }, "secrets"),
   });
 
+export const usePlugins = () =>
+  useQuery({
+    queryKey: keys.plugins,
+    queryFn: () => ask({ request: "plugin_list" }, "plugins"),
+  });
+
+export const usePluginGuide = (plugin: string, enabled = true) =>
+  useQuery({
+    queryKey: keys.pluginGuide(plugin),
+    queryFn: () => ask({ request: "plugin_guide", plugin }, "plugin_guide"),
+    enabled,
+    staleTime: Infinity,
+  });
+
 export const useRecoverySummary = () =>
   useQuery({
     queryKey: keys.recovery,
@@ -227,6 +243,17 @@ function answerFor(request: Request) {
       return "secret_test" as const;
     case "secret_remove":
       return "secret_removed" as const;
+    case "plugin_install":
+    case "plugin_enable":
+    case "plugin_disable":
+    case "plugin_update":
+      return "plugin_updated" as const;
+    case "plugin_remove":
+      return "plugin_removed" as const;
+    case "plugin_guide":
+      return "plugin_guide" as const;
+    case "plugin_test":
+      return "plugin_test" as const;
     case "config_set":
     case "config_revert":
       return "config_saved" as const;

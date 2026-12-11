@@ -13,6 +13,7 @@ mod devices;
 mod doctor;
 mod inbox;
 mod onboarding;
+mod plugins;
 mod receiving;
 mod results;
 mod rules;
@@ -42,6 +43,9 @@ pub use onboarding::{
     InviteDestinationView, InviteSecretCheck, JoinInspectView, PasswordChange, PendingSecretAction,
     PendingSecretResult, RecoveryItem, RecoverySource, RecoverySummaryView, RecoveryTier,
     SignInAction, SignInStatusView,
+};
+pub use plugins::{
+    PluginGuideView, PluginMutationView, PluginPrereqView, PluginTestView, PluginView, PluginsView,
 };
 pub use receiving::{InTheWay, InTheWayReason, ReceiveSummary, ReceiveView, ReceivesView};
 pub use results::{
@@ -404,6 +408,50 @@ pub enum Request {
     JoinInspect {
         invite: String,
     },
+    /// Lists all shipped and installed third-party WASM plugins with their
+    /// capability grants, prerequisites, and onboarding fields.
+    PluginList,
+    /// Installs a third-party plugin from a pinned git URL (`git+https://...#<ref>`)
+    /// or local dev folder (`dev: true`), awaiting explicit capability approval.
+    PluginInstall {
+        source: String,
+        #[serde(default)]
+        dev: bool,
+    },
+    /// Enables a plugin and records its explicitly approved capability grants.
+    PluginEnable {
+        plugin: PluginId,
+        #[serde(default)]
+        approve_grants: bool,
+        /// Optional snapshot of the capabilities reviewed in the UI; if the
+        /// plugin's manifest changed on disk since review, enable is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_grants: Option<sietch_plugin::Capabilities>,
+    },
+    /// Disables a plugin without removing it from the binary or disk.
+    PluginDisable {
+        plugin: PluginId,
+    },
+    /// Updates an installed third-party plugin from its pinned source; blocks
+    /// execution if capabilities expanded until explicitly re-approved.
+    PluginUpdate {
+        plugin: PluginId,
+    },
+    /// Removes an installed third-party plugin and its config entry.
+    PluginRemove {
+        plugin: PluginId,
+    },
+    /// Returns the embedded Markdown setup guide for any plugin.
+    PluginGuide {
+        plugin: PluginId,
+    },
+    /// Runs a live sandboxed health check on a plugin with host-captured
+    /// redacted diagnostics.
+    PluginTest {
+        plugin: PluginId,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
+    },
 }
 
 impl Request {
@@ -464,6 +512,14 @@ impl Request {
         "pending_secret",
         "recovery_summary",
         "join_inspect",
+        "plugin_list",
+        "plugin_install",
+        "plugin_enable",
+        "plugin_disable",
+        "plugin_update",
+        "plugin_remove",
+        "plugin_guide",
+        "plugin_test",
     ];
 
     pub const fn name(&self) -> &'static str {
@@ -521,6 +577,14 @@ impl Request {
             Self::PendingSecret(_) => "pending_secret",
             Self::RecoverySummary => "recovery_summary",
             Self::JoinInspect { .. } => "join_inspect",
+            Self::PluginList => "plugin_list",
+            Self::PluginInstall { .. } => "plugin_install",
+            Self::PluginEnable { .. } => "plugin_enable",
+            Self::PluginDisable { .. } => "plugin_disable",
+            Self::PluginUpdate { .. } => "plugin_update",
+            Self::PluginRemove { .. } => "plugin_remove",
+            Self::PluginGuide { .. } => "plugin_guide",
+            Self::PluginTest { .. } => "plugin_test",
         }
     }
 }
@@ -655,6 +719,15 @@ pub enum Response {
     PendingSecret(PendingSecretResult),
     RecoverySummary(RecoverySummaryView),
     JoinInspect(JoinInspectView),
+    Plugins(PluginsView),
+    PluginUpdated(PluginMutationView),
+    PluginRemoved {
+        plugin: PluginId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
+    PluginGuide(PluginGuideView),
+    PluginTest(PluginTestView),
     Ok,
 }
 

@@ -99,6 +99,13 @@ pub struct StorageInfo {
     pub can_delete: bool,
     /// Space taken by the destination's files, when the provider can say.
     pub used: Option<ByteSize>,
+    /// Explicit add-only status reported by the storage plugin (`Some(true)`
+    /// when protected against ransomware, `Some(false)` when credentials can
+    /// permanently delete, `None` when not applicable).
+    pub add_only: Option<bool>,
+    /// Optional non-blocking warning from the storage plugin (e.g. when a B2
+    /// application key includes `deleteFiles`).
+    pub add_only_warning: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -203,6 +210,8 @@ impl Storage for Within {
         Ok(StorageInfo {
             can_delete: outer.can_delete,
             used: Some(ByteSize::from_bytes(used)),
+            add_only: outer.add_only,
+            add_only_warning: outer.add_only_warning,
         })
     }
 

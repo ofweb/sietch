@@ -9,6 +9,40 @@ export type Blocked = { "reason": "paused" } | { "reason": "limit" } | { "reason
 
 export type ByteSize = number;
 
+export type Capabilities = { 
+/**
+ * Outbound HTTP/HTTPS hosts (`api.backblazeb2.com`, `*.backblazeb2.com`).
+ */
+http?: Array<CapabilityRequest>, 
+/**
+ * External binaries the plugin may run (opaque to the WASM sandbox).
+ */
+command?: Array<CapabilityRequest>, 
+/**
+ * Secret reference prefixes/schemes the plugin may ask the host to resolve.
+ */
+secrets?: Array<CapabilityRequest>, 
+/**
+ * Filesystem folders the plugin may read/write through the host.
+ */
+files?: Array<CapabilityRequest>, 
+/**
+ * Whether the plugin may initiate interactive browser/CLI OAuth sign-in.
+ */
+sign_in?: string | null, };
+
+export type CapabilityRequest = { 
+/**
+ * Allowed host pattern (`*.backblazeb2.com`, `127.0.0.1`), binary name
+ * (`op`, `bw`), secret prefix (`op://`, `keychain://1password-*`), or
+ * folder path.
+ */
+target: string, 
+/**
+ * Human-readable reason shown on the consent screen.
+ */
+reason: string, };
+
 export type CatalogEntry = { plan: PlanId, 
 /**
  * Where the run that backed this version up went.
@@ -31,7 +65,12 @@ read_data?: boolean,
  * Things that are odd but don't harm what's stored, such as data no
  * snapshot uses that cleanup hasn't marked yet.
  */
-warnings?: Array<string>, };
+warnings?: Array<string>, 
+/**
+ * Explicit add-only protection status reported by the storage plugin
+ * (e.g. Backblaze B2 key without `deleteFiles`).
+ */
+add_only?: boolean | null, };
 
 export type Checked = { 
 /**
@@ -122,7 +161,17 @@ settings: { [key in string]?: JsonValue }, location: string,
 /**
  * `ready`, `empty` or `unreachable`.
  */
-state: string, problem?: string | null, };
+state: string, problem?: string | null, 
+/**
+ * Explicit add-only protection status reported by the storage plugin
+ * (e.g. Backblaze B2 key without `deleteFiles`).
+ */
+add_only?: boolean | null, 
+/**
+ * Non-blocking warning from the storage plugin (e.g. B2 key includes
+ * `deleteFiles`).
+ */
+add_only_warning?: string | null, };
 
 export type DeviceId = string;
 
@@ -217,6 +266,12 @@ export type ExplainView = {
 exists: boolean, path: string, kind: EntryKind | null, matches: Array<RuleMatch>, verdict: Verdict, decided_by: RuleRef | null, plans: Array<PlanRoute>, };
 
 export type Failure = { message: string, causes?: Array<string>, };
+
+export type FieldSpec = { key: string, label: string, required: boolean, 
+/**
+ * True when this field holds a secret reference (`op://`, `keychain://`).
+ */
+secret: boolean, placeholder?: string | null, hint?: string | null, default_value?: string | null, };
 
 export type FileDifference = { path: string, difference: Difference, before?: FileVersion | null, after?: FileVersion | null, };
 
@@ -446,7 +501,43 @@ last_error?: Failure | null,
  */
 stale?: boolean, };
 
+export type PluginGuideView = { plugin: PluginId, name: string, markdown: string, };
+
 export type PluginId = string;
+
+export type PluginKind = "storage" | "secret-provider" | "notifier";
+
+export type PluginMutationView = { plugin: PluginView, file?: string | null, 
+/**
+ * Newly requested capabilities discovered during an update (when non-empty,
+ * the plugin is blocked until re-enabled with `approve_grants: true`).
+ */
+expanded: Array<string>, };
+
+export type PluginPrereqView = { binary: string, reason: string, found: boolean, path?: string | null, version?: string | null, };
+
+export type PluginTestView = { plugin: PluginId, ok: boolean, summary: string, add_only?: boolean | null, warning?: string | null, vaults: Array<string>, capability_denied?: string | null, logs: Array<DebugEntry>, markdown: string, };
+
+export type PluginView = { id: PluginId, name: string, version: string, kind: PluginKind, summary: string, shipped: boolean, enabled: boolean, 
+/**
+ * True when `[plugin.<id>]` is explicitly recorded in config.
+ */
+explicitly_configured: boolean, 
+/**
+ * True when the plugin cannot run until the user explicitly approves its
+ * requested capabilities (new third-party install or expanded update).
+ */
+needs_consent: boolean, 
+/**
+ * Capabilities newly added by an update that are awaiting explicit approval.
+ */
+pending_expanded: Array<string>, source?: string | null, 
+/**
+ * Secret URI scheme handled when `kind == SecretProvider`.
+ */
+scheme?: string | null, prerequisites: Array<PluginPrereqView>, fields: Array<FieldSpec>, requested: Capabilities, granted: Capabilities, };
+
+export type PluginsView = { plugins: Array<PluginView>, };
 
 export type PreviewView = { roots: Array<NodeView>, included: Totals, left_out: Totals, plans: Array<PlanTotals>, errors: number, };
 
@@ -611,7 +702,12 @@ match: MatcherSpec,
  * The folder here that takes the place of the one the match starts
  * from: absolute, or below `~/`.
  */
-into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: WireSecret | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: WireSecret, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, } | { "request": "dest_guide", plugin: PluginId, } | { "request": "dest_set", destination: DestinationId, settings: { [key in string]?: string }, password: PasswordChange, } | { "request": "dest_sign_in" } & SignInAction | { "request": "pending_secret" } & PendingSecretAction | { "request": "recovery_summary" } | { "request": "join_inspect", invite: string, };
+into: string, } | { "request": "receive_remove", name: string, keep?: boolean, } | { "request": "inbox" } | { "request": "ui_link" } | { "request": "doctor" } | { "request": "secrets_list" } | { "request": "secret_setup", name: string, kind: string, token?: WireSecret | null, token_ref?: SecretRef | null, vault?: string | null, writable: boolean, make_default: boolean, } | { "request": "secret_default", provider: string, } | { "request": "secret_store", name: string, value: WireSecret, } | { "request": "secret_health", provider?: string | null, } | { "request": "secret_test", reference: SecretRef, } | { "request": "secret_remove", name: string, credential: boolean, } | { "request": "dest_guide", plugin: PluginId, } | { "request": "dest_set", destination: DestinationId, settings: { [key in string]?: string }, password: PasswordChange, } | { "request": "dest_sign_in" } & SignInAction | { "request": "pending_secret" } & PendingSecretAction | { "request": "recovery_summary" } | { "request": "join_inspect", invite: string, } | { "request": "plugin_list" } | { "request": "plugin_install", source: string, dev: boolean, } | { "request": "plugin_enable", plugin: PluginId, approve_grants: boolean, 
+/**
+ * Optional snapshot of the capabilities reviewed in the UI; if the
+ * plugin's manifest changed on disk since review, enable is refused.
+ */
+expected_grants?: Capabilities | null, } | { "request": "plugin_disable", plugin: PluginId, } | { "request": "plugin_update", plugin: PluginId, } | { "request": "plugin_remove", plugin: PluginId, } | { "request": "plugin_guide", plugin: PluginId, } | { "request": "plugin_test", plugin: PluginId, settings: { [key in string]?: string }, };
 
 export type Response = { "response": "status" } & StatusView | { "response": "queue" } & QueueView | { "response": "queued", job: JobView, already_waiting: boolean, } | { "response": "finished", job: JobView, } | { "response": "destinations", destinations: Array<DestinationView>, } | { "response": "initialised", destination: DestinationId, location: string, version: number, chunker_polynomial: string, 
 /**
@@ -626,7 +722,7 @@ problems?: Array<Failure>, } | { "response": "synced", destinations: Array<Desti
 /**
  * Where the repository is, for `restic -r`.
  */
-location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "secrets" } & SecretsView | { "response": "secret_setup_result", file: string, provider: string, token_ref?: SecretRef | null, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_stored", reference: SecretRef, bytes: number, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_health" } & SecretHealthView | { "response": "secret_test" } & SecretTestView | { "response": "secret_removed", name: string, credential: boolean, file?: string | null, } | { "response": "dest_guide", plugin: PluginId, markdown: string, } | { "response": "sign_in_status" } & SignInStatusView | { "response": "pending_secret" } & PendingSecretResult | { "response": "recovery_summary" } & RecoverySummaryView | { "response": "join_inspect" } & JoinInspectView | { "response": "ok" };
+location: string, password: string, } | { "response": "devices" } & DevicesView | { "response": "config" } & ConfigView | { "response": "config_saved" } & ConfigChange | { "response": "config_history", changes: Array<ConfigChange>, } | { "response": "preview" } & PreviewView | { "response": "explained" } & ExplainView | { "response": "inbox" } & InboxView | { "response": "receives" } & ReceivesView | { "response": "ui_link", url: string, } | { "response": "doctor" } & DoctorView | { "response": "secrets" } & SecretsView | { "response": "secret_setup_result", file: string, provider: string, token_ref?: SecretRef | null, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_stored", reference: SecretRef, bytes: number, logs?: Array<DebugEntry>, markdown: string, } | { "response": "secret_health" } & SecretHealthView | { "response": "secret_test" } & SecretTestView | { "response": "secret_removed", name: string, credential: boolean, file?: string | null, } | { "response": "dest_guide", plugin: PluginId, markdown: string, } | { "response": "sign_in_status" } & SignInStatusView | { "response": "pending_secret" } & PendingSecretResult | { "response": "recovery_summary" } & RecoverySummaryView | { "response": "join_inspect" } & JoinInspectView | { "response": "plugins" } & PluginsView | { "response": "plugin_updated" } & PluginMutationView | { "response": "plugin_removed", plugin: PluginId, file?: string | null, } | { "response": "plugin_guide" } & PluginGuideView | { "response": "plugin_test" } & PluginTestView | { "response": "ok" };
 
 export type RestoreSummary = { snapshot: string, files: number, dirs: number, size: ByteSize, };
 

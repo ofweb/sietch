@@ -226,6 +226,10 @@ pub struct CheckSummary {
     /// snapshot uses that cleanup hasn't marked yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Explicit add-only protection status reported by the storage plugin
+    /// (e.g. Backblaze B2 key without `deleteFiles`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_only: Option<bool>,
 }
 
 impl JobResult {
@@ -289,6 +293,14 @@ pub struct DestinationView {
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Explicit add-only protection status reported by the storage plugin
+    /// (e.g. Backblaze B2 key without `deleteFiles`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_only: Option<bool>,
+    /// Non-blocking warning from the storage plugin (e.g. B2 key includes
+    /// `deleteFiles`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_only_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
