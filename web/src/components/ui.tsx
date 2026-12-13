@@ -159,18 +159,19 @@ export function Icon({ name, label }: { name: IconName; label?: string }) {
   );
 }
 
+/** The Barchan S: two dunes on a cut-corner tile. Kept in step with docs/logo/. */
 export function Logo() {
   return (
     <svg viewBox="0 0 32 32" aria-hidden="true">
       <path d="M7 0H32V25L25 32H0V7Z" fill="var(--accent)" />
       <path
-        d="M6 22c4-7 8-10 10-10s6 3 10 10"
-        fill="none"
-        stroke="var(--surface)"
-        strokeWidth="3"
-        strokeLinecap="square"
+        d="M24.28 8.18C19.22 5.24 9.74 5.88 8.09 10.66C6.8 14.16 10.11 15.17 16 14.62C19.5 14.25 22.26 14.71 24.1 15.82C21.15 12.41 16.46 12.04 13.24 11.58C11.03 11.22 11.4 9.38 14.9 9.01C18.76 8.55 21.89 9.01 24.28 8.18Z"
+        fill="var(--surface)"
       />
-      <rect x="13.5" y="6.5" width="5" height="5" fill="var(--surface)" />
+      <path
+        d="M7.72 23.82C12.78 26.76 22.26 26.12 23.91 21.34C25.2 17.84 21.89 16.83 16 17.38C12.5 17.75 9.74 17.29 7.9 16.18C10.85 19.59 15.54 19.96 18.76 20.42C20.97 20.78 20.6 22.62 17.1 22.99C13.24 23.45 10.11 22.99 7.72 23.82Z"
+        fill="var(--surface)"
+      />
     </svg>
   );
 }

@@ -1,4 +1,10 @@
-# sietch
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/sietch-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo/sietch-logo-light.svg" />
+    <img alt="sietch" src="docs/logo/sietch-logo-light.svg" height="44" />
+  </picture>
+</h1>
 
 Backups for a household's computers, on [restic](https://restic.net)'s
 format. Each computer backs up what its rules pick, on a schedule, to a disk,
