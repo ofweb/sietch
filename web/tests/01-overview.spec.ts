@@ -8,6 +8,11 @@ test("the overview shows every computer and its plans", async ({ page, world, si
   await expect(laptop.getByTestId("plan-videos").getByText("Not backed up yet")).toBeVisible();
   await expect(laptop.getByTestId("plan-usb-weekly").getByText(/Last run failed|Failed \d+×/)).toBeVisible();
 
+  // The readouts sum up this computer's plans before the detail.
+  const readouts = page.getByTestId("readouts");
+  await expect(readouts.getByRole("definition").first()).toHaveText("1/3");
+  await expect(readouts.getByText("Failing").locator("+ dd")).toHaveText("1");
+
   // The desk is off: read-only, silent for a while, its daily plan overdue.
   const desk = page.getByTestId("device-desk");
   await expect(desk.getByText("read-only")).toBeVisible();

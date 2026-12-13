@@ -30,6 +30,7 @@ Linux comes first, with macOS and Windows following through platform services, n
 - **No central server or user accounts:** paired devices trust each other through peer lists and sealed read keys; anyone in one setup sees all of its files. Separate privacy boundaries use separate setups.
 - **Open format and no lock-in:** backups stay readable by plain `restic`; sietch will not ship a shared Google OAuth client ([PDR-0001](decisions/pdr/0001-user-owned-google-oauth-client.md)).
 - **UI first, full CLI parity:** the web UI and CLI share one daemon protocol, and no UI screen uses drag-and-drop.
+- **Character vs. ornament:** the web UI looks like a control-room console, but decoration appears only where it shows state ([PDR-0003](decisions/pdr/0003-console-look.md)).
 - **Usability vs. secret safety:** onboarding must remove shell workarounds while keeping plaintext secrets off disk and out of diagnostic logs ([PDR-0002](decisions/pdr/0002-secret-store-control-and-redacted-diagnostics.md)).
 
 ## Open questions

@@ -147,9 +147,9 @@ export function Icon({ name, label }: { name: IconName; label?: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      strokeWidth="2"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
       aria-hidden={label ? undefined : true}
       aria-label={label}
       role={label ? "img" : undefined}
@@ -296,11 +296,37 @@ export function Empty({
   );
 }
 
+/** Four blocks, the lit one stepping round: something is busy. */
+export function Chase() {
+  return (
+    <span className="chase" aria-hidden="true">
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+/** Work with no known total: the busy blocks and a sweeping bar. */
+export function Transfer({ label }: { label: string }) {
+  return (
+    <div className="transfer">
+      <Chase />
+      <div className="progress" aria-label={label}>
+        <span />
+      </div>
+    </div>
+  );
+}
+
 export function Skeleton({ lines = 3 }: { lines?: number }) {
   return (
     <div className="card" aria-busy="true" aria-label="Loading">
       <div className="card-head">
         <div className="skeleton" style={{ width: 160, height: 18 }} />
+        <span className="spacer" />
+        <Chase />
       </div>
       <div className="card-body stack" style={{ gap: 12 }}>
         {Array.from({ length: lines }, (_, i) => (
