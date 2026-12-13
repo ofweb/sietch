@@ -17,6 +17,7 @@ import {
   Notice,
   PageHead,
   Skeleton,
+  Transfer,
   type Tone,
 } from "../components/ui";
 import { absolute, bytes, count, jobTitle, relative, waitingBecause } from "../format";
@@ -93,11 +94,9 @@ function Running({ job }: { job: JobView }) {
       <div className="item-main stack" style={{ gap: 6 }}>
         <div className="row">
           <span className="item-title">{jobTitle(job)}</span>
-          {job.cancelling ? <Chip tone="warn">Stopping…</Chip> : <Chip tone="info">Running</Chip>}
+          {job.cancelling ? <Chip tone="warn">Stopping…</Chip> : <Chip tone="accent">Running</Chip>}
         </div>
-        <div className="progress" aria-label="In progress">
-          <span />
-        </div>
+        <Transfer label="In progress" />
         <div className="item-sub">
           {progress
             ? `${count(progress.files_read, "file")} · ${bytes(progress.bytes_read)} read`
@@ -258,7 +257,7 @@ function Lists({ queue, now }: { queue: QueueView; now: UnixTime }) {
   }
   return (
     <>
-      <h2 className="section-title">Running</h2>
+      <h2 className="section-title plate" data-fill="">Running</h2>
       <section className="card" aria-label="Running">
         {queue.running.length ? (
           <ul className="list">
@@ -270,7 +269,7 @@ function Lists({ queue, now }: { queue: QueueView; now: UnixTime }) {
           <div className="card-body muted small">Nothing is running.</div>
         )}
       </section>
-      <h2 className="section-title">Waiting</h2>
+      <h2 className="section-title plate" data-fill="">Waiting</h2>
       <section className="card" aria-label="Waiting">
         {queue.waiting.length ? (
           <ul className="list">
@@ -293,7 +292,7 @@ function Lists({ queue, now }: { queue: QueueView; now: UnixTime }) {
       </section>
       {queue.finished.length > 0 && (
         <>
-          <h2 className="section-title">Finished</h2>
+          <h2 className="section-title plate" data-fill="">Finished</h2>
           <section className="card" aria-label="Finished">
             <ul className="list">
               {queue.finished.map((job) => (
