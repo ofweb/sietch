@@ -12,10 +12,11 @@ use sietch_sched::Conditions;
 pub use power::ac_power_from;
 pub use systemd::{
     CommandReport, CredsBackendStatus, CredsProbe, SystemdProbe, ToolProbe, UnitState,
-    applications_dir, daemon_journal_tail, find_on_path, format_desktop_exec, format_systemd_exec,
-    has_graphical_session, icons_dir, parse_desktop_exec, parse_unit_exec_start, paths_match,
-    probe_systemd, probe_systemd_creds, probe_tool, render_desktop_entry, render_service_unit,
-    run_command, systemd_user_dir, xdg_config_home, xdg_data_home,
+    applications_dir, daemon_journal_tail, find_on_path, find_user_unit, format_desktop_exec,
+    format_systemd_exec, has_graphical_session, icons_dir, parse_desktop_exec,
+    parse_unit_exec_start, paths_match, probe_systemd, probe_systemd_creds, probe_tool,
+    render_desktop_entry, render_service_unit, run_command, systemd_user_dir, xdg_config_home,
+    xdg_data_home,
 };
 
 /// The computer's name, as the system has it.
