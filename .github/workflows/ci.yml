@@ -98,3 +98,20 @@ jobs:
 
       - name: Test the portable crates
         run: cargo test -p sietch-types -p sietch-config -p sietch-rules -p sietch-sched -p sietch-proto -p sietch-catalog -p sietch-store -p sietch-os -p sietch-walk -p sietch-repo -p sietch-secrets
+
+  # The flake (docs/nix.md): the package builds, and the NixOS module's
+  # daemon answers in a VM. Like `portable`, it runs when a pull request is
+  # opened, reopened or marked ready, and always on `main` and by hand.
+  nix:
+    name: nix
+    if: github.event_name != 'pull_request' || github.event.action != 'synchronize'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: system-features = nixos-test benchmark big-parallel kvm
+
+      - name: Build the package and run the NixOS VM test
+        run: nix flake check -L

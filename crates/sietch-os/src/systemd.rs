@@ -147,6 +147,62 @@ pub fn systemd_user_dir(home: &str) -> PathBuf {
     xdg_config_home(home).join("systemd/user")
 }
 
+/// Where systemd looks for user units, earliest first (`systemd.unit(5)`,
+/// "User Unit Search Path"), so the first one holding a unit is the one in
+/// use. Units can come from elsewhere than `sietch daemon install`: NixOS
+/// links them into `/etc/systemd/user`, distribution packages into
+/// `/usr/lib/systemd/user`.
+pub fn user_unit_dirs(home: &str) -> Vec<PathBuf> {
+    let mut dirs = vec![systemd_user_dir(home)];
+    dirs.extend(xdg_dirs("XDG_CONFIG_DIRS", "/etc/xdg").map(|d| d.join("systemd/user")));
+    dirs.push(PathBuf::from("/etc/systemd/user"));
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(runtime).join("systemd/user"));
+    }
+    dirs.push(PathBuf::from("/run/systemd/user"));
+    dirs.push(xdg_data_home(home).join("systemd/user"));
+    dirs.extend(
+        xdg_dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share").map(|d| d.join("systemd/user")),
+    );
+    dirs.push(PathBuf::from("/usr/local/lib/systemd/user"));
+    dirs.push(PathBuf::from("/usr/lib/systemd/user"));
+    dirs
+}
+
+/// The file systemd loads for the user unit `name`, wherever it was
+/// installed.
+pub fn find_user_unit(home: &str, name: &str) -> Option<PathBuf> {
+    first_file(user_unit_dirs(home), name)
+}
+
+/// Where desktop environments look for `relative` (`applications/...`,
+/// `icons/...`): the user's own data folder first, then `XDG_DATA_DIRS`,
+/// which on NixOS holds the system and home-manager profiles.
+fn find_data_file(home: &str, relative: &str) -> Option<PathBuf> {
+    let dirs = std::iter::once(xdg_data_home(home))
+        .chain(xdg_dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share"));
+    first_file(dirs, relative)
+}
+
+fn first_file(dirs: impl IntoIterator<Item = PathBuf>, relative: &str) -> Option<PathBuf> {
+    dirs.into_iter()
+        .map(|dir| dir.join(relative))
+        .find(|path| path.is_file())
+}
+
+fn xdg_dirs(var: &str, default: &str) -> impl Iterator<Item = PathBuf> {
+    let value = std::env::var(var)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_owned());
+    value
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
 pub fn applications_dir(home: &str) -> PathBuf {
     xdg_data_home(home).join("applications")
 }
@@ -389,27 +445,25 @@ pub fn probe_tool(
 
 /// Probes Linux systemd user units, desktop entry, icon, and linger state.
 pub fn probe_systemd(home: &str, running_exe: &Path) -> SystemdProbe {
-    let unit_dir = systemd_user_dir(home);
-    let service_path = unit_dir.join("sietch.service");
-    let socket_path = unit_dir.join("sietch.socket");
-    let service_installed = service_path.is_file();
-    let socket_installed = socket_path.is_file();
-    let unit_exec_start = std::fs::read_to_string(&service_path)
-        .ok()
+    let service_path = find_user_unit(home, "sietch.service");
+    let service_installed = service_path.is_some();
+    let socket_installed = find_user_unit(home, "sietch.socket").is_some();
+    let unit_exec_start = service_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| parse_unit_exec_start(&text));
     let exec_start_matches = unit_exec_start
         .as_deref()
         .map(|exec| paths_match(exec, running_exe));
 
-    let desktop_path = applications_dir(home).join("sietch.desktop");
-    let desktop_installed = desktop_path.is_file();
-    let desktop_exec = std::fs::read_to_string(&desktop_path)
-        .ok()
+    let desktop_path = find_data_file(home, "applications/sietch.desktop");
+    let desktop_installed = desktop_path.is_some();
+    let desktop_exec = desktop_path
+        .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| parse_desktop_exec(&text));
     let desktop_matches = desktop_exec
         .as_deref()
         .map(|exec| paths_match(exec, running_exe));
-    let icon_installed = icons_dir(home).join("sietch.svg").is_file();
+    let icon_installed = find_data_file(home, "icons/hicolor/scalable/apps/sietch.svg").is_some();
 
     #[cfg(not(target_os = "linux"))]
     {
@@ -657,6 +711,36 @@ fn non_empty_trimmed(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_units_are_looked_for_where_systemd_looks() {
+        let dirs = user_unit_dirs("/home/alice");
+        assert_eq!(dirs.first(), Some(&systemd_user_dir("/home/alice")));
+        // NixOS's units, and a distribution package's.
+        let position = |dir: &str| dirs.iter().position(|d| d == Path::new(dir));
+        assert!(position("/etc/systemd/user").is_some());
+        assert!(position("/etc/systemd/user") < position("/usr/lib/systemd/user"));
+    }
+
+    #[test]
+    fn the_earliest_folder_holding_a_file_wins() {
+        let temp = tempfile::tempdir().unwrap();
+        let [user, system, missing] = ["user", "system", "missing"].map(|d| temp.path().join(d));
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(system.join("sietch.service"), "").unwrap();
+        let dirs = || [missing.clone(), user.clone(), system.clone()];
+        assert_eq!(
+            first_file(dirs(), "sietch.service"),
+            Some(system.join("sietch.service"))
+        );
+        std::fs::write(user.join("sietch.service"), "").unwrap();
+        assert_eq!(
+            first_file(dirs(), "sietch.service"),
+            Some(user.join("sietch.service"))
+        );
+        assert_eq!(first_file(dirs(), "sietch.socket"), None);
+    }
 
     #[test]
     fn parses_exec_start_plain_and_quoted() {

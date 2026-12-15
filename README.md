@@ -27,6 +27,8 @@ where sietch is heading.
 - **[just](https://github.com/casey/just)** to run the recipes below:
   `cargo install just`, or your package manager's `just`.
 
+With Nix, `nix develop` gives you all of these.
+
 Run `just` on its own to list the recipes.
 
 ## Try it without touching your setup
@@ -74,6 +76,9 @@ just sietch status
 `just reset` deletes the sandbox, its backups included.
 
 ## Install it for real
+
+On NixOS or with home-manager, use the flake's module instead of the steps
+below: see [docs/nix.md](docs/nix.md).
 
 `just install` does three things:
 - builds an optimized `sietch`;

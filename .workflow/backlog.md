@@ -21,7 +21,7 @@
 ## B-0008: Home lab packaging and append-only gateway
 
 - Status: Ready for Shape
-- Value: Provides a Nix flake, NixOS module, system service, and an append-only backup gateway on an always-on home server for ransomware-resistant local backups.
+- Value: Provides a system service and an append-only backup gateway on an always-on home server for ransomware-resistant local backups. The Nix flake and NixOS and home-manager modules for the per-user daemon are done ([ADR-0019](decisions/adr/0019-nix-flake.md)); the gateway's NixOS module comes with it.
 - Direction: [Direction](direction.md#platforms-items-and-future-reach)
 
 ## B-0009: Additional storage and notification plugins
