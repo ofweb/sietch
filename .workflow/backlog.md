@@ -41,3 +41,27 @@
 - Status: Needs Direction
 - Value: Pulls photos from services such as iCloud Photos and Google Takeout into local folders so rules back them up and share them across the household.
 - Direction: [Direction](direction.md#open-questions)
+
+## B-0012: Recovery after reinstall
+
+- Status: Ready for Shape
+- Value: Verifies off-device access and restores selected data into a safe new location.
+- Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#recovery-after-a-reinstall)
+
+## B-0013: Plan overview and local file browser
+
+- Status: Ready for Shape
+- Value: Finds a backup by app or path, explains selection with accessible row colours and keeps copy status separate.
+- Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#browse-the-local-files)
+
+## B-0014: Local changes and one-off backups
+
+- Status: Ready for Shape
+- Value: Shows changes since a comparable copy and offers to rescan returning removable sources.
+- Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#local-changes-and-one-off-copies)
+
+## B-0015: Shared defaults and agent guidance
+
+- Status: Ready for Shape
+- Value: Makes human and AI edits reviewable across plans without silently changing rule outcomes.
+- Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#human-and-ai-review)

@@ -24,6 +24,10 @@ A technically capable user moves cleanly from downloading `sietch` to a verified
 
 Linux comes first, with macOS and Windows following through platform services, native keychains, and portable paths. Registered [items](context.md#item) let scripts and people push numbered [versions](context.md#version) on demand with hooks and pinning. Later capabilities include a Tailscale live link between online devices, Nix and home-lab append-only gateway support, phone upload and web access, more storage and notification plugins, and photo ingest.
 
+## Choosing backups and recovering a computer
+
+People should be able to see which files a backup selects, what changed locally and which versions they can recover. [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md) describes the proposed file browser, independent plans, one-off copies and recovery after a reinstall.
+
 ## Boundaries and tensions
 
 - **No two-way file sync:** every file has one home device where it changes; received copies are read-only, avoiding merge conflicts by design.
