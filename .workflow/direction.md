@@ -2,7 +2,7 @@
 
 ## Goal
 
-Sietch keeps a household's computers backed up off-site in an open format and lets any paired computer browse, compare, receive, and restore every device's files and history without a central server. One technically capable person sets sietch up; everyone else benefits without thinking about backups.
+Sietch keeps a household's computers backed up off-site in an open format and lets any paired computer browse, compare, receive, and restore every device's files and history without a central server. Open Sietch on the laptop or the NUC to see the same household, find a document without knowing where it lives and fully manage either machine.
 
 ## Intended end state
 
@@ -11,6 +11,10 @@ Sietch keeps a household's computers backed up off-site in an open format and le
 Every computer runs sietch and chooses what it backs up with ordered [rules](context.md#rule) that route files to [plans](context.md#plan). Each plan backs up to one [destination](context.md#destination) on a schedule with retention and [cleanup](context.md#cleanup). Each device owns its own restic-format repository in every destination so plain `restic` can always verify and restore the data.
 
 After every run, each device publishes signed, encrypted [records](context.md#record) beside its backups. Every paired computer reads every other device's records into a local [catalog](context.md#catalog), so any computer shows every device's files, versions, changes, and health even when the others are offline. Computers can also pull read-only [copies](context.md#copy) of another device's backed-up files through [receive](context.md#receive) rules or one-off copies without two-way sync conflicts.
+
+### One household across devices
+
+Overview and My files start with **All devices**. [Household management and virtual collections](direction/household.md) describes live administration in both directions over Tailscale, last-known status when computers go offline, and a single Documents folder that preserves each file's origins and history.
 
 ### Safety and recovery
 
@@ -22,7 +26,7 @@ A technically capable user moves cleanly from downloading `sietch` to a verified
 
 ### Platforms, items, and future reach
 
-Linux comes first, with macOS and Windows following through platform services, native keychains, and portable paths. Registered [items](context.md#item) let scripts and people push numbered [versions](context.md#version) on demand with hooks and pinning. Later capabilities include a Tailscale live link between online devices, Nix and home-lab append-only gateway support, phone upload and web access, more storage and notification plugins, and photo ingest.
+Linux comes first, with macOS and Windows following through platform services, native keychains, and portable paths. Registered [items](context.md#item) let scripts and people push numbered [versions](context.md#version) on demand with hooks and pinning. Later capabilities include Nix and home-lab append-only gateway support, phone upload and web access, more storage and notification plugins, and photo ingest.
 
 ## Choosing backups and recovering a computer
 
@@ -31,7 +35,7 @@ People should be able to see which files a backup selects, what changed locally 
 ## Boundaries and tensions
 
 - **No two-way file sync:** every file has one home device where it changes; received copies are read-only, avoiding merge conflicts by design.
-- **No central server or user accounts:** paired devices trust each other through peer lists and sealed read keys; anyone in one setup sees all of its files. Separate privacy boundaries use separate setups.
+- **One owner, no central server.** Tailscale authenticates live remote access. Anyone allowed to reach the management service has full control. Sietch adds no accounts, roles or live pairing step. Peer lists and sealed read keys still protect the backup catalog. Local backups and recovery work without a tailnet.
 - **Open format and no lock-in:** backups stay readable by plain `restic`; sietch will not ship a shared Google OAuth client ([PDR-0001](decisions/pdr/0001-user-owned-google-oauth-client.md)).
 - **UI first, full CLI parity:** the web UI and CLI share one daemon protocol, and no UI screen uses drag-and-drop.
 - **Character vs. ornament:** the web UI looks like a control-room console, but decoration appears only where it shows state ([PDR-0003](decisions/pdr/0003-console-look.md)).

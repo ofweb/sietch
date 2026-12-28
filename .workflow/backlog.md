@@ -12,11 +12,11 @@
 - Value: Lets users and scripts register namespaces and items, push numbered versions with labels, notes, hooks, and pinning, and wait until versions reach every destination.
 - Direction: [Direction](direction.md#platforms-items-and-future-reach)
 
-## B-0007: Tailscale live link between online devices
+## B-0007: Tailscale discovery and full remote administration
 
-- Status: Needs Direction
-- Value: Adds live progress, remote commands, and fast direct LAN copies when paired devices are online together, without requiring Tailscale for normal operation.
-- Direction: [Direction](direction.md#open-questions)
+- Status: Ready for Shape
+- Value: Lets the laptop and NUC discover and fully manage each other through the same UI and CLI. Tailscale alone controls live remote access. Backups and recovery remain independent.
+- Direction: [Connect and manage devices](direction/household.md#connect-and-manage-devices)
 
 ## B-0008: Home lab packaging and append-only gateway
 
@@ -48,10 +48,10 @@
 - Value: Verifies off-device access and restores selected data into a safe new location.
 - Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#recovery-after-a-reinstall)
 
-## B-0013: Plan overview and local file browser
+## B-0013: Plan overview and file browser on the selected device
 
 - Status: Ready for Shape
-- Value: Finds a backup by app or path, explains selection with accessible row colours and keeps copy status separate.
+- Value: Finds a backup by app or path across devices, explains selection with accessible row colours and keeps copy status separate.
 - Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#browse-the-local-files)
 
 ## B-0014: Local changes and one-off backups
@@ -65,3 +65,21 @@
 - Status: Ready for Shape
 - Value: Makes human and AI edits reviewable across plans without silently changing rule outcomes.
 - Direction: [Choosing backups and recovering a computer](direction/backup-selection-and-recovery.md#human-and-ai-review)
+
+## B-0016: Household overview and activity
+
+- Status: Ready for Shape
+- Value: Shows every backup, problem and transfer from any computer. Combines catalog history with live updates from B-0007 and makes stale or unknown status explicit.
+- Direction: [See the whole household](direction/household.md#see-the-whole-household)
+
+## B-0017: Virtual collections and file variants
+
+- Status: Ready for Shape
+- Value: Combines folders across devices in My files, preserving each source path and history. Groups verified identical copies and exposes different or unverified variants.
+- Direction: [Organise My files](direction/household.md#organise-my-files)
+
+## B-0018: Open, keep and restore files anywhere
+
+- Status: Ready for Shape
+- Value: Retrieves a chosen version locally, over Tailscale or from backup storage. Supports direct transfers, maintained read-only copies and independent restores to another computer.
+- Direction: [Access a version anywhere](direction/household.md#access-a-version-anywhere)

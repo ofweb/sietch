@@ -31,7 +31,9 @@ split Silt into its own plan after reviewing affected paths. Keep older
 copies discoverable under Settings. Once separate, **Back up Silt now**
 must leave the Settings schedule and last success alone.
 
-Default to this computer. Label remote status with device, last contact and
+Default to [All devices](household.md#see-the-whole-household). Choose the
+source computer before creating a backup or editing rules. Label each
+remote backup with its device, last contact and
 available actions. Show problems, changes and active transfers above a compact
 list of backups. Keep queued reasons, progress, failure and retry close to
 the action. Counts and filters must cover the same devices. Let people
@@ -44,8 +46,8 @@ Keep activity, destinations, devices and advanced configuration accessible.
 
 ## Browse the local files
 
-Make a file browser the main way to review and edit selections. Switch between
-**This plan** and **This computer**. In the computer view list every plan
+Review and edit selections on the named source computer, even when managing
+it remotely. Switch between **This plan** and **All plans on this device**. In the computer view list every plan
 selecting the path. Keep local browsing distinct from browsing saved versions.
 
 Use a subtle background across each row. Pair it with a text label and icon
@@ -108,7 +110,8 @@ and joining a household. Identify the source device, destination and recovery
 point. Select plans, folders or individual versions. Show the actual date
 per plan when a group spans several runs.
 
-Default to a new folder. Also allow original paths or a mapping from old to
+Choose the [target computer](household.md#access-a-version-anywhere) independently
+of the source and the computer running the UI. Default to a new folder. Also allow original paths or a mapping from old to
 new locations. Preview final paths, conflicts, download size and required
 space. Require explicit overwrite choices and report skipped or failed files.
 Let people check the recovered files before enabling new schedules.
