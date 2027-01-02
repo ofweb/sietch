@@ -56,8 +56,7 @@ layers of crates ([ADR-0001](.workflow/decisions/adr/0001-one-binary-and-crate-l
 - **No dragging anywhere in the UI.** Order in both the Queue and Rules is
   changed with move up/down arrows and a position menu.
 - **One protocol, full CLI parity.** Every API request in `sietch-proto` has a
-  CLI command (enforced by tests) and TypeScript types are generated, never
-  hand-copied.
+  CLI command (enforced by tests). Rune uses the Rust protocol types directly.
 - **Keep docs current.** Keep `.workflow/` current when direction, backlog,
   feature behaviour, terms, or decisions change (PDRs in
   `.workflow/decisions/pdr/`, ADRs in `.workflow/decisions/adr/`). When rules

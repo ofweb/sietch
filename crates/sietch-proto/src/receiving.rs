@@ -7,7 +7,6 @@ use crate::{Failure, Unreadable};
 
 /// Why a copy couldn't go in its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum InTheWayReason {
     /// A file a receive didn't put there.
@@ -18,7 +17,6 @@ pub enum InTheWayReason {
 
 /// A file that keeps a copy out of its place: it is left alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InTheWay {
     pub path: String,
     pub why: InTheWayReason,
@@ -26,7 +24,6 @@ pub struct InTheWay {
 
 /// What a receive job did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReceiveSummary {
     pub receive: String,
     pub from: DeviceId,
@@ -49,7 +46,6 @@ pub struct ReceiveSummary {
 
 /// A receive and how its copies are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReceiveView {
     pub name: String,
     pub from: DeviceId,
@@ -72,7 +68,6 @@ pub struct ReceiveView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ReceivesView {
     pub now: UnixTime,
     pub receives: Vec<ReceiveView>,

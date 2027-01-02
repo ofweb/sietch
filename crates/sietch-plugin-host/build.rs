@@ -25,6 +25,26 @@ fn main() {
     let plugins_manifest = plugins_dir.join("Cargo.toml");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
+    println!("cargo:rerun-if-env-changed=SIETCH_PREBUILT_PLUGINS_DIR");
+    if let Ok(prebuilt) = env::var("SIETCH_PREBUILT_PLUGINS_DIR")
+        && !prebuilt.is_empty()
+    {
+        let prebuilt_dir = PathBuf::from(prebuilt);
+        for &(_, short) in SHIPPED {
+            let src = prebuilt_dir.join(format!("{short}.wasm"));
+            println!("cargo:rerun-if-changed={}", src.display());
+            let dest = out_dir.join(format!("{short}.wasm"));
+            fs::copy(&src, &dest).unwrap_or_else(|err| {
+                panic!(
+                    "failed to copy prebuilt plugin `{short}` from `{}` to `{}`: {err}",
+                    src.display(),
+                    dest.display()
+                )
+            });
+        }
+        return;
+    }
+
     // Rerun when any shipped plugin source or shared ABI changes.
     println!("cargo:rerun-if-changed={}", plugins_manifest.display());
     println!(

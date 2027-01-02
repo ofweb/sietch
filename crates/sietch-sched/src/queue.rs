@@ -8,7 +8,6 @@ use crate::Unmet;
 
 /// What a job does.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JobKind {
     /// Back up a plan.
@@ -90,7 +89,6 @@ impl JobKind {
 
 /// A job in the queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Job {
     pub id: JobId,
     pub kind: JobKind,
@@ -113,7 +111,6 @@ impl Job {
 
 /// Where to move a waiting job. Jobs move within their priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Move {
     Up,
@@ -143,7 +140,6 @@ pub enum Cancelled {
 
 /// Why a waiting job hasn't started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Blocked {
     Paused,

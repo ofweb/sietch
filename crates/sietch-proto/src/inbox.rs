@@ -11,7 +11,6 @@ use crate::{Failure, InTheWay, Unreadable};
 
 /// What an alert is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum AlertKind {
     /// A plan's runs fail; the subject is the plan.
@@ -45,7 +44,6 @@ impl AlertKind {
 /// than repeated, until it's resolved. One that comes back after that
 /// starts again from its new first time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Alert {
     pub device: DeviceId,
     pub kind: AlertKind,
@@ -61,7 +59,6 @@ pub struct Alert {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InboxView {
     pub now: UnixTime,
     /// The device answering: only it can release its held runs.
@@ -72,7 +69,6 @@ pub struct InboxView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InboxItem {
     /// This device's config can't be read.

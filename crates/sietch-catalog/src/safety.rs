@@ -9,7 +9,6 @@ use crate::Counts;
 /// When a run is held: at least `share` percent of the files the plan had
 /// changed or went, and at least `files` of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HoldRule {
     pub share: u8,
     pub files: u64,
@@ -28,7 +27,6 @@ impl Default for HoldRule {
 /// and went. Files that couldn't be read went from the snapshot, so they
 /// count as gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Hold {
     pub changed: u64,
     pub removed: u64,

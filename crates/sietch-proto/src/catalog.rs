@@ -9,7 +9,6 @@ use crate::Failure;
 
 /// A path as a plan's latest run holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CatalogEntry {
     pub plan: PlanId,
     /// Where the run that backed this version up went.
@@ -27,7 +26,6 @@ pub struct CatalogEntry {
 /// One version of a path: what it was, and from which run until which run
 /// it was current.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileVersion {
     pub plan: PlanId,
     pub path: String,
@@ -52,7 +50,6 @@ pub struct FileVersion {
 
 /// One run of a plan, as the catalog has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RunView {
     /// The run's number: each device's runs count up from 1, across its
     /// plans.
@@ -77,7 +74,6 @@ pub struct RunView {
 
 /// Why a run is held, and whether it was released.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HeldRun {
     #[serde(flatten)]
     pub hold: sietch_catalog::Hold,
@@ -88,7 +84,6 @@ pub struct HeldRun {
 
 /// How a path differs between two runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Difference {
     Added,
@@ -98,7 +93,6 @@ pub enum Difference {
 
 /// A path that differs between two runs: the version each had.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FileDifference {
     pub path: String,
     pub difference: Difference,
@@ -110,7 +104,6 @@ pub struct FileDifference {
 
 /// Two runs of a plan compared below a path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Comparison {
     pub device: DeviceId,
     pub path: String,
@@ -122,7 +115,6 @@ pub struct Comparison {
 
 /// What `sync` did with one destination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DestinationSync {
     pub destination: DestinationId,
     /// This device's records written to it.
@@ -138,7 +130,6 @@ pub struct DestinationSync {
 
 /// What `sync` did with one device's records in one destination.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DeviceSync {
     pub device: DeviceId,
     /// The last record applied, after the sync.

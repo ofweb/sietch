@@ -4,6 +4,9 @@ Sietch reads `~/.config/sietch/sietch.toml` and any `conf.d/*.toml` files
 beside it (`--config <dir>` or `SIETCH_CONFIG_DIR` to point elsewhere).
 Programmatic edits go through `toml_edit` so your comments and layout survive.
 
+Omit `retention` to keep all snapshots. If you set it, at least one count
+must be above zero. A held run protects earlier snapshots until you release it.
+
 For rules and matchers, see [docs/rules.md](rules.md). For Google Drive, see
 [docs/google-drive.md](google-drive.md). For project terms, see
 [.workflow/context.md](../.workflow/context.md).

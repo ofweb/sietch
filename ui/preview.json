@@ -1,0 +1,11 @@
+{
+  "local": true, "dark": false,
+  "status": {
+    "device": "laptop", "now": 1767571200, "paused": false, "conditions": {},
+    "plans": [
+      {"plan":"documents","destination":"home","schedule":"daily 03:00","failures":0,"last_success":1767312000,"next":{"kind":"at","at":1767582000}},
+      {"plan":"videos","destination":"archive","schedule":"weekly","failures":0,"next":{"kind":"now"}},
+      {"plan":"photos","destination":"usb","schedule":"daily","failures":1,"last_error":{"message":"Drive disconnected"},"next":{"kind":"now"}}
+    ]
+  }
+}

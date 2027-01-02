@@ -235,6 +235,7 @@ impl<'e> Walker<'e> {
         let visit = SelectVisit { plan };
         let found: Vec<(&String, Result<Found, std::io::Error>)> = roots
             .par_iter()
+            .filter(|root| self.engine().could_route_to(root, plan))
             .map(|root| (root, self.walk_root(root, &visit)))
             .collect();
         let mut selection = Selection::default();
@@ -299,9 +300,18 @@ impl<'e> Walker<'e> {
                     continue;
                 }
             };
-            // Names that aren't UTF-8 are shown and matched with U+FFFD in
-            // place of the bad bytes.
-            let child = child_path(path, &entry.file_name().to_string_lossy());
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                // A lossy name could select a different file on disk.
+                children.push(visit.unreadable(
+                    &child_path(path, &format!("{name:?}")),
+                    FileKind::File,
+                    outcome,
+                    "file name is not valid UTF-8".to_owned(),
+                ));
+                continue;
+            };
+            let child = child_path(path, name);
             match entry.metadata() {
                 Ok(meta) if meta.is_dir() => dirs.push((child, meta)),
                 Ok(meta) => {

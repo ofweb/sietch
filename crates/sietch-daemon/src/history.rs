@@ -96,6 +96,10 @@ pub fn save(
     if writes.is_empty() {
         return Ok(None);
     }
+    // Check the whole batch before recording history or changing any files.
+    for (name, _) in &writes {
+        config::check_writable(&dir.join(name))?;
+    }
     let change = ConfigChange {
         id: ids(dir).last().map_or(1, |last| last + 1),
         at: now,
@@ -175,4 +179,42 @@ pub fn after(current: &BTreeMap<String, String>, writes: &[Write]) -> BTreeMap<S
         };
     }
     files
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_config_blocks_the_whole_edit_before_history_is_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::create_dir(dir.join("conf.d")).unwrap();
+        fs::write(dir.join(settings::MAIN), "# original").unwrap();
+        let source = dir.join("declarative");
+        fs::write(&source, "# managed").unwrap();
+        let name = "conf.d/nixos.toml";
+        std::os::unix::fs::symlink(&source, dir.join(name)).unwrap();
+        for change in [Some("# edit".to_owned()), None] {
+            let writes = vec![
+                (settings::MAIN.into(), Some("# changed".into())),
+                (name.into(), change),
+            ];
+            let error = save(
+                dir,
+                "/home/user",
+                writes,
+                "edit".into(),
+                UnixTime::from_secs(1),
+            )
+            .unwrap_err();
+            assert!(error.message.contains(name));
+            assert!(dir.join(name).is_symlink());
+            assert_eq!(
+                fs::read_to_string(dir.join(settings::MAIN)).unwrap(),
+                "# original"
+            );
+            assert!(list(dir).unwrap().is_empty());
+        }
+    }
 }

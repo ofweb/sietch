@@ -1,6 +1,8 @@
 //! Cleanup: removing the snapshots a plan's retention doesn't keep, then the
 //! data only they used.
 
+use std::collections::HashSet;
+
 use rustic_core::{KeepOptions, PruneOptions};
 use sietch_proto::CleanupSummary;
 use sietch_types::{ByteSize, PlanId, Retention, UnixTime};
@@ -28,8 +30,8 @@ impl Repo {
     /// used is marked, and data marked a day ago deleted: rustic's
     /// two-phase prune, safe while other devices back up (ADR 0005).
     ///
-    /// Every snapshot from before `held_since`, when the plan's earliest
-    /// held run started, stays whatever the retention says (ADR 0017).
+    /// During a hold, keep every snapshot outside `since_hold`, including
+    /// snapshots missing from the catalog (ADR 0017).
     pub fn cleanup(
         self,
         plan: &PlanId,
@@ -37,9 +39,9 @@ impl Repo {
         retention: &Retention,
         now: UnixTime,
         dry_run: bool,
-        held_since: Option<UnixTime>,
+        since_hold: Option<&HashSet<String>>,
     ) -> Result<CleanupSummary, RepoError> {
-        if retention == &Retention::default() {
+        if retention.keeps_nothing() {
             return Err(RepoError::KeepsNothing);
         }
         let now = crate::backup::time_of(now)?;
@@ -66,7 +68,7 @@ impl Repo {
             let snapshot = info(&judged.snapshot);
             if judged.keep {
                 summary.kept.push(snapshot);
-            } else if held_since.is_some_and(|since| snapshot.time < since) {
+            } else if since_hold.is_some_and(|ids| !ids.contains(&snapshot.id)) {
                 summary.held.push(snapshot);
             } else {
                 remove.push(judged.snapshot.id);
@@ -211,10 +213,17 @@ mod tests {
 
         // A held run five days ago keeps everything before it.
         let since = UnixTime::from_secs(NOON - 5 * DAY);
+        let since_hold = dry
+            .kept
+            .iter()
+            .chain(&dry.removed)
+            .filter(|snap| snap.time >= since)
+            .map(|snap| snap.id.clone())
+            .collect();
         let held = dest
             .open("pw")
             .unwrap()
-            .cleanup(&plan, "laptop", &retention, now, true, Some(since))
+            .cleanup(&plan, "laptop", &retention, now, true, Some(&since_hold))
             .unwrap();
         assert_eq!(kept_times(&held), expected);
         let before = times.iter().filter(|&&t| t < since.as_secs()).count();
@@ -266,7 +275,10 @@ mod tests {
             .cleanup(
                 &PlanId::new("docs").unwrap(),
                 "laptop",
-                &Retention::default(),
+                &Retention {
+                    last: Some(0),
+                    ..Retention::default()
+                },
                 UnixTime::from_secs(NOON),
                 false,
                 None,

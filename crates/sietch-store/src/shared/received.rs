@@ -2,7 +2,7 @@
 //! and the copies this device holds and how each receive went. The copies
 //! and statuses are this device's alone and never published.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, params};
 use sietch_catalog::{Current, Held, Listed};
@@ -75,8 +75,13 @@ impl Shared {
 
     /// The copies `receive` holds.
     pub fn copies(&self, receive: &str) -> Result<Vec<Held>, SharedError> {
+        self.tracked_copies(Some(receive))
+    }
+
+    /// All tracked copies for backup, or those of one receive.
+    pub fn tracked_copies(&self, receive: Option<&str>) -> Result<Vec<Held>, SharedError> {
         let mut stmt = self.conn.prepare(
-            "SELECT target, source, size, mtime FROM received WHERE receive = ?1 ORDER BY target",
+            "SELECT target, source, size, mtime, sha256 FROM received WHERE ?1 IS NULL OR receive = ?1 ORDER BY target",
         )?;
         let rows = stmt
             .query_map([receive], |row| {
@@ -85,18 +90,10 @@ impl Shared {
                     source: row.get(1)?,
                     size: from_sql_u64(row.get(2)?),
                     mtime: time(row.get(3)?),
+                    sha256: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// Where every copy is: what this device's own backups leave out.
-    pub fn copy_targets(&self) -> Result<HashSet<String>, SharedError> {
-        let mut stmt = self.conn.prepare("SELECT target FROM received")?;
-        let rows = stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<HashSet<String>, _>>()?;
         Ok(rows)
     }
 
@@ -141,8 +138,8 @@ impl Shared {
         copy: &Held,
     ) -> Result<(), SharedError> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO received (target, receive, device, source, size, mtime)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO received (target, receive, device, source, size, mtime, sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 copy.target,
                 receive,
@@ -150,6 +147,7 @@ impl Shared {
                 copy.source,
                 sql_u64(copy.size),
                 copy.mtime.map(UnixTime::as_secs),
+                copy.sha256,
             ],
         )?;
         Ok(())
@@ -243,6 +241,7 @@ mod tests {
 
     fn held(name: &str, size: u64) -> Held {
         Held {
+            sha256: Some([1; 32]),
             target: format!("/home/u/Photos/{name}"),
             source: format!("/home/d/Photos/{name}"),
             size,
@@ -271,11 +270,9 @@ mod tests {
             shared.copy_counts().unwrap()["photos"],
             (2, ByteSize::from_bytes(8))
         );
-        assert!(
-            shared
-                .copy_targets()
-                .unwrap()
-                .contains("/home/u/Photos/a.jpg")
+        assert_eq!(
+            shared.tracked_copies(None).unwrap(),
+            shared.copies("photos").unwrap()
         );
         shared.forget_copy("/home/u/Photos/a.jpg").unwrap();
         assert_eq!(

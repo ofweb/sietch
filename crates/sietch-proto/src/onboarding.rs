@@ -9,7 +9,6 @@ use crate::{DebugEntry, WireSecret};
 
 /// How `Request::DestSet` updates a destination's repository password reference.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "mode", content = "reference", rename_all = "snake_case")]
 pub enum PasswordChange {
     #[default]
@@ -20,7 +19,6 @@ pub enum PasswordChange {
 
 /// Action for `Request::DestSignIn`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SignInAction {
     /// Starts a loopback `127.0.0.1` OAuth sign-in session in the daemon.
@@ -40,7 +38,6 @@ pub enum SignInAction {
 
 /// Status of an in-flow Google OAuth sign-in session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SignInStatusView {
     Started {
@@ -73,7 +70,6 @@ pub enum SignInStatusView {
 /// onboarding: generated repository passwords, OAuth refresh tokens, or
 /// imported client secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PendingSecretAction {
     /// Generates a strong random password held in memory.
@@ -97,7 +93,6 @@ pub enum PendingSecretAction {
 
 /// Answer for `Request::PendingSecret`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum PendingSecretResult {
     Staged {
@@ -132,7 +127,6 @@ pub enum PendingSecretResult {
 
 /// Safety classification of a secret shown in the `/setup` Recovery summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum RecoveryTier {
     /// Kept in an off-machine password manager (`op://`, etc.).
@@ -148,7 +142,6 @@ pub enum RecoveryTier {
 
 /// Where a recovery-relevant secret originates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "kind", content = "reference", rename_all = "snake_case")]
 pub enum RecoverySource {
     /// Derived from this computer's local `device.key` (can be copied via `Request::DestPassword`).
@@ -158,7 +151,6 @@ pub enum RecoverySource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RecoveryItem {
     pub label: String,
     pub provider: String,
@@ -171,7 +163,6 @@ pub struct RecoveryItem {
 
 /// Summary of where recovery-critical secrets and machine-local logins live.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RecoverySummaryView {
     pub device: DeviceId,
     pub items: Vec<RecoveryItem>,
@@ -179,7 +170,6 @@ pub struct RecoverySummaryView {
 
 /// Secret reference inspection for one field in a Join invite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InviteSecretCheck {
     pub destination: DestinationId,
     pub field: String,
@@ -195,7 +185,6 @@ pub struct InviteSecretCheck {
 
 /// Summary of one destination in a Join invite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InviteDestinationView {
     pub name: DestinationId,
     pub plugin: PluginId,
@@ -204,7 +193,6 @@ pub struct InviteDestinationView {
 
 /// Secret-aware preview of an invite before joining (`Request::JoinInspect`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct JoinInspectView {
     pub device: DeviceId,
     pub from: DeviceId,

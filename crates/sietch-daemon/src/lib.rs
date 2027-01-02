@@ -24,7 +24,7 @@ mod web;
 mod work;
 mod worker;
 
-pub use config::{load, read_sources};
+pub use config::{load, read_sources, write_atomic};
 pub use core::{Core, CoreMsg, CoreSender, Replier};
 pub use device::{KEY_FILE, device_id, device_key};
 pub use host::{Host, SystemHost, TestHost};

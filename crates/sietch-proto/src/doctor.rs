@@ -11,7 +11,6 @@ use crate::Failure;
 /// Redacted system health report returned by `Request::Doctor` (and built
 /// locally by `sietch doctor` when the daemon is unreachable).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DoctorView {
     pub checked_at: UnixTime,
     pub binary_path: String,
@@ -27,7 +26,6 @@ pub struct DoctorView {
 
 /// Whether the daemon answered on its socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DaemonHealth {
     Reachable {
@@ -43,7 +41,6 @@ pub enum DaemonHealth {
 
 /// Domain state of a systemd user unit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "state", content = "detail", rename_all = "kebab-case")]
 pub enum UnitState {
     Active,
@@ -76,7 +73,6 @@ impl fmt::Display for UnitState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SystemdHealth {
     /// Whether `systemctl --user` is available on this host.
     pub available: bool,
@@ -101,7 +97,6 @@ pub struct SystemdHealth {
 
 /// State of this computer's configuration files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ConfigHealth {
     Unconfigured {
@@ -129,7 +124,6 @@ impl ConfigHealth {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum CredsStatus {
     Tpm2AndHost,
@@ -138,7 +132,6 @@ pub enum CredsStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CredsHealth {
     pub backend: String,
     pub status: CredsStatus,
@@ -148,7 +141,6 @@ pub struct CredsHealth {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ToolCheck {
     pub name: String,
     pub required: bool,

@@ -9,7 +9,6 @@ use crate::DebugEntry;
 
 /// Live check of a CLI binary required by a plugin manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginPrereqView {
     pub binary: String,
     pub reason: String,
@@ -23,7 +22,6 @@ pub struct PluginPrereqView {
 /// Complete view of one shipped or third-party plugin, its prerequisites,
 /// onboarding fields, and requested vs. granted capabilities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginView {
     pub id: PluginId,
     pub name: String,
@@ -55,14 +53,12 @@ pub struct PluginView {
 
 /// All shipped and installed third-party plugins known to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginsView {
     pub plugins: Vec<PluginView>,
 }
 
 /// Embedded Markdown setup guide for any shipped or third-party plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginGuideView {
     pub plugin: PluginId,
     pub name: String,
@@ -71,7 +67,6 @@ pub struct PluginGuideView {
 
 /// Result of installing, enabling, disabling, or updating a plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginMutationView {
     pub plugin: PluginView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,7 +80,6 @@ pub struct PluginMutationView {
 /// Result of a live plugin test (`sietch plugin test`), including host-captured
 /// redacted diagnostics and any capability denial.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginTestView {
     pub plugin: PluginId,
     pub ok: bool,

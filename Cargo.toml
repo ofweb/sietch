@@ -73,8 +73,6 @@ bytesize = "2.3"
 tiny_http = "0.12"
 # The web UI: HTTP and its event socket.
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-# The web UI's TypeScript types, generated from `sietch-proto`.
-ts-rs = { version = "11.1", features = ["serde-json-impl", "no-serde-warnings"] }
 # Sandboxed WASM plugin runtime (B-0004 / ADR 0008).
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
 

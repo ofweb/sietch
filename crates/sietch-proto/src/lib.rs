@@ -18,8 +18,6 @@ mod receiving;
 mod results;
 mod rules;
 mod secrets;
-#[cfg(feature = "ts")]
-mod typescript;
 mod views;
 
 use serde::{Deserialize, Serialize};
@@ -59,8 +57,6 @@ pub use secrets::{
     DebugEntry, RedactedEnv, SecretHealthStatus, SecretHealthView, SecretProviderView,
     SecretTestOutcome, SecretTestView, SecretsView, VaultView, WireSecret, format_debug_markdown,
 };
-#[cfg(feature = "ts")]
-pub use typescript::typescript;
 pub use views::{
     CheckSummary, DestinationView, Failure, JobResult, JobState, JobView, PlanCleanup, PlanView,
     ProgressView, QueueView, RunSummary, StatusView, Unreadable,
@@ -72,7 +68,6 @@ pub const PROTOCOL: u32 = 1;
 
 /// A request as sent: the protocol version and the request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Envelope {
     pub protocol: u32,
     pub request: Request,
@@ -81,7 +76,6 @@ pub struct Envelope {
 /// Everything a client can ask of the daemon. Every variant has a CLI
 /// command; a test in `sietch-cli` checks it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
     /// Each plan: its last run, its next run and what it waits for. For
@@ -591,7 +585,6 @@ impl Request {
 
 /// What a request gets back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "response", rename_all = "snake_case")]
 pub enum Response {
     Status(StatusView),
@@ -733,7 +726,6 @@ pub enum Response {
 
 /// Something that happened while a request runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The job that does the work: a new one, or the same work already
@@ -754,7 +746,6 @@ pub enum Event {
 
 /// One line from the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Event(Event),

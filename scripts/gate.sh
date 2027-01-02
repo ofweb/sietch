@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the same checks CI runs on every pull request and push to main.
-# Pass --quick to skip the wasm32 build, generated-file checks and the web UI
+# Pass --quick to skip the wasm32 build and the web UI
 # tests. SIETCH_SKIP_WEB=1 skips the web UI (it needs Node 22 and pnpm).
 set -euo pipefail
 
@@ -55,18 +55,19 @@ cargo build --target wasm32-unknown-unknown \
   -p sietch-wasm \
   -p sietch-plugin
 
-step "Generated files up to date"
-# web/src/api.generated.ts is compared with the protocol by
-# crates/sietch-web/tests/api_types.rs, which the tests above ran;
-# SIETCH_UPDATE_GENERATED=1 rewrites it.
-echo "web/src/api.generated.ts: checked by the sietch-web tests."
-
 if [[ "${SIETCH_SKIP_WEB:-}" == "1" ]]; then
   printf '
 Skipping the web UI (SIETCH_SKIP_WEB=1).
 '
 else
-  step "Web UI: typecheck, build and browser tests"
+  step "Rune headless tests"
+  (
+    cd ui
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked
+  )
+  step "Web UI build and browser tests"
   (cd web && pnpm install --frozen-lockfile && pnpm build)
   # The binary embeds web/dist, so it is rebuilt after the UI.
   cargo build -p sietch-cli

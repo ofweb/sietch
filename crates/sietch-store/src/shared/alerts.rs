@@ -3,6 +3,8 @@
 //! this device keeps to itself about them: which it told its person about,
 //! and when it last checked each destination.
 
+use std::collections::HashSet;
+
 use rusqlite::{OptionalExtension, params};
 use sietch_catalog::Hold;
 use sietch_proto::{Alert, AlertKind, Failure};
@@ -145,22 +147,31 @@ impl Shared {
         Ok(rows)
     }
 
-    /// When the earliest of `device`'s held runs of `plan` that aren't
-    /// released started: cleanup keeps every snapshot of the plan from
-    /// before it.
-    pub fn held_since(
+    /// Only snapshots known to be at or after the first open hold are
+    /// eligible for cleanup. Run numbers stay ordered when clocks don't.
+    pub fn snapshots_since_hold(
         &self,
         device: &DeviceId,
         plan: &PlanId,
-    ) -> Result<Option<UnixTime>, SharedError> {
-        let since: Option<i64> = self.conn.query_row(
-            "SELECT MIN(r.started_at) FROM held_run h
-             JOIN run r ON r.device = h.device AND r.run = h.run
-             WHERE h.device = ?1 AND h.plan = ?2 AND h.released_at IS NULL",
+    ) -> Result<Option<HashSet<String>>, SharedError> {
+        let first: Option<i64> = self.conn.query_row(
+            "SELECT MIN(run) FROM held_run
+             WHERE device = ?1 AND plan = ?2 AND released_at IS NULL",
             params![device.as_str(), plan.as_str()],
             |row| row.get(0),
         )?;
-        Ok(time(since))
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let mut stmt = self
+            .conn
+            .prepare("SELECT snapshot FROM run WHERE device = ?1 AND plan = ?2 AND run >= ?3")?;
+        let snapshots = stmt
+            .query_map(params![device.as_str(), plan.as_str(), first], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(Some(snapshots))
     }
 
     /// The alerts this computer told its person about, with when each began.
@@ -328,13 +339,19 @@ mod tests {
         };
         let (number, _) = shared
             .commit(at(110), |w| {
+                let mut earlier = run.clone();
+                earlier.snapshot = "previous".into();
+                w.add_run(&earlier, &sietch_catalog::FileChanges::default())?;
                 let number = w.add_run(&run, &sietch_catalog::FileChanges::default())?;
                 w.hold_run(number, &plan, &hold, at(110))?;
                 Ok(number)
             })
             .unwrap();
         let device = shared.device().clone();
-        assert_eq!(shared.held_since(&device, &plan).unwrap(), Some(at(100)));
+        assert_eq!(
+            shared.snapshots_since_hold(&device, &plan).unwrap(),
+            Some(HashSet::from(["abc".to_owned()]))
+        );
         let view = shared.run(&device, number).unwrap().unwrap();
         assert_eq!(view.held.unwrap().hold, hold);
         assert_eq!(shared.open_alerts().unwrap()[0].kind, AlertKind::RunHeld);
@@ -343,7 +360,7 @@ mod tests {
             .commit(at(200), |w| w.release_run(number, at(200)))
             .unwrap();
         assert!(released);
-        assert_eq!(shared.held_since(&device, &plan).unwrap(), None);
+        assert_eq!(shared.snapshots_since_hold(&device, &plan).unwrap(), None);
         assert!(shared.open_alerts().unwrap().is_empty());
         let view = shared.run(&device, number).unwrap().unwrap();
         assert_eq!(view.held.unwrap().released_at, Some(at(200)));

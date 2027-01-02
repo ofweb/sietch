@@ -225,6 +225,9 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
     // The laptop receives the desk's pictures into its documents, with the
     // desk off.
     let into = laptop.home().join("Documents/From desk");
+    let existing = into.join(".sietch-receiving");
+    fs::create_dir_all(&existing).unwrap();
+    fs::write(existing.join("mine.txt"), "mine").unwrap();
     let source = format!("desk:{}", desk.pictures());
     laptop.sietch(&[
         "receive",
@@ -235,6 +238,12 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
         "photos",
     ]);
     laptop.sietch(&["receive", "run", "photos", "--wait"]);
+    assert_eq!(
+        fs::read_to_string(existing.join("mine.txt")).unwrap(),
+        "mine"
+    );
+    fs::remove_file(existing.join("mine.txt")).unwrap();
+    fs::remove_dir(existing).unwrap();
     assert_eq!(
         files(&into),
         pairs(&[("a.jpg", "a, first"), ("b.jpg", "b"), ("trip/c.jpg", "c")])
@@ -263,12 +272,20 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
     // yet, so only this run looks at it.
     let c = into.join("trip/c.jpg");
     fs::set_permissions(&c, fs::Permissions::from_mode(0o644)).unwrap();
-    fs::write(&c, "c, changed on the laptop").unwrap();
-    laptop.sietch(&["receive", "run", "photos", "--wait"]);
-    assert_eq!(in_the_way(&laptop), pairs(&[("c.jpg", "changed")]));
+    // Keep size and mtime identical to the restored copy.
+    let modified = fs::metadata(&c).unwrap().modified().unwrap();
+    fs::write(&c, "X").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&c)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     laptop.sietch(&["run", "docs", "--wait"]);
     let trip = laptop.json(&["ls", into.join("trip").to_str().unwrap()]);
     assert_eq!(trip.as_array().unwrap().len(), 1, "{trip:#}");
+    laptop.sietch(&["receive", "run", "photos", "--wait"]);
+    assert_eq!(in_the_way(&laptop), pairs(&[("c.jpg", "changed")]));
 
     // The desk changes a picture, deletes one and adds one. Here, a file of
     // the laptop's own is where the new one would go.
@@ -288,7 +305,7 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
         pairs(&[
             ("a.jpg", "a, second and longer"),
             ("d.jpg", "the laptop's own d"),
-            ("trip/c.jpg", "c, changed on the laptop"),
+            ("trip/c.jpg", "X"),
         ])
     );
     assert_eq!(
@@ -307,10 +324,7 @@ fn copies_of_another_device_follow_it_while_it_is_off() {
     // Stopping the receive deletes its copies, and only them.
     // The daemon queues that itself, once the rule is gone.
     laptop.sietch(&["receive", "rm", "photos"]);
-    let left = pairs(&[
-        ("d.jpg", "the laptop's own d"),
-        ("trip/c.jpg", "c, changed on the laptop"),
-    ]);
+    let left = pairs(&[("d.jpg", "the laptop's own d"), ("trip/c.jpg", "X")]);
     let started = std::time::Instant::now();
     while files(&into) != left {
         assert!(

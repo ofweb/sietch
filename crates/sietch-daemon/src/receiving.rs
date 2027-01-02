@@ -3,7 +3,7 @@
 //! with that device off.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use sietch_catalog::{Held, InTheWay, OnDisk, Step, Wanted};
@@ -16,18 +16,34 @@ use sietch_types::{ByteSize, DestinationId, DeviceId, PlanId, UnixTime};
 
 use crate::work::{WorkerInput, open_in, open_shared};
 
-/// Where restored files wait before they are moved into place: inside the
-/// receive's folder, so moving them is a rename.
-const STAGING: &str = ".sietch-receiving";
-
 fn stored(err: sietch_store::SharedError) -> Failure {
     crate::failure("the shared database failed", &err)
 }
 
+fn checksum(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16384];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(hash.finalize().into());
+        }
+        hash.update(&buffer[..n]);
+    }
+}
+
 /// What is at `path` now.
-pub fn on_disk(path: &str) -> OnDisk {
+fn on_disk(path: impl AsRef<Path>) -> OnDisk {
+    let path = path.as_ref();
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => OnDisk::File {
+            sha256: match checksum(path) {
+                Ok(hash) => hash,
+                Err(_) => return OnDisk::Other,
+            },
             size: meta.len(),
             mtime: meta
                 .modified()
@@ -41,19 +57,6 @@ pub fn on_disk(path: &str) -> OnDisk {
         // Inside something that isn't a folder, or unreadable: not ours
         // to touch either way.
         Err(_) => OnDisk::Other,
-    }
-}
-
-/// The copy now at `target`, as it is on disk.
-fn copy_at(target: &str, source: &str) -> Option<Held> {
-    match on_disk(target) {
-        OnDisk::File { size, mtime } => Some(Held {
-            target: target.to_owned(),
-            source: source.to_owned(),
-            size,
-            mtime,
-        }),
-        OnDisk::Missing | OnDisk::Other => None,
     }
 }
 
@@ -102,7 +105,7 @@ fn wanted(shared: &Shared, receive: &Receive, now: UnixTime) -> Result<Vec<Wante
     Ok(newest.into_values().collect())
 }
 
-fn read_only(path: &str) -> std::io::Result<()> {
+fn read_only(path: &Path) -> std::io::Result<()> {
     let mut permissions = std::fs::metadata(path)?.permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(path, permissions)
@@ -183,13 +186,20 @@ impl Doing<'_> {
             fail_all(self, &wants, &error);
             return Ok(());
         }
-        let staging = PathBuf::from(into).join(STAGING);
-        let _ = std::fs::remove_dir_all(&staging);
-        if let Err(err) = std::fs::create_dir_all(&staging) {
-            let error = crate::failure(format!("can't make `{into}`"), &err);
-            fail_all(self, &wants, &error);
-            return Ok(());
-        }
+        // A fresh directory on the target filesystem keeps renames atomic
+        // without claiming any existing files in the receive folder.
+        let staging = match std::fs::create_dir_all(into).and_then(|()| {
+            tempfile::Builder::new()
+                .prefix(".sietch-receiving-")
+                .tempdir_in(into)
+        }) {
+            Ok(dir) => dir,
+            Err(err) => {
+                let error = crate::failure(format!("can't stage copies in `{into}`"), &err);
+                fail_all(self, &wants, &error);
+                return Ok(());
+            }
+        };
         let sources: Vec<String> = wants.iter().map(|w| w.source.clone()).collect();
         let restored =
             open_in(self.input, self.loaded, &destination, Some(self.from)).and_then(|repo| {
@@ -197,7 +207,7 @@ impl Doing<'_> {
                     &run.snapshot,
                     None,
                     &sources,
-                    &staging,
+                    staging.path(),
                     RestoreHow::default(),
                 )
                 .map_err(|err| {
@@ -208,12 +218,24 @@ impl Doing<'_> {
                 })
             });
         if let Err(error) = restored {
-            let _ = std::fs::remove_dir_all(&staging);
             fail_all(self, &wants, &error);
             return Ok(());
         }
         for want in wants {
-            let staged = staging.join(want.source.trim_start_matches('/'));
+            let staged = staging.path().join(want.source.trim_start_matches('/'));
+            let OnDisk::File {
+                size,
+                mtime,
+                sha256,
+            } = on_disk(&staged)
+            else {
+                self.failed(&want.target, "can't verify the restored copy");
+                continue;
+            };
+            if let Err(err) = read_only(&staged) {
+                self.failed(&want.target, format!("can't make it read-only: {err}"));
+                continue;
+            }
             // Something may have appeared there since the plan was made:
             // only a missing file, or the unchanged copy, may be replaced.
             let held = self
@@ -222,13 +244,9 @@ impl Doing<'_> {
                 .map_err(stored)?
                 .into_iter()
                 .find(|c| c.target == want.target);
-            let replaceable = match (on_disk(&want.target), &held) {
-                (OnDisk::Missing, _) => true,
-                (OnDisk::File { size, mtime }, Some(held)) => {
-                    size == held.size && mtime == held.mtime
-                }
-                _ => false,
-            };
+            let disk = on_disk(&want.target);
+            let replaceable =
+                disk == OnDisk::Missing || held.is_some_and(|copy| copy.unchanged(disk));
             if !replaceable {
                 self.in_the_way(&want.target, InTheWayReason::NotOurs);
                 continue;
@@ -242,19 +260,29 @@ impl Doing<'_> {
                 self.failed(&want.target, err.to_string());
                 continue;
             }
-            if let Err(err) = read_only(&want.target) {
-                self.failed(&want.target, format!("can't make it read-only: {err}"));
-            }
-            if let Some(copy) = copy_at(&want.target, &want.source) {
-                self.summary.fetched += 1;
-                self.summary.fetched_bytes =
-                    ByteSize::from_bytes(self.summary.fetched_bytes.as_bytes() + copy.size);
-                self.keep(&copy)?;
-            }
+            self.summary.fetched += 1;
+            self.summary.fetched_bytes =
+                ByteSize::from_bytes(self.summary.fetched_bytes.as_bytes() + size);
+            self.keep(&Held {
+                target: want.target,
+                source: want.source,
+                size,
+                mtime,
+                sha256: Some(sha256),
+            })?;
         }
-        let _ = std::fs::remove_dir_all(&staging);
         Ok(())
     }
+}
+
+/// Check only selected targets. An edited or unverifiable copy belongs in the backup.
+pub fn unchanged_targets(paths: &[String], tracked: Vec<Held>) -> HashSet<String> {
+    let selected: HashSet<_> = paths.iter().collect();
+    tracked
+        .into_iter()
+        .filter(|copy| selected.contains(&copy.target) && copy.unchanged(on_disk(&copy.target)))
+        .map(|copy| copy.target)
+        .collect()
 }
 
 /// Takes the copies out of a backup's `paths`, and the folders in a
@@ -332,17 +360,11 @@ pub fn receive(
     };
     let held = shared.copies(name).map_err(stored)?;
     let mut fetches: BTreeMap<PlanId, Vec<Wanted>> = BTreeMap::new();
-    for step in sietch_catalog::steps(wanted, held, on_disk) {
+    for step in sietch_catalog::steps(wanted, held, |path| on_disk(path)) {
         match step {
             Step::Fetch(want) => fetches.entry(want.plan.clone()).or_default().push(want),
-            Step::Adopt(want) => {
-                if let Some(copy) = copy_at(&want.target, &want.source) {
-                    if let Err(err) = read_only(&want.target) {
-                        doing.failed(&want.target, format!("can't make it read-only: {err}"));
-                    }
-                    doing.keep(&copy)?;
-                    doing.summary.adopted += 1;
-                }
+            Step::Remove(copy) if !copy.unchanged(on_disk(&copy.target)) => {
+                shared.forget_copy(&copy.target).map_err(stored)?;
             }
             Step::Remove(copy) => match std::fs::remove_file(&copy.target) {
                 Ok(()) => {

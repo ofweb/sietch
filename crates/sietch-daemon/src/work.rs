@@ -169,7 +169,7 @@ fn catalog(
         snapshot: summary.backup.snapshot.clone(),
         started_at: input.now,
         finished_at: finished,
-        partial: summary.backup.errors > 0 || !summary.unreadable.is_empty(),
+        partial: summary.is_incomplete(),
     };
     let hold = sietch_catalog::hold(&changes.counts, rule);
     let (number, _) = shared
@@ -203,11 +203,22 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             // Copies other devices' files are already backed up where they
             // come from.
             let copies = open_shared(&input.data_dir, input.device.clone())?
-                .copy_targets()
+                .tracked_copies(None)
                 .map_err(|err| crate::failure("the shared database failed", &err))?;
+            let copies = crate::receiving::unchanged_targets(&selection.paths, copies);
             let intos: Vec<&str> = loaded.receives.iter().map(|r| r.into.as_str()).collect();
             crate::receiving::skip_copies(&mut selection.paths, &copies, &intos);
             if selection.paths.is_empty() {
+                if !selection.unreadable.is_empty() {
+                    return Err(Failure {
+                        message: format!("plan `{plan}` couldn't read any paths to back up"),
+                        causes: selection
+                            .unreadable
+                            .into_iter()
+                            .map(|(path, error)| format!("{path}: {error}"))
+                            .collect(),
+                    });
+                }
                 return Err(Failure::new(format!(
                     "plan `{plan}` selects nothing to back up; `sietch preview --plan {plan}` \
                      shows why"
@@ -261,8 +272,8 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                 ))
             })?;
             // A held run keeps everything before it, until it's released.
-            let held_since = open_shared(&input.data_dir, input.device.clone())?
-                .held_since(&input.device, plan)
+            let since_hold = open_shared(&input.data_dir, input.device.clone())?
+                .snapshots_since_hold(&input.device, plan)
                 .map_err(|err| crate::failure("the shared database failed", &err))?;
             // The repository is this device's own; the host filter keeps a
             // snapshot some other computer wrote into it out of reach.
@@ -273,7 +284,7 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                     &retention,
                     input.now,
                     *dry_run,
-                    held_since,
+                    since_hold.as_ref(),
                 )
                 .map(|cleanup| {
                     JobResult::Cleanup(PlanCleanup {

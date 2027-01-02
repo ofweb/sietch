@@ -11,6 +11,3 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
-
-[dev-dependencies]
-sietch-proto = { workspace = true, features = ["ts"] }

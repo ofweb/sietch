@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 /// The world a plugin implements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum PluginKind {
     Storage,
@@ -30,7 +29,6 @@ impl PluginKind {
 
 /// A single capability requested by a plugin, with the plugin's stated reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CapabilityRequest {
     /// Allowed host pattern (`*.backblazeb2.com`, `127.0.0.1`), binary name
     /// (`op`, `bw`), secret prefix (`op://`, `keychain://1password-*`), or
@@ -43,7 +41,6 @@ pub struct CapabilityRequest {
 /// All capabilities a plugin can request or be granted. Zero capabilities by
 /// default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Capabilities {
     /// Outbound HTTP/HTTPS hosts (`api.backblazeb2.com`, `*.backblazeb2.com`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -64,7 +61,6 @@ pub struct Capabilities {
 
 /// Declarative onboarding field advertised by a plugin manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct FieldSpec {
     pub key: String,
     pub label: String,
@@ -83,7 +79,6 @@ pub struct FieldSpec {
 
 /// External CLI tool prerequisite checked on the daemon's `PATH`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PrereqSpec {
     pub binary: String,
     #[serde(default)]
@@ -94,7 +89,6 @@ pub struct PrereqSpec {
 /// Declarative manifest describing a shipped or third-party WASM plugin
 /// (`plugin.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PluginManifest {
     pub id: String,
     pub name: String,

@@ -202,6 +202,61 @@ fn chain_describes_ancestors_and_missing_paths() {
 }
 
 #[test]
+fn selection_skips_unrelated_roots_but_keeps_separate_routes() {
+    let tree = TempTree::new("routes", &["docs/note", "shared/photo"]);
+    let root = tree.path();
+    let e = engine(
+        &root,
+        r#"
+[[rule]]
+match = "glob:ROOT/docs/**"
+action = "include"
+to = ["drive"]
+[[rule]]
+match = "glob:ROOT/missing/**"
+action = "include"
+to = ["b2"]
+[[rule]]
+match = "glob:ROOT/shared/**"
+action = "include"
+to = ["b2"]
+[[rule]]
+match = "glob:ROOT/shared/photo"
+to_add = ["drive"]
+"#,
+    );
+    let walker = Walker::new(&e, NOW, None);
+    let roots = e.roots().paths;
+    let drive = walker.select(&roots, 0);
+    assert!(drive.unreadable.is_empty());
+    assert!(drive.paths.contains(&format!("{root}/shared/photo")));
+    let b2 = walker.select(&roots, 1);
+    assert_eq!(b2.unreadable[0].0, format!("{root}/missing"));
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_names_are_reported_without_aliasing_a_valid_name() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let tree = TempTree::new("invalid-name", &["bad-\u{fffd}"]);
+    fs::write(
+        tree.0.join(std::ffi::OsStr::from_bytes(b"bad-\xff")),
+        b"other",
+    )
+    .unwrap();
+    let root = tree.path();
+    let e = engine(&root, RULES);
+    let walker = Walker::new(&e, NOW, None);
+    let roots = e.roots().paths;
+    let selection = walker.select(&roots, 0);
+    assert_eq!(selection.paths, [format!("{root}/bad-\u{fffd}")]);
+    assert_eq!(selection.unreadable.len(), 1);
+    assert!(selection.unreadable[0].1.contains("UTF-8"));
+    assert_eq!(walker.preview(&roots).errors, 1);
+}
+
+#[test]
 fn select_lists_exactly_what_goes_to_a_plan() {
     let tree = TempTree::new(
         "select",

@@ -797,10 +797,10 @@ impl Config {
                         "plan `{id}` is already defined in {first}"
                     )));
                 }
-                if plan.retention == Some(Retention::default()) {
+                if plan.retention.is_some_and(|r| r.keeps_nothing()) {
                     problems.push(file_only(format!(
                         "plan `{id}`: the retention keeps nothing; set at least one of last, \
-                         hourly, daily, weekly, monthly or yearly"
+                         hourly, daily, weekly, monthly or yearly above zero"
                     )));
                 }
                 config.plan.insert(id, plan);
@@ -1297,7 +1297,7 @@ action = "exclude"
         let config = Config::from_toml(
             &format!(
                 "{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"daily\"\n\
-                 retention = {{ last = 3, daily = 7 }}\n"
+                 retention = {{ last = 3, daily = 7, weekly = 0 }}\n"
             ),
             HOME,
         )
@@ -1308,23 +1308,26 @@ action = "exclude"
             Some(Retention {
                 last: Some(3),
                 daily: Some(7),
+                weekly: Some(0),
                 ..Retention::default()
             })
         );
 
-        let err = Config::from_toml(
-            &format!(
-                "{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"daily\"\nretention = {{}}\n"
-            ),
-            HOME,
-        )
-        .unwrap_err();
-        assert_eq!(
-            messages(&err),
-            [
-                "sietch.toml:1: plan `daily`: the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly"
-            ]
-        );
+        for policy in ["{}", "{ last = 0 }", "{ daily = 0, monthly = 0 }"] {
+            let err = Config::from_toml(
+                &format!(
+                    "{dest}[plan.daily]\ndestination = \"usb\"\nschedule = \"daily\"\nretention = {policy}\n"
+                ),
+                HOME,
+            )
+            .unwrap_err();
+            assert_eq!(
+                messages(&err),
+                [
+                    "sietch.toml:1: plan `daily`: the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly above zero"
+                ]
+            );
+        }
     }
 
     #[test]

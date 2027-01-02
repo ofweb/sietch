@@ -243,6 +243,8 @@ CREATE TABLE check_status (
     error           TEXT
 );
 ",
+    // Local only. Never infer ownership from a legacy row's size and time.
+    "ALTER TABLE received ADD COLUMN sha256 BLOB;",
 ];
 
 #[derive(Debug, thiserror::Error)]

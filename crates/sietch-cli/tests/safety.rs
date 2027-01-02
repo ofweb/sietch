@@ -252,6 +252,54 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn cleanup_preserves_a_restorable_backup_from_the_same_second_as_a_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let nas = dir.path().join("nas");
+    fs::create_dir(&nas).unwrap();
+    let pings = Pings::start();
+    let laptop = Device::new(dir.path().join("laptop"), &laptop_config(&nas, &pings.url));
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas"]);
+    let originals: Vec<_> = (0..5).map(|n| random_bytes(n, 4096)).collect();
+    for (n, bytes) in originals.iter().enumerate() {
+        fs::write(laptop.document(n), bytes).unwrap();
+    }
+    laptop.sietch(&["run", "docs", "--wait"]);
+    for n in 0..originals.len() {
+        let path = laptop.document(n);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(path).unwrap();
+    }
+    laptop.sietch(&["run", "docs", "--wait"]);
+    let runs = laptop.json(&["runs", "--plan", "docs"]);
+    assert_eq!(runs[0]["started_at"], runs[1]["started_at"]);
+    assert_eq!(runs[0]["held"]["removed"], originals.len());
+    let good = runs[1]["snapshot"].as_str().unwrap();
+
+    // Force retention to discard both same-second snapshots unless protected.
+    laptop.at(T + HOUR);
+    fs::write(laptop.document(5), "later").unwrap();
+    laptop.sietch(&["run", "docs", "--wait"]);
+    laptop.sietch(&["cleanup", "docs", "--wait"]);
+    assert_eq!(laptop.snapshots(), 2);
+    let to = dir.path().join("recovered");
+    laptop.sietch(&[
+        "restore",
+        good,
+        "--plan",
+        "docs",
+        "--to",
+        to.to_str().unwrap(),
+        "--wait",
+    ]);
+    assert_eq!(files_below(&to).len(), originals.len());
+    for (n, bytes) in originals.iter().enumerate() {
+        let restored = to.join(laptop.document(n).strip_prefix("/").unwrap());
+        assert_eq!(&fs::read(restored).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn a_mass_change_is_held_until_released_and_problems_are_told_once() {
     let dir = tempfile::tempdir().unwrap();
     let nas = dir.path().join("nas");

@@ -53,7 +53,7 @@ sietch *args:
 reset:
     rm -rf {{ sandbox }}
 
-# Work on the web UI with hot reload, against the sandbox daemon (`just try`)
+# Compile Rune for development and serve it against the sandbox daemon (`just try`)
 dev:
     @echo "Sign in at the link below, then use http://localhost:5173:"
     @{{ sandbox_env }} {{ bin }} ui --no-browser | sed 's|http://127.0.0.1:{{ sandbox_port }}|http://localhost:5173|'
@@ -70,11 +70,25 @@ test-web: build
 # Format the Rust code
 fmt:
     cargo fmt --all
+    cd ui && cargo fmt
 
 # Clippy, as CI runs it
 lint:
     cargo clippy --workspace --all-targets -- -D warnings
+    cd ui && cargo clippy --locked --all-targets -- -D warnings
 
 # Every check CI runs; `just gate --quick` skips wasm and the web UI
 gate *args:
     ./scripts/gate.sh {{ args }}
+
+# Drive Rune controls without a browser or daemon
+test-ui:
+    cd ui && cargo test --locked
+
+# Render the sample device without touching real backups
+snapshot-ui:
+    cd ui && cargo run --locked --features snapshots -- --snap target/overview.png
+
+# Open the Rune UI for the local daemon
+desktop:
+    cd ui && cargo run --locked

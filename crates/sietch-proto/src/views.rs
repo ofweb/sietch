@@ -12,7 +12,6 @@ use crate::{BackupSummary, CleanupSummary, RestoreSummary, SnapshotInfo};
 
 /// An error for people: what failed, then why, outermost first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Failure {
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -46,7 +45,6 @@ impl fmt::Display for Failure {
 
 /// The state of the device and each of its plans.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct StatusView {
     pub now: UnixTime,
     /// This device, as the catalog knows it.
@@ -74,7 +72,6 @@ pub struct StatusView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanView {
     pub plan: PlanId,
     pub destination: DestinationId,
@@ -98,7 +95,6 @@ pub struct PlanView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct QueueView {
     pub paused: bool,
     pub running: Vec<JobView>,
@@ -110,7 +106,6 @@ pub struct QueueView {
 
 /// Where a job is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
     Waiting,
@@ -156,7 +151,6 @@ impl fmt::Display for JobState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct JobView {
     pub id: JobId,
     #[serde(flatten)]
@@ -191,7 +185,6 @@ pub struct JobView {
 
 /// How far a running job has got.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ProgressView {
     pub files_read: u64,
     pub bytes_read: ByteSize,
@@ -201,7 +194,6 @@ pub struct ProgressView {
 
 /// What a finished job did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum JobResult {
     Run(RunSummary),
@@ -214,7 +206,6 @@ pub enum JobResult {
 /// How a check of this device's repository in a destination went: it
 /// passed, or the job failed with what it found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct CheckSummary {
     pub destination: DestinationId,
     pub snapshots: u64,
@@ -236,7 +227,7 @@ impl JobResult {
     /// Whether some files couldn't be read.
     pub fn is_incomplete(&self) -> bool {
         match self {
-            Self::Run(run) => run.backup.errors > 0 || !run.unreadable.is_empty(),
+            Self::Run(run) => run.is_incomplete(),
             Self::Receive(receive) => !receive.failed.is_empty(),
             Self::Cleanup(_) | Self::Restore(_) | Self::Check(_) => false,
         }
@@ -245,7 +236,6 @@ impl JobResult {
 
 /// How a plan's run went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RunSummary {
     pub plan: PlanId,
     pub destination: DestinationId,
@@ -263,9 +253,14 @@ pub struct RunSummary {
     pub unreadable: Vec<Unreadable>,
 }
 
+impl RunSummary {
+    pub fn is_incomplete(&self) -> bool {
+        self.backup.errors > 0 || self.backup.vanished > 0 || !self.unreadable.is_empty()
+    }
+}
+
 /// How a plan's cleanup went, or would go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanCleanup {
     pub plan: PlanId,
     pub destination: DestinationId,
@@ -275,14 +270,12 @@ pub struct PlanCleanup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Unreadable {
     pub path: String,
     pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DestinationView {
     pub name: DestinationId,
     pub plugin: String,
@@ -304,7 +297,6 @@ pub struct DestinationView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ListedSnapshot {
     pub destination: DestinationId,
     #[serde(flatten)]

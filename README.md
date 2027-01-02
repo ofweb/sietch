@@ -15,6 +15,9 @@ where sietch is heading.
 
 - **Rust**: [rustup](https://rustup.rs) installs the version in
   `rust-toolchain.toml` by itself.
+- **Rune** uses the toolchain pinned in `ui/rust-toolchain.toml`. Run
+  `(cd ui && rustup show && cargo install wasm-bindgen-cli --version 0.2.126 --locked)`
+  before building the web UI.
 - **Node 22 and pnpm** for the web UI: `corepack enable` gives you pnpm.
   Without them, `sietch` still builds, with a page that says the UI wasn't
   built.
@@ -22,6 +25,12 @@ where sietch is heading.
   `cargo install just`, or your package manager's `just`.
 
 Run `just` on its own to list the recipes.
+
+The browser and Linux desktop share the Rust views in `ui/src`. The browser
+loads Rune as WebAssembly. A small JavaScript adapter handles HTTP, live
+updates, history and downloads. The desktop connects to the daemon socket.
+Run `just test-ui` for headless interaction tests. Restart `just dev` after
+editing Rust to rebuild the browser module.
 
 ## Try it without touching your setup
 
@@ -101,7 +110,8 @@ sietch ui
 The config example in [docs/config.md](docs/config.md) shows what a config
 can hold: destinations, plans, retention, safety, notifications and pings. For
 rules, see [docs/rules.md](docs/rules.md); for Google Drive, see
-[docs/google-drive.md](docs/google-drive.md).
+[docs/google-drive.md](docs/google-drive.md); for NixOS and headless servers,
+see [docs/nixos.md](docs/nixos.md).
 
 ### A second computer
 
@@ -139,8 +149,11 @@ Every command has `--help`.
 | Recipe | What it does |
 |---|---|
 | `just build` | builds the web UI, then the debug `sietch` that embeds it |
-| `just dev` | the web UI with hot reload on <http://localhost:5173>, talking to the sandbox daemon (run `just try` first). It prints a sign-in link |
+| `just dev` | builds Rune and starts the web UI on <http://localhost:5173>, talking to the sandbox daemon (run `just try` first). It prints a sign-in link |
 | `just test` | Rust tests: unit tests and the end-to-end tests that run real daemons |
+| `just test-ui` | tests Rune navigation, forms and daemon requests without a display |
+| `just snapshot-ui` | renders sample plans to `ui/target/overview.png` without contacting the daemon |
+| `just desktop` | opens the same Rune interface as `sietch ui` in a Linux window using the local daemon socket |
 | `just test-web` | the web UI's Playwright tests, in light, dark and at phone width |
 | `just fmt` and `just lint` | rustfmt, and clippy as CI runs it |
 | `just gate` | every check CI runs. Run it before a pull request; `just gate --quick` skips the wasm build and the web UI |

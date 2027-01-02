@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use sietch_types::UnixTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum FileKind {
     File,
@@ -112,8 +111,11 @@ pub fn diff(current: Vec<Current>, listed: Vec<Listed>) -> FileChanges {
         match current.remove(&version.path) {
             Some(old) if old.version == version => {}
             Some(old) => {
-                if is_file {
-                    changes.counts.files_changed += 1;
+                match (old.version.kind != FileKind::Dir, is_file) {
+                    (true, true) => changes.counts.files_changed += 1,
+                    (true, false) => changes.counts.files_removed += 1,
+                    (false, true) => changes.counts.files_new += 1,
+                    (false, false) => {}
                 }
                 changes.closed.push((old.version.path, old.since_run));
                 changes.opened.push(version);
@@ -222,6 +224,16 @@ mod tests {
             (1, 1, 1)
         );
         assert_eq!(changes.counts.files, 3);
+    }
+
+    #[test]
+    fn replacing_a_file_with_a_directory_counts_as_a_removal_and_back_as_an_addition() {
+        let removed = diff(vec![since(1, file("/a", b"x"))], vec![dir("/a")]);
+        assert_eq!(removed.counts.files_removed, 1);
+        assert_eq!(removed.counts.files_changed, 0);
+        let added = diff(vec![since(2, dir("/a"))], vec![file("/a", b"x")]);
+        assert_eq!(added.counts.files_new, 1);
+        assert_eq!(added.counts.files_changed, 0);
     }
 
     #[test]

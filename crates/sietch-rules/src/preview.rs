@@ -13,7 +13,6 @@ use crate::meta::FileKind;
 
 /// Files and bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Totals {
     pub files: u64,
     pub bytes: ByteSize,
@@ -36,7 +35,6 @@ impl Totals {
 /// What a node shows: in, out, partly in, or not selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum State {
     In,
     Out,
@@ -298,7 +296,6 @@ impl<'e> PreviewBuilder<'e> {
 
 /// Totals for one plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanTotals {
     pub plan: PlanId,
     #[serde(flatten)]
@@ -317,7 +314,6 @@ pub struct Preview {
 
 /// A node as JSON: rules and plans by name, children only when not collapsed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct NodeView {
     pub name: String,
     pub path: String,
@@ -343,7 +339,6 @@ pub struct NodeView {
 
 /// The whole preview as JSON.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PreviewView {
     pub roots: Vec<NodeView>,
     pub included: Totals,

@@ -40,6 +40,12 @@ schedule    = "daily 03:00"
 5. **Folders that are out aren't looked into**, unless a later include rule
    could match something inside them. That keeps previews fast.
 
+Backups skip roots that no enabled rule can route to the running plan.
+Preview reports names that aren't valid UTF-8. Sietch can't back up those
+paths. If any paths are unreadable or disappear during backup, the run
+is incomplete and `sietch run --wait` exits with code 3. If nothing can
+be backed up, the run fails.
+
 ```toml
 # 1. Broad picks.
 [[rule]]

@@ -17,6 +17,7 @@ jiff = { workspace = true, features = ["default"] }
 serde.workspace = true
 serde_json.workspace = true
 secrecy.workspace = true
+sha2.workspace = true
 sietch-catalog.workspace = true
 sietch-config.workspace = true
 sietch-os.workspace = true
@@ -31,12 +32,10 @@ sietch-store.workspace = true
 sietch-types.workspace = true
 sietch-walk.workspace = true
 sietch-web.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 http-body.workspace = true
 toml.workspace = true
 ureq.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

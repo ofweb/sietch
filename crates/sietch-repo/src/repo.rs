@@ -65,7 +65,7 @@ pub enum RepoError {
     #[error("can't write what's dumped: {0}")]
     Output(String),
     #[error(
-        "the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly"
+        "the retention keeps nothing; set at least one of last, hourly, daily, weekly, monthly or yearly above zero"
     )]
     KeepsNothing,
     #[error("nothing is selected to back up")]

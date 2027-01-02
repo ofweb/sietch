@@ -13,8 +13,6 @@ use crate::{CredsHealth, ToolCheck};
 /// (ADR-0018). Never prints its value in `Debug`, zeroizes on drop, and
 /// serializes transparently as a JSON string for the protocol and web UI.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(type = "string"))]
 #[serde(transparent)]
 pub struct WireSecret(String);
 
@@ -50,7 +48,6 @@ impl Drop for WireSecret {
 
 /// Redacted environment variable metadata shown in debug logs (never values).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RedactedEnv {
     pub name: String,
     pub redacted: String,
@@ -58,7 +55,6 @@ pub struct RedactedEnv {
 
 /// One redacted execution step captured by the host/daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct DebugEntry {
     pub action: String,
     pub program: String,
@@ -77,7 +73,6 @@ pub struct DebugEntry {
 
 /// A vault accessible to a password-manager service account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct VaultView {
     pub id: String,
     pub name: String,
@@ -85,7 +80,6 @@ pub struct VaultView {
 
 /// A configured secret provider (never carries plaintext bootstrap tokens).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SecretProviderView {
     pub name: String,
     pub kind: String,
@@ -100,7 +94,6 @@ pub struct SecretProviderView {
 
 /// Complete view of secret stores and configured providers for this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SecretsView {
     /// `"keychain"` or the name of a configured provider.
     pub default_provider: String,
@@ -116,7 +109,6 @@ pub struct SecretsView {
 
 /// Outcome of a live secret-provider health check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SecretHealthStatus {
     Connected {
@@ -130,7 +122,6 @@ pub enum SecretHealthStatus {
 
 /// Result of a live provider health check (`sietch secrets health`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SecretHealthView {
     pub provider: String,
     pub summary: String,
@@ -153,7 +144,6 @@ impl SecretHealthView {
 
 /// Outcome of testing a secret reference through the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum SecretTestOutcome {
     Resolved { bytes: u32 },
@@ -162,7 +152,6 @@ pub enum SecretTestOutcome {
 
 /// Result of testing a secret reference through the daemon (`sietch secrets test`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SecretTestView {
     pub reference: SecretRef,
     #[serde(flatten)]

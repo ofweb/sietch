@@ -8,7 +8,6 @@ use sietch_types::{PlanId, UnixTime};
 
 /// One config file's text: as it is, or as an edit would leave it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ConfigText {
     /// Relative to the config folder: `sietch.toml`, `conf.d/work.toml`.
     pub path: String,
@@ -17,7 +16,6 @@ pub struct ConfigText {
 
 /// Where something is written: a config file and a 1-based line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct WrittenAt {
     pub file: String,
     pub line: usize,
@@ -25,7 +23,6 @@ pub struct WrittenAt {
 
 /// One problem with config text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Problem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<WrittenAt>,
@@ -34,7 +31,6 @@ pub struct Problem {
 
 /// One rule, in evaluation order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RuleRow {
     /// 1-based, across every file; later rules win.
     pub position: usize,
@@ -46,7 +42,6 @@ pub struct RuleRow {
 
 /// One `[[test]]` and how it went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TestRow {
     /// `test #2 `name``.
     pub label: String,
@@ -61,7 +56,6 @@ pub struct TestRow {
 /// Config text as the rule engine sees it: its rules, plans and tests, or
 /// why it doesn't load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Checked {
     /// Empty when the config doesn't load.
     pub rules: Vec<RuleRow>,
@@ -73,7 +67,6 @@ pub struct Checked {
 
 /// An edit to one config file's rules.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "edit", rename_all = "snake_case")]
 pub enum RuleEdit {
     /// Moves the rule at `from` to index `to` among the file's rules.
@@ -102,7 +95,6 @@ pub enum RuleEdit {
 
 /// What the browser asks its rule engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "call", rename_all = "snake_case")]
 pub enum EngineCall {
     /// Loads `files`, with `~` meaning `home`, and runs their tests.
@@ -123,7 +115,6 @@ pub enum EngineCall {
 
 /// What the browser's rule engine answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum EngineAnswer {
     Checked(Checked),
@@ -142,7 +133,6 @@ pub enum EngineAnswer {
 
 /// Every rule that matched a path on this computer, and what won.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ExplainView {
     #[serde(flatten)]
     pub explanation: Explanation,
@@ -152,7 +142,6 @@ pub struct ExplainView {
 
 /// One change to this device's config, made through sietch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ConfigChange {
     /// Counts up; `sietch config revert <id>` goes back to before it.
     pub id: u64,

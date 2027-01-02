@@ -85,9 +85,20 @@ pub fn load(
     })
 }
 
+pub(crate) fn check_writable(path: &Path) -> Result<(), Failure> {
+    if path.is_symlink() {
+        return Err(Failure::new(format!(
+            "`{}` is a read-only configuration link. Edit its source instead.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Writes `text` to `path` by renaming a temporary file over it, so a crash
 /// never leaves half a config.
 pub fn write_atomic(path: &Path, text: &str, home: &str) -> Result<(), Failure> {
+    check_writable(path)?;
     let tmp = path.with_extension("toml.tmp");
     let fail =
         |err: std::io::Error| crate::failure(format!("can't write {}", display(path, home)), &err);

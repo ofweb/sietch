@@ -1,6 +1,5 @@
 //! Finding, reading and writing the config files.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use er::*;
@@ -65,7 +64,9 @@ impl ConfigFiles {
     /// its own: they're changed on it.
     pub fn save(&self, path: &Path, text: &str) -> ErResult<(), CliError> {
         match &self.remote {
-            None => write_atomic(path, text, &self.home),
+            None => {
+                sietch_daemon::write_atomic(path, text, &self.home).map_err(crate::client::failure)
+            }
             Some(device) => er_bail!(CliError::new(format!(
                 "`{device}`'s settings are its own: change them on `{device}`"
             ))),
@@ -111,15 +112,6 @@ impl ConfigFiles {
             .find(|(p, _)| p == path)
             .map(|(_, t)| t.as_str())
     }
-}
-
-/// Writes `text` to `path` by renaming a temporary file over it, so a crash
-/// never leaves half a config.
-pub fn write_atomic(path: &Path, text: &str, home: &str) -> ErResult<(), CliError> {
-    let tmp = path.with_extension("toml.tmp");
-    let fail = || CliError::new(format!("can't write {}", display(path, home)));
-    fs::write(&tmp, text).er(fail)?;
-    fs::rename(&tmp, path).er(fail)
 }
 
 pub fn display(path: &Path, home: &str) -> String {

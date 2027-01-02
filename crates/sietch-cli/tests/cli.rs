@@ -178,6 +178,25 @@ fn rules_test_and_guarded_edits() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn rule_edits_preserve_managed_configuration_links() {
+    let sandbox = Sandbox::new("managed");
+    sandbox.write_config("");
+    let folder = sandbox.home().join("config/conf.d");
+    fs::create_dir_all(&folder).unwrap();
+    let source = sandbox.home().join("managed.toml");
+    let text = CONFIG.split("[[test]]").next().unwrap();
+    fs::write(&source, text).unwrap();
+    let link = folder.join("nixos.toml");
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    let out = sandbox.sietch(&["rules", "mv", "2", "1"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("read-only"), "{}", stderr(&out));
+    assert!(link.is_symlink());
+    assert_eq!(fs::read_to_string(source).unwrap(), text);
+}
+
 #[test]
 fn config_problems_point_at_lines() {
     let sandbox = Sandbox::new("broken");
@@ -383,6 +402,56 @@ fn restic_ls(repo: &Path, password: &str, below: &Path) -> Option<Vec<String>> {
         .collect();
     paths.sort();
     Some(paths)
+}
+
+#[test]
+#[cfg(unix)]
+fn an_unsupported_name_marks_the_run_partial_and_the_other_file_can_be_restored() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let sandbox = Sandbox::new("invalid-name");
+    sandbox.write_config(RUN_CONFIG);
+    let home = sandbox.home().join("home");
+    fs::create_dir(home.join("nas")).unwrap();
+    let docs = home.join("Documents");
+    let valid = docs.join("bad-\u{fffd}");
+    fs::write(&valid, b"valid").unwrap();
+    fs::write(
+        docs.join(std::ffi::OsStr::from_bytes(b"bad-\xff")),
+        b"invalid",
+    )
+    .unwrap();
+    let _daemon = sandbox.daemon(&[("NAS_PASSWORD", "nas pw")]);
+    assert!(sandbox.sietch(&["dest", "init", "nas"]).status.success());
+    let out = sandbox.sietch(&["run", "docs", "--wait", "--json"]);
+    assert_eq!(out.status.code(), Some(3), "{}", stderr(&out));
+    let job = finished_job(&out);
+    assert_eq!(job["state"], "incomplete");
+    assert!(
+        job["result"]["unreadable"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("UTF-8")
+    );
+    assert_eq!(
+        json(&sandbox.sietch(&["runs", "--json"]))[0]["partial"],
+        true
+    );
+    let to = sandbox.home().join("restored");
+    let out = sandbox.sietch(&[
+        "restore",
+        "latest",
+        "--plan",
+        "docs",
+        "--to",
+        to.to_str().unwrap(),
+        "--wait",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        fs::read(to.join(valid.strip_prefix("/").unwrap())).unwrap(),
+        b"valid"
+    );
 }
 
 #[test]
@@ -709,6 +778,7 @@ const MIB: u64 = 1024 * 1024;
 /// backs up everything.
 #[test]
 fn a_cancelled_backup_leaves_a_valid_repository() {
+    const FILES: u64 = 80;
     let sandbox = Sandbox::new("cancel");
     sandbox.write_config(
         r#"[device]
@@ -730,13 +800,13 @@ action = "include"
 to = ["docs"]
 "#,
     );
-    for file in 0..40 {
+    for file in 0..FILES {
         let path = sandbox.home().join(format!("home/big/{file:02}.bin"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, noise(file, 2 * MIB as usize)).unwrap();
     }
     fs::create_dir_all(sandbox.home().join("home/nas")).unwrap();
-    // 80 MiB at 16 MiB a second: the backup takes five seconds.
+    // Leave room for buffered reads before the first pack reaches disk.
     let limit = (16 * MIB).to_string();
     let vars = [
         ("NAS_PASSWORD", "nas-secret"),
@@ -769,13 +839,12 @@ to = ["docs"]
         last = serde_json::from_str(&line.unwrap()).unwrap();
         match last["event"].as_str() {
             Some("queued") => job = Some(last["job"].to_string()),
-            // Past the first pack (rustic's are 32 MiB at first), well short
-            // of the end.
-            Some("progress")
-                if packs_when_cancelled.is_none()
-                    && last["progress"]["bytes_read"].as_u64() >= Some(48 * MIB) =>
-            {
-                packs_when_cancelled = Some(files_in("data"));
+            Some("progress") if packs_when_cancelled.is_none() => {
+                let packs = files_in("data");
+                if packs == 0 {
+                    continue;
+                }
+                packs_when_cancelled = Some(packs);
                 let out = sandbox.sietch(&["queue", "cancel", job.as_deref().unwrap()]);
                 assert!(out.status.success(), "{}", stderr(&out));
                 assert!(
@@ -801,7 +870,7 @@ to = ["docs"]
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let job = finished_job(&out);
     assert_eq!(job["state"], "succeeded", "{job}");
-    assert_eq!(job["result"]["files_new"], 40, "{job}");
+    assert_eq!(job["result"]["files_new"], FILES, "{job}");
     assert_eq!(files_in("snapshots"), 1);
     if let Some(check) = restic_check(&repo, "nas-secret") {
         assert!(check.contains("no errors were found"), "{check}");
