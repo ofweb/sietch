@@ -124,6 +124,7 @@ pub struct PathGlob {
 #[derive(Debug, Clone)]
 pub enum Matcher {
     Glob(PathGlob),
+    Literal(String),
     Regex(Regex),
     Name(GlobMatcher),
     SizeAbove(ByteSize),
@@ -185,6 +186,7 @@ impl Matcher {
             match spec {
                 MatcherSpec::Expr(expr) => expr
                     .strip_prefix("glob:")
+                    .or_else(|| expr.strip_prefix("path:"))
                     .is_some_and(|glob| glob.starts_with('~'))
                     .then_some(expr.as_str()),
                 MatcherSpec::All { all: items } | MatcherSpec::Any { any: items } => {
@@ -258,6 +260,13 @@ impl Matcher {
             ));
         };
         match kind {
+            "path" => {
+                let path = expand_home(arg, &ctx.home);
+                if crate::normalize(&path).as_ref() != Some(&path) {
+                    return Err(err("a literal path must be absolute and normalized"));
+                }
+                Ok(Self::Literal(path))
+            }
             "glob" => {
                 let pattern = expand_home(arg, &ctx.home);
                 let pattern = if pattern.len() > 1 {
@@ -334,6 +343,7 @@ impl Matcher {
                 (glob.prefix.is_empty() || meta.path.starts_with(&glob.prefix))
                     && glob.glob.is_match(meta.path)
             }
+            Self::Literal(path) => path == meta.path,
             Self::Regex(re) => re.is_match(meta.path),
             Self::Name(glob) => glob.is_match(meta.name()),
             Self::SizeAbove(limit) => !is_dir && meta.size > *limit,
@@ -358,6 +368,7 @@ impl Matcher {
                     || is_within(&glob.prefix, dir)
                     || is_within(dir, &glob.prefix)
             }
+            Self::Literal(path) => is_within(path, dir),
             Self::All(items) => items.iter().all(|m| m.could_match_below(dir)),
             Self::Any(items) => items.iter().any(|m| m.could_match_below(dir)),
             _ => true,
@@ -368,6 +379,7 @@ impl Matcher {
     /// could match anywhere.
     pub fn scope(&self) -> Option<Vec<String>> {
         match self {
+            Self::Literal(path) => Some(vec![path.clone()]),
             Self::Glob(glob) if !glob.prefix.is_empty() => Some(vec![glob.prefix.clone()]),
             Self::All(items) => items
                 .iter()
@@ -471,6 +483,14 @@ mod tests {
 
         let m = compile("glob:**/node_modules");
         assert!(m.matches(&dir("/home/u/p/node_modules"), &NOW));
+    }
+
+    #[test]
+    fn literal_paths_do_not_expand_wildcards() {
+        let m = compile("path:~/[a]*?.txt");
+        assert!(m.matches(&file("/home/u/[a]*?.txt"), &NOW));
+        assert!(!m.matches(&file("/home/u/abc.txt"), &NOW));
+        assert_eq!(m.scope(), Some(vec!["/home/u/[a]*?.txt".to_owned()]));
     }
 
     #[test]

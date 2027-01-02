@@ -335,15 +335,22 @@ impl<H: Host, R: Runner> Core<H, R> {
                 .collect();
             format!("Changed {}", names.join(", "))
         });
-        let change = history::save(&dir, &home, writes, summary, self.host.now())?
-            .ok_or_else(history::unchanged)?;
+        let change = history::save_checked(
+            &dir,
+            &home,
+            writes,
+            summary,
+            self.host.now(),
+            Some(&current),
+        )?
+        .ok_or_else(history::unchanged)?;
         self.refresh_config();
         Ok(Response::ConfigSaved(change))
     }
 
     /// Checks the config `writes` would leave: it loads, it's still this
     /// device, and, with `tests`, no rule test fails that didn't before.
-    fn check_after(
+    pub(super) fn check_after(
         &self,
         current: &BTreeMap<String, String>,
         writes: &[history::Write],
@@ -378,14 +385,25 @@ impl<H: Host, R: Runner> Core<H, R> {
 
     /// Puts the config back as it was before change `id`. Tests aren't
     /// checked: going back has to work even when they'd fail.
-    pub(super) fn config_revert(&mut self, id: u64) -> Result<Response, Failure> {
+    pub(super) fn config_revert(
+        &mut self,
+        id: u64,
+        latest_only: bool,
+    ) -> Result<Response, Failure> {
         let (dir, home) = (self.paths.config_dir.clone(), self.paths.home.clone());
         let current = settings::local_files(&dir, &home)?;
-        let (change, writes) = history::reverting(&dir, &home, id)?;
+        let (change, writes) = history::reverting(&dir, &home, id, latest_only)?;
         self.check_after(&current, &writes, false)?;
         let summary = format!("Went back to before #{id} ({})", change.summary);
-        let change = history::save(&dir, &home, writes, summary, self.host.now())?
-            .ok_or_else(history::unchanged)?;
+        let change = history::save_checked(
+            &dir,
+            &home,
+            writes,
+            summary,
+            self.host.now(),
+            Some(&current),
+        )?
+        .ok_or_else(history::unchanged)?;
         self.refresh_config();
         Ok(Response::ConfigSaved(change))
     }
@@ -418,6 +436,7 @@ impl<H: Host, R: Runner> Core<H, R> {
                 .plan_status(&device, plan)
                 .map_err(|e| shared_failed(&e))?;
             plans.push(PlanView {
+                disconnected: false,
                 plan: plan.clone(),
                 destination: plan_config.destination.clone(),
                 schedule: plan_config.schedule.to_string(),
@@ -476,9 +495,13 @@ impl<H: Host, R: Runner> Core<H, R> {
                     .map(|plan| plan.schedule);
                 Ok(PlanHealth {
                     failing: status.history.failures > 0,
-                    stale: schedule.is_some_and(|schedule| {
-                        sietch_sched::plan_is_stale(schedule, status.last_success, &tz, now)
-                    }),
+                    stale: !(device == self.shared.device()
+                        && config
+                            .as_ref()
+                            .is_some_and(|c| crate::volume::plan_waits(c, &plan)))
+                        && schedule.is_some_and(|schedule| {
+                            sietch_sched::plan_is_stale(schedule, status.last_success, &tz, now)
+                        }),
                 })
             })
             .collect()

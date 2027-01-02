@@ -91,6 +91,21 @@ fn failures_name_the_reference_and_never_the_value() {
 }
 
 #[test]
+fn op_errors_scrub_inherited_tokens() {
+    let bin = tempfile::tempdir().unwrap();
+    fake(
+        bin.path(),
+        "op",
+        r#"echo "bad token: $OP_SERVICE_ACCOUNT_TOKEN" >&2
+exit 1"#,
+    );
+    let error = resolver(bin.path())
+        .resolve(&reference("op://sietch/usb/password"))
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("ops_test"));
+}
+
+#[test]
 fn a_missing_program_is_reported() {
     let empty = tempfile::tempdir().unwrap();
     let resolver = Resolver::new(Env::process().set("PATH", empty.path()));
@@ -209,4 +224,50 @@ esac"#,
         assert!(!format!("{entry:?}").contains("repo-pass-99"));
         assert!(!format!("{entry:?}").contains("ops_secret_token_42"));
     }
+}
+
+#[test]
+fn desktop_approval_is_checked_again_after_restart_and_revocation() {
+    use sietch_secrets::OnePasswordStatus;
+    let bin = tempfile::tempdir().unwrap();
+    let approval = bin.path().join("approved");
+    fake(
+        bin.path(),
+        "op",
+        r#"
+[ -z "$OP_SERVICE_ACCOUNT_TOKEN" ] || exit 2
+if [ "$1" = --version ]; then echo 2.30; exit 0; fi
+[ -f "$APPROVAL" ] || { echo 'locked or revoked' >&2; exit 1; }
+case "$1" in
+vault) echo '[{"id":"v1","name":"Backup"}]' ;;
+read) printf 'fixture-value' ;;
+*) exit 2 ;;
+esac"#,
+    );
+    let env = Env::process()
+        .set("PATH", bin.path())
+        .set("OP_SERVICE_ACCOUNT_TOKEN", "")
+        .set("APPROVAL", &approval);
+    let secret = reference("op://Backup/repo/password");
+    let session = Resolver::new(env.clone());
+    assert!(matches!(
+        session.check_1password_health(None).status,
+        OnePasswordStatus::Failed { .. }
+    ));
+    fs::write(&approval, "").unwrap();
+    assert!(matches!(
+        session.check_1password_health(None).status,
+        OnePasswordStatus::Connected { .. }
+    ));
+    assert_eq!(
+        session.resolve(&secret).unwrap().expose_secret(),
+        "fixture-value"
+    );
+    fs::remove_file(approval).unwrap();
+    let restarted = Resolver::new(env);
+    assert!(matches!(
+        restarted.check_1password_health(None).status,
+        OnePasswordStatus::Failed { .. }
+    ));
+    assert!(restarted.resolve(&secret).is_err());
 }

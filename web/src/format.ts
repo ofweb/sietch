@@ -82,6 +82,7 @@ export function waitingBecause(blocked: Blocked | null | undefined): string {
     case "destination_busy":
       return `Waiting: another job is using ${blocked.destination}`;
     case "unmet":
+      if (blocked.unmet === "disconnected") return "Waiting for a disconnected drive";
       if ("ac_power" in blocked.unmet) {
         return blocked.unmet.ac_power.wanted ? "Waiting for AC power" : "Waiting to be on battery";
       }

@@ -31,6 +31,7 @@ pub struct Conditions {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum Unmet {
+    Disconnected,
     AcPower { wanted: bool },
     Metered { wanted: bool },
 }
@@ -38,6 +39,7 @@ pub enum Unmet {
 impl fmt::Display for Unmet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Disconnected => "waiting for a disconnected drive",
             Self::AcPower { wanted: true } => "waiting for AC power",
             Self::AcPower { wanted: false } => "waiting to be on battery",
             Self::Metered { wanted: false } => "waiting for an unmetered network",

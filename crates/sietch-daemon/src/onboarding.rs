@@ -764,9 +764,13 @@ pub fn join_inspect(
     let mut destinations = Vec::new();
     let mut checks = Vec::new();
     let mut missing_set = BTreeSet::new();
+    let mut checked = HashMap::new();
 
     for (dest_id, dest) in &invite.destination {
-        let storage = dest.storage(&paths.home).ok();
+        let storage =
+            Some(dest.storage(&paths.home).map_err(|why| {
+                Failure::new(format!("Cannot inspect destination {dest_id}: {why}"))
+            })?);
         let needs_sign_in = matches!(&storage, Some(Storage::Gdrive(d)) if d.token.is_none());
         destinations.push(InviteDestinationView {
             name: dest_id.clone(),
@@ -789,13 +793,12 @@ pub fn join_inspect(
                 refs.push(("app_key".to_owned(), b2.app_key.clone()));
             }
             Some(Storage::Plugin(ps)) => {
-                if let Ok(secret_fields) = crate::plugins_ops::plugin_secret_refs(
+                let secret_fields = crate::plugins_ops::plugin_secret_refs(
                     &paths.data_dir,
                     &ps.plugin,
                     &ps.settings,
-                ) {
-                    refs.extend(secret_fields);
-                }
+                )?;
+                refs.extend(secret_fields);
             }
             _ => {}
         }
@@ -813,12 +816,17 @@ pub fn join_inspect(
                     )),
                 )
             } else {
-                match resolver.resolve(&secret_ref) {
-                    Ok(secret) => (
-                        true,
-                        Some(u32::try_from(secret.len()).unwrap_or(u32::MAX)),
-                        None,
-                    ),
+                // Re-check the actual provider on retry, once per distinct
+                // reference. A prior successful lookup can outlive approval.
+                let result = checked.entry(secret_ref.clone()).or_insert_with(|| {
+                    resolver
+                        .resolve_traced(&secret_ref)
+                        .secret
+                        .map(|s| s.len())
+                        .map_err(|e| e.to_string())
+                });
+                match result {
+                    Ok(bytes) => (true, Some(u32::try_from(*bytes).unwrap_or(u32::MAX)), None),
                     Err(err) => (false, None, Some(err.to_string())),
                 }
             };
@@ -852,8 +860,11 @@ fn scheme_is_configured(scheme: &str, loaded: Option<&Loaded>, resolver: &Resolv
                 l.config
                     .secret_provider
                     .values()
-                    .any(|p| p.effective_scheme() == "op" && p.token.is_some())
-            }) || resolver.env().var("OP_SERVICE_ACCOUNT_TOKEN").is_some()
+                    .any(|p| p.effective_scheme() == "op")
+            }) || resolver
+                .env()
+                .var("OP_SERVICE_ACCOUNT_TOKEN")
+                .is_some_and(|s| !s.is_empty())
         }
         other => loaded.is_some_and(|l| {
             l.config

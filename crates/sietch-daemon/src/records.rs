@@ -139,6 +139,9 @@ pub fn run(pass: RecordsPass) -> RecordsReport {
             devices: Vec::new(),
             problem: None,
         };
+        if config.volume.as_ref().is_some_and(crate::volume::absent) {
+            continue;
+        }
         match pass.list(&id, &config) {
             Ok((place, unwritable, listed)) => reached.push(Reached {
                 at: results.len(),

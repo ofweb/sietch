@@ -131,8 +131,14 @@ sietch join sietch-invite-desk.toml
 
 ### Everyday commands
 
+See [Check and back up a file](docs/files.md) for status labels, verification,
+folder previews and removable drives.
+
 | | |
 |---|---|
+| `sietch files <folder>` | browse local paths and see which rules cover them |
+| `sietch changes` | find changes waiting for backup |
+| `sietch protect <path> --plan <plan>` | preview coverage before applying it |
 | `sietch status` | each plan: its last run, its next, and what it waits for |
 | `sietch inbox` | what needs looking at, on every computer |
 | `sietch run <plan> --wait` | back up now |

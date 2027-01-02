@@ -99,6 +99,12 @@ pub fn join_config(
                 .map_err(|err| EditError::Parse(err.to_string()))?;
             table.insert(key, toml_edit::Item::Value(setting));
         }
+        if let Some(volume) = &dest.volume {
+            let mut fields = toml_edit::InlineTable::new();
+            fields.insert("mount", volume.mount.as_str().into());
+            fields.insert("uuid", volume.uuid.as_str().into());
+            table.insert("volume", value(fields));
+        }
         if let Some(password) = &dest.password {
             table.insert("password", value(password.as_str()));
         }

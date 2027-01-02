@@ -79,6 +79,11 @@ impl Repo {
 }
 
 impl Dumping {
+    /// Inspect the same node that will be streamed, including its chunk identity.
+    pub fn entry(&self) -> sietch_catalog::Listed {
+        crate::listing::listed_of(Path::new(&self.path), &self.node)
+    }
+
     pub const fn format(&self) -> DumpFormat {
         self.format
     }

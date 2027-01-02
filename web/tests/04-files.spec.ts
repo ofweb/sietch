@@ -9,7 +9,7 @@ test("find another computer's file and restore an older version", async ({
   signIn,
 }, info) => {
   await signIn(page, world.laptop);
-  await page.getByRole("link", { name: "Files" }).first().click();
+  await page.getByRole("link", { name: "Files", exact: true }).first().click();
   // This computer's files open where they are: only its documents have
   // been backed up.
   const files = page.getByRole("list", { name: /^Files in / });

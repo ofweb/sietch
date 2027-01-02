@@ -30,7 +30,11 @@ test("invite a computer, join it, and remove a lost one", async ({ browser, page
     await expect(denPage).toHaveURL(/\/setup$/);
     await denPage.getByRole("button", { name: /Join my other computers/ }).click();
     await denPage.getByLabel("Invite").fill(invite ?? "");
-    await denPage.getByRole("button", { name: "Join" }).click();
+    const joinButton = denPage.getByRole("button", { name: "Join", exact: true });
+    await expect(joinButton).toBeDisabled();
+    await denPage.getByRole("button", { name: "Review invite" }).click();
+    await expect(denPage.getByText("Invite for den from laptop")).toBeVisible();
+    await joinButton.click();
     await expect(denPage.getByText("This computer is den now")).toBeVisible();
     await context.close();
   } finally {

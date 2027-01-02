@@ -8,6 +8,7 @@
 //! `/api/events` WebSocket sends [`Change`]s.
 
 mod catalog;
+pub use catalog::{LocalEntry, LocalFiles, LocalState, LocationStatus};
 mod changes;
 mod devices;
 mod doctor;
@@ -279,6 +280,48 @@ pub enum Request {
     /// which is itself a change that can be reverted.
     ConfigRevert {
         change: u64,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        latest_only: Option<bool>,
+    },
+    /// Without a revision, preview the rule. With it, apply the reviewed edit.
+    Protect {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_destination: Option<DestinationId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule: Option<String>,
+        plan: PlanId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    /// Compare current selection with the latest saved versions.
+    Changes {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<LocalState>,
+        #[serde(default)]
+        offset: usize,
+    },
+    /// Compare a local file with the plan's latest snapshot byte for byte.
+    VerifyFile {
+        path: String,
+        plan: PlanId,
+    },
+    /// Discover a filesystem and optionally apply a reviewed association.
+    EnrollDrive {
+        mount: String,
+        target: String,
+        destination: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split: Option<PlanId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    /// One page of live files and their latest saved copies.
+    LocalFiles {
+        folder: String,
+        #[serde(default)]
+        offset: usize,
     },
     /// What the rules pick on this computer: the tree below each of
     /// `paths` (every rule's starting folder if none), for one plan or all,
@@ -490,6 +533,11 @@ impl Request {
         "config_set",
         "config_history",
         "config_revert",
+        "protect",
+        "changes",
+        "verify_file",
+        "enroll_drive",
+        "local_files",
         "preview",
         "explain",
         "plan_add",
@@ -555,6 +603,11 @@ impl Request {
             Self::ConfigSet { .. } => "config_set",
             Self::ConfigHistory => "config_history",
             Self::ConfigRevert { .. } => "config_revert",
+            Self::Protect { .. } => "protect",
+            Self::Changes { .. } => "changes",
+            Self::VerifyFile { .. } => "verify_file",
+            Self::EnrollDrive { .. } => "enroll_drive",
+            Self::LocalFiles { .. } => "local_files",
             Self::Preview { .. } => "preview",
             Self::Explain { .. } => "explain",
             Self::PlanAdd { .. } => "plan_add",
@@ -678,6 +731,28 @@ pub enum Response {
     ConfigHistory {
         changes: Vec<ConfigChange>,
     },
+    ProtectionPreview {
+        selected_paths: usize,
+        sample: Vec<String>,
+        revision: String,
+        explanation: sietch_rules::Explanation,
+        folder: bool,
+        destination: DestinationId,
+        schedule: String,
+        retention: String,
+        overrides_exclusion: bool,
+    },
+    FileVerified {
+        equal: bool,
+        run: u64,
+    },
+    DrivePreview {
+        mount: String,
+        uuid: String,
+        affected: usize,
+        revision: String,
+    },
+    LocalFiles(LocalFiles),
     Preview(sietch_rules::PreviewView),
     Explained(ExplainView),
     Inbox(InboxView),

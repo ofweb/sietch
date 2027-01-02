@@ -431,7 +431,9 @@ function Join({ onBack }: { onBack: () => void }) {
   const [connect1p, setConnect1p] = useState(false);
   const [passwordOverrides, setPasswordOverrides] = useState<Record<string, string>>({});
 
-  const inspect = (text: string) => {
+  const lastInvite = useRef("");
+  const inspect = (text: string, joinWhenReady = false) => {
+    lastInvite.current = text;
     if (!text.trim()) {
       setInspection(null);
       return;
@@ -440,7 +442,13 @@ function Join({ onBack }: { onBack: () => void }) {
       { request: "join_inspect", invite: text },
       {
         onSuccess: (res) => {
-          if (res.response === "join_inspect") setInspection(res);
+          if (lastInvite.current !== text || res.response !== "join_inspect") return;
+          setInspection(res);
+          setConnect1p(res.missing_providers.includes("op"));
+          const ready = res.checks.every(c => c.resolvable || (c.field === "password" && !!passwordOverrides[c.destination]?.trim()));
+          if (joinWhenReady && ready) {
+            act.mutate({ request: "join", invite: text, paths: {}, passwords: passwordsPayload });
+          }
         },
         onError: () => setInspection(null),
       },
@@ -452,7 +460,7 @@ function Join({ onBack }: { onBack: () => void }) {
     return (
       <div className="form">
         <Notice title={`This computer is ${joined.device} now`}>
-          {joined.inviter} invited it. Its destinations are added, each with a repository of this
+          Waiting for {joined.inviter} to process the pairing request. Its destinations are added, each with a repository of this
           computer&apos;s own once created. Add a plan for what to back up here.
         </Notice>
         <div className="row">
@@ -472,13 +480,7 @@ function Join({ onBack }: { onBack: () => void }) {
   );
 
   return (
-    <form
-      className="form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        act.mutate({ request: "join", invite, paths: {}, passwords: passwordsPayload });
-      }}
-    >
+    <div className="form">
       <Field
         label="Invite"
         hint="Paste the invite another computer made for this one. Sietch checks any secret providers it references before joining."
@@ -487,8 +489,13 @@ function Join({ onBack }: { onBack: () => void }) {
           <textarea
             id={id}
             value={invite}
+            disabled={act.isPending || inspectAct.isPending}
             onChange={(e) => {
+              lastInvite.current = e.target.value;
               setInvite(e.target.value);
+              setConnect1p(false);
+              setPasswordOverrides({});
+              inspectAct.reset();
               setInspection(null);
             }}
             placeholder={'version = 1\ndevice = "desk"\n…'}
@@ -503,10 +510,11 @@ function Join({ onBack }: { onBack: () => void }) {
           busy={inspectAct.isPending}
           onClick={() => inspect(invite)}
         >
-          Check invite secrets
+          {inspection ? "Check access again" : "Review invite"}
         </Button>
       </div>
 
+      {inspectAct.error && <ErrorNotice error={inspectAct.error}/>}
       {inspection && (
         <div className="stack" aria-label="Invite secret check">
           <Notice
@@ -518,6 +526,7 @@ function Join({ onBack }: { onBack: () => void }) {
               : `${inspection.destinations.length} destination(s) checked.`}
           </Notice>
 
+          <p>Check that {inspection.from} sent this invite for {inspection.device} before joining.</p>
           {inspection.missing_providers.includes("op") && secrets.data && (
             <div className="stack">
               <div className="row">
@@ -542,28 +551,33 @@ function Join({ onBack }: { onBack: () => void }) {
             </div>
           )}
 
-          {inspection.checks.length > 0 && (
+          {inspection.checks.some(c => c.scheme === "op" && !c.resolvable) && !inspection.missing_providers.includes("op") && (
+            <Notice tone="warn" title="1Password needs attention">
+              Unlock the vault or restore access to the listed items, then check again.
+            </Notice>
+          )}
+          {inspection.checks.some(c => !c.resolvable) && (
             <ul className="list card">
-              {inspection.checks.map((c, idx) => (
+              {inspection.checks.filter(c => !c.resolvable).map((c, idx) => (
                 <li key={idx}>
                   <div className="item-main">
                     <div className="item-title mono">
                       {c.destination}.{c.field} → {c.reference}
                     </div>
                     <div className="item-sub">
-                      {c.resolvable
-                        ? `Verified (${c.resolved_bytes ?? 0} bytes)`
-                        : (c.error ?? "Cannot resolve on this computer")}
+                      {c.error ?? "Cannot resolve on this computer"}
                     </div>
                   </div>
-                  <Chip tone={c.resolvable ? "ok" : "warn"}>
-                    {c.resolvable ? "Ready" : "Needs attention"}
-                  </Chip>
+                  <Chip tone="warn">Needs attention</Chip>
                 </li>
               ))}
             </ul>
           )}
 
+          {inspection.destinations.some(d => d.needs_sign_in) &&
+            <Notice title="Cloud sign-in needed">After joining, sign in under Destinations for {inspection.destinations.filter(d => d.needs_sign_in).map(d => d.name).join(", ")}.</Notice>}
+          <details>
+          <summary>Advanced repository password overrides</summary>
           {inspection.destinations.map((dest) => (
             <Field
               key={dest.name}
@@ -587,17 +601,18 @@ function Join({ onBack }: { onBack: () => void }) {
               )}
             </Field>
           ))}
+          </details>
         </div>
       )}
 
       {act.isError && <ErrorNotice error={act.error} />}
       <div className="row">
-        <Button kind="primary" type="submit" disabled={!invite.trim()} busy={act.isPending}>
+        <Button kind="primary" onClick={() => inspect(invite, true)} disabled={!inspection} busy={act.isPending || inspectAct.isPending}>
           Join
         </Button>
         <Button onClick={onBack}>Back</Button>
       </div>
-    </form>
+    </div>
   );
 }
 

@@ -13,8 +13,8 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rayon::prelude::*;
 use sietch_rules::{
-    Coverage, Engine, EvalContext, FileKind, FileMeta, MarkerSet, Outcome, Preview, PreviewBuilder,
-    PreviewNode, ancestry, file_name,
+    Coverage, Engine, EvalContext, FileKind, FileMeta, MarkerSet, Outcome, PlanMask, Preview,
+    PreviewBuilder, PreviewNode, ancestry, file_name,
 };
 use sietch_types::{ByteSize, UnixTime};
 
@@ -114,9 +114,11 @@ fn child_path(dir: &str, name: &str) -> String {
 }
 
 /// Walks folders and evaluates every path in them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Walker<'e> {
     builder: PreviewBuilder<'e>,
+    skip: &'e [String],
+    cancelled: Option<&'e (dyn Fn() -> bool + Sync)>,
     ctx: EvalContext,
 }
 
@@ -126,8 +128,36 @@ impl<'e> Walker<'e> {
     pub const fn new(engine: &'e Engine, ctx: EvalContext, plan: Option<usize>) -> Self {
         Self {
             builder: PreviewBuilder::new(engine, plan),
+            skip: &[],
+            cancelled: None,
             ctx,
         }
+    }
+
+    /// Avoid inspecting an unavailable mount or anything beneath it,
+    /// even when the mount is nested inside a broader scan root.
+    #[must_use]
+    pub const fn skipping(mut self, mounts: &'e [String]) -> Self {
+        self.skip = mounts;
+        self
+    }
+
+    /// Stop a read-only scan when its consumer has gone away. The caller
+    /// must discard partial observations when cancellation is requested.
+    #[must_use]
+    pub fn cancellable(mut self, check: &'e (dyn Fn() -> bool + Sync)) -> Self {
+        self.cancelled = Some(check);
+        self
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.is_some_and(|check| check())
+    }
+
+    fn skipped(&self, path: &str) -> bool {
+        self.skip
+            .iter()
+            .any(|mount| sietch_rules::is_within(path, mount))
     }
 
     const fn engine(&self) -> &'e Engine {
@@ -212,6 +242,7 @@ impl<'e> Walker<'e> {
     pub fn preview(&self, roots: &[String]) -> Preview {
         let nodes = roots
             .par_iter()
+            .filter(|root| !self.skipped(root))
             .map(|root| {
                 let node = self
                     .walk_root(root, &PreviewVisit(&self.builder))
@@ -232,9 +263,16 @@ impl<'e> Walker<'e> {
     /// Walks each of `roots` and lists what goes to the plan at `plan` (an
     /// index into [`Engine::plans`]).
     pub fn select(&self, roots: &[String], plan: usize) -> Selection {
-        let visit = SelectVisit { plan };
+        self.select_any(roots, PlanMask::single(plan))
+    }
+
+    /// Take the union in a single traversal. A path selected for multiple
+    /// destinations appears only once.
+    pub fn select_any(&self, roots: &[String], plans: PlanMask) -> Selection {
+        let visit = SelectVisit { plans };
         let found: Vec<(&String, Result<Found, std::io::Error>)> = roots
             .par_iter()
+            .filter(|root| !self.skipped(root))
             .map(|root| (root, self.walk_root(root, &visit)))
             .collect();
         let mut selection = Selection::default();
@@ -254,6 +292,9 @@ impl<'e> Walker<'e> {
     }
 
     fn walk_root<V: Visit>(&self, root: &str, visit: &V) -> std::io::Result<V::Node> {
+        if self.cancelled() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let (cov, gitignores) = self.context_above(root);
         let meta = fs::symlink_metadata(root)?;
         Ok(self.walk(root, &meta, &cov, &gitignores, visit))
@@ -267,6 +308,14 @@ impl<'e> Walker<'e> {
         gitignores: &Gitignores,
         visit: &V,
     ) -> V::Node {
+        if self.cancelled() {
+            return visit.unreadable(
+                path,
+                FileKind::Dir,
+                Outcome::NOT_SELECTED,
+                "Scan cancelled".into(),
+            );
+        }
         let info = self.info(path, Some(meta), gitignores);
         let engine = self.engine();
         if info.kind != FileKind::Dir {
@@ -292,6 +341,9 @@ impl<'e> Walker<'e> {
         let mut children = Vec::new();
         let mut dirs = Vec::new();
         for entry in entries {
+            if self.cancelled() {
+                return visit.unreadable(path, FileKind::Dir, outcome, "Scan cancelled".into());
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(err) => {
@@ -302,6 +354,9 @@ impl<'e> Walker<'e> {
             // Names that aren't UTF-8 are shown and matched with U+FFFD in
             // place of the bad bytes.
             let child = child_path(path, &entry.file_name().to_string_lossy());
+            if self.skipped(&child) {
+                continue;
+            }
             match entry.metadata() {
                 Ok(meta) if meta.is_dir() => dirs.push((child, meta)),
                 Ok(meta) => {
@@ -388,7 +443,7 @@ struct Found {
 }
 
 struct SelectVisit {
-    plan: usize,
+    plans: PlanMask,
 }
 
 impl Visit for SelectVisit {
@@ -396,7 +451,7 @@ impl Visit for SelectVisit {
 
     fn file(&self, info: &PathInfo, outcome: Outcome) -> Found {
         let mut found = Found::default();
-        if outcome.goes_to(self.plan) {
+        if outcome.plans.intersects(self.plans) {
             found.paths.push(info.path.clone());
         }
         found
@@ -415,7 +470,7 @@ impl Visit for SelectVisit {
         // Only folders whose contents can't be selected are skipped, but the
         // folder itself may still be.
         let mut found = Found::default();
-        if outcome.goes_to(self.plan) {
+        if outcome.plans.intersects(self.plans) {
             found.paths.push(path.to_owned());
         }
         found

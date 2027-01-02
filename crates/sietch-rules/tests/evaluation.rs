@@ -430,3 +430,43 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn splitting_a_drive_only_redirects_its_original_coverage() {
+    let rules = engine(
+        r#"
+[[rule]]
+match = "glob:/media/**"
+action = "include"
+to = ["drive"]
+[[rule]]
+match = "name:private"
+action = "exclude"
+[[rule]]
+match = "name:unrouted"
+to = []
+[[rule]]
+match = "path:/media/card"
+if_routed_to = "drive"
+to_remove = ["drive"]
+to_add = ["b2"]
+"#,
+    );
+    for (path, expected) in [
+        ("/media/card/a.jpg", Some(1)),
+        ("/media/card/private/a.jpg", None),
+        ("/media/card/unrouted", None),
+        ("/media/card2/a.jpg", Some(0)),
+    ] {
+        let picked = outcome(&rules, path, FileKind::File);
+        let explained = rules.explain(&chain(path, FileKind::File), &CTX);
+        assert_eq!(
+            picked.plans.indices().collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            explained.plans.first().map(|p| p.plan.clone()),
+            expected.map(|i| plans()[i].clone())
+        );
+    }
+}

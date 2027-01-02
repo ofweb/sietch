@@ -192,17 +192,55 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
     let dest = &input.destination;
     match &input.job {
         JobKind::Run { plan } => {
-            plan_config(&loaded, plan)?;
+            let source = plan_config(&loaded, plan)?.source_volume.as_ref();
+            crate::volume::require(source)?;
             let engine = &loaded.engine;
             let index = engine
                 .plan_index(plan)
                 .ok_or_else(|| Failure::new(format!("the rules don't know plan `{plan}`")))?;
             let roots = engine.roots().paths;
             let context = EvalContext { now: input.now };
-            let mut selection = Walker::new(engine, context, None).select(&roots, index);
+            let skipped = crate::volume::unavailable_sources(&loaded.config);
+            let db = open_shared(&input.data_dir, input.device.clone())?;
+            if !skipped.is_empty() {
+                let current = db
+                    .current_versions(plan)
+                    .map_err(|err| crate::failure("Cannot check previous source paths", &err))?;
+                for mount in &skipped {
+                    // A confirmed split explicitly moves the old history out of
+                    // this plan. Otherwise never infer removals on an absent drive.
+                    let split = engine.rules().any(|rule| {
+                        rule.enabled
+                            && rule.if_routed_to.as_ref() == Some(plan)
+                            && rule.to_remove.contains(plan)
+                            && rule.matcher
+                                == sietch_rules::MatcherSpec::Expr(format!("path:{mount}"))
+                            && rule.to_add.iter().any(|to| {
+                                loaded
+                                    .config
+                                    .plan
+                                    .get(to)
+                                    .and_then(|p| p.source_volume.as_ref())
+                                    .is_some_and(|v| v.mount == *mount)
+                            })
+                    });
+                    if !split
+                        && current
+                            .iter()
+                            .any(|item| sietch_rules::is_within(&item.version.path, mount))
+                    {
+                        return Err(Failure::new(format!(
+                            "Plan `{plan}` also uses {mount}. Connect the drive or split this plan before backing up."
+                        )));
+                    }
+                }
+            }
+            let mut selection = Walker::new(engine, context, None)
+                .skipping(&skipped)
+                .select(&roots, index);
             // Copies other devices' files are already backed up where they
             // come from.
-            let copies = open_shared(&input.data_dir, input.device.clone())?
+            let copies = db
                 .copy_targets()
                 .map_err(|err| crate::failure("the shared database failed", &err))?;
             let intos: Vec<&str> = loaded.receives.iter().map(|r| r.into.as_str()).collect();
@@ -218,6 +256,7 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
                 message: failed(),
                 causes: std::iter::once(f.message).chain(f.causes).collect(),
             })?;
+            crate::volume::require(source)?;
             let request = BackupRequest {
                 plan: plan.clone(),
                 roots: selection.roots.clone(),
@@ -228,6 +267,7 @@ pub fn execute(input: &WorkerInput, progress: &Arc<Progress>) -> Result<JobResul
             let (backup, repo) = repo
                 .backup_keeping(&request, progress)
                 .map_err(|err| crate::failure(failed(), &err))?;
+            crate::volume::require(source)?;
             let mut summary = RunSummary {
                 plan: plan.clone(),
                 destination: dest.clone(),

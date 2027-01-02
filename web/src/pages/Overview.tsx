@@ -20,7 +20,8 @@ import { Link } from "../router";
 
 function planState(plan: PlanView, now: UnixTime): { tone?: Tone; text: string } {
   if (plan.job?.state === "running") return { tone: "accent", text: "Backing up now" };
-  if (plan.job?.state === "waiting") return { tone: "info", text: "Waiting to run" };
+  if (plan.disconnected && !plan.failures) return { tone: "info", text: "Drive disconnected" };
+  if (plan.job?.state === "waiting" && !plan.failures) return { tone: "info", text: "Waiting to run" };
   if (plan.failures > 0) {
     return { tone: "bad", text: plan.failures === 1 ? "Last run failed" : `Failed ${plan.failures}×` };
   }
@@ -174,7 +175,7 @@ function Readouts({ status }: { status: StatusView }) {
   const failing = plans.filter((p) => p.failures > 0).length;
   const running = plans.filter((p) => p.job?.state === "running").length;
   const overdue = plans.filter((p) => p.stale && p.failures === 0).length;
-  const fine = plans.filter((p) => p.last_success && p.failures === 0 && !p.stale).length;
+  const fine = plans.filter((p) => p.last_success && !p.disconnected && p.failures === 0 && !p.stale).length;
   return (
     <dl className="readouts" aria-label="This computer's plans" data-testid="readouts">
       <div className="readout" data-tone={fine === plans.length ? "ok" : undefined}>
@@ -240,6 +241,11 @@ export function Overview() {
           ? `${list.length} computers, and how their backups are doing.`
           : "How this computer's backups are doing."}
       </PageHead>
+      <div className="toolbar">
+        <a className="btn" href="/files#changes">Changes waiting</a>
+        <a className="btn" href="/files#local">Browse files</a>
+        <Link className="btn" to="/inbox">Needs attention{inbox.data ? ` · ${inbox.data.items.length}` : ""}</Link>
+      </div>
       <div className="stack">
         {own.data && own.data.plans.length > 0 && <Readouts status={own.data} />}
         {(devices.isPending || own.isPending) && (

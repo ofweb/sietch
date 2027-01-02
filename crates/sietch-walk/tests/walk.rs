@@ -255,3 +255,29 @@ fn select_lists_exactly_what_goes_to_a_plan() {
     assert!(gone.roots.is_empty() && gone.paths.is_empty());
     assert_eq!(gone.unreadable[0].0, missing);
 }
+
+#[test]
+fn unavailable_mount_is_skipped_under_a_parent_and_as_a_root() {
+    let tree = TempTree::new("mount", &["docs/hidden", "docs2/visible"]);
+    let root = tree.path();
+    let e = engine(&root, RULES);
+    let mounts = [format!("{root}/docs"), format!("{root}/gone")];
+    let walker = Walker::new(&e, NOW, None).skipping(&mounts);
+    let result = walker.select(&[root.clone(), format!("{root}/gone/nested")], 0);
+    assert!(result.unreadable.is_empty());
+    assert_eq!(result.paths.len(), 2);
+    assert!(result.paths.contains(&format!("{root}/docs2/visible")));
+    assert!(!result.paths.contains(&format!("{root}/docs/hidden")));
+}
+
+#[test]
+fn cancelled_scan_never_reports_a_complete_empty_result() {
+    let tree = TempTree::new("cancel", &["docs/a.txt"]);
+    let root = tree.path();
+    let e = engine(&root, RULES);
+    let result = Walker::new(&e, NOW, None)
+        .cancellable(&|| true)
+        .select(&[root], 0);
+    assert!(!result.unreadable.is_empty());
+    assert!(result.paths.is_empty());
+}

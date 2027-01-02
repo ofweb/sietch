@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { LocalFiles } from "./LocalFiles";
 import type {
   CatalogEntry,
   DeviceId,
@@ -30,6 +31,7 @@ import { absolute, bytes, relative } from "../format";
 import {
   useAct,
   useComparison,
+  useConfig,
   useDevices,
   useHistory,
   useListing,
@@ -707,17 +709,20 @@ function EntryRow({
 }
 
 export function Files() {
+  const [local, setLocal] = useState(["#changes","#local"].includes(window.location.hash));
+  const [changes, setChanges] = useState(window.location.hash === "#changes");
   const devices = useDevices();
+  const config = useConfig();
   const [picked, setPicked] = useState<DeviceId | null>(null);
   const thisDevice = devices.data?.devices.find((d) => d.this)?.device ?? null;
   const device = picked ?? thisDevice;
   const runs = useRuns(device);
-  const [path, setPath] = useState("/");
+  const [path, setPath] = useState(local ? "~" : "/");
   // Until someone picks a folder, a chain of single folders is walked
   // down, so the page opens where the files are.
-  const [walking, setWalking] = useState(true);
+  const [walking, setWalking] = useState(!local);
   const [run, setRun] = useState<number | null>(null);
-  const listing = useListing(device, path, run);
+  const listing = useListing(local ? null : device, path, run);
   const [history, setHistory] = useState<string | null>(null);
   const [restore, setRestore] = useState<{ path: string; source: Source; folder: boolean } | null>(
     null,
@@ -731,11 +736,11 @@ export function Files() {
 
   const entries = listing.data?.entries ?? [];
   useEffect(() => {
-    if (!walking || !listing.data) return;
+    if (local || !walking || !listing.data) return;
     const [only, ...more] = listing.data.entries;
     if (only?.kind === "dir" && more.length === 0) setPath(only.path);
     else setWalking(false);
-  }, [walking, listing.data]);
+  }, [walking, listing.data, local]);
 
   const allRuns = runs.data?.runs ?? [];
   const viewed = run === null ? null : (allRuns.find((r) => r.run === run) ?? null);
@@ -772,14 +777,37 @@ export function Files() {
       <PageHead
         title="Files"
         actions={
-          allRuns.length > 0 && (
+          !local && allRuns.length > 0 && (
             <Button onClick={() => setComparing(true)}>Compare runs</Button>
           )
         }
       >
-        Every device&rsquo;s backed-up files, as any run had them.
+        {local ? "See what the rules cover on this computer." : "Every device’s backed-up files, as any run had them."}
       </PageHead>
 
+      <div className="toolbar">
+        <Button aria-pressed={local && !changes} kind={local && !changes ? "primary" : undefined} onClick={() => {
+          if (device !== thisDevice || path === "/") open("~");
+          setPicked(null);
+          setRun(null);
+          setChanges(false);
+          setLocal(true);
+        }}>Local files</Button>
+        <Button aria-pressed={local && changes} kind={local && changes ? "primary" : undefined} onClick={() => {
+          if (device !== thisDevice) open("~");
+          setPicked(null);
+          setRun(null);
+          setChanges(true);
+          setLocal(true);
+        }}>Changes</Button>
+        <Button aria-pressed={!local} kind={!local ? "primary" : undefined} onClick={() => { if (path === "~") open(config.data?.home ?? "/"); setLocal(false); }}>Saved versions</Button>
+      </div>
+      {local ? <LocalFiles key={String(changes)} changes={changes} folder={path} open={open} history={(p, owner) => {
+        if (owner) pickDevice(owner);
+        setLocal(false);
+        open(p.slice(0, p.lastIndexOf("/")) || "/");
+        setHistory(p);
+      }}/> : <>
       <div className="toolbar">
         <Field label="Device">
           {(id) => (
@@ -912,6 +940,7 @@ export function Files() {
         </section>
       )}
 
+      </>}
       {device && (
         <>
           <HistoryDialog

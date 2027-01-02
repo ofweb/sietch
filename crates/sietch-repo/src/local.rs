@@ -19,6 +19,7 @@ use crate::storage::{Entry, Storage, StorageError, StorageInfo, StoragePath};
 #[derive(Debug)]
 pub struct LocalStorage {
     root: PathBuf,
+    pinned: Option<(File, String)>,
     /// With the process id, keeps half-written files' names apart. Two
     /// computers sharing the folder only clash when writing the same final
     /// name, which then holds the same content: restic names files by their
@@ -30,7 +31,16 @@ impl LocalStorage {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
+            pinned: None,
             next_temp: AtomicU64::new(0),
+        }
+    }
+
+    /// Keep a verified mount alive while using its descriptor-relative path.
+    pub fn pinned(root: PathBuf, handle: File, display: String) -> Self {
+        Self {
+            pinned: Some((handle, display)),
+            ..Self::new(root)
         }
     }
 
@@ -83,7 +93,10 @@ impl LocalStorage {
 
 impl Storage for LocalStorage {
     fn location(&self) -> String {
-        format!("local:{}", self.root.display())
+        self.pinned.as_ref().map_or_else(
+            || format!("local:{}", self.root.display()),
+            |(_, path)| format!("local:{path}"),
+        )
     }
 
     /// Makes the folder, but not its parents: a folder on a disk that isn't

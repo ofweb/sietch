@@ -271,7 +271,7 @@ function answerFor(request: Request) {
 }
 
 // A finished run, or records from another device, add to the catalog.
-const catalog = [["runs"], ["listing"], ["history"], ["compare"]];
+const catalog = [["local_files"], ["runs"], ["listing"], ["history"], ["compare"]];
 
 const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string[][]> = {
   status: [["status"], ["inbox"], ["receives"], ...catalog],
@@ -279,6 +279,7 @@ const refreshes: Record<Exclude<Change["change"], "progress" | "lagged">, string
   devices: [["devices"], ["status"], ["inbox"], ...catalog],
   destinations: [["destinations"]],
   config: [
+    ["local_files"],
     ["status"],
     ["destinations"],
     ["inbox"],

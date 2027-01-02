@@ -49,7 +49,7 @@ impl Repo {
     }
 }
 
-fn listed_of(path: &Path, node: &Node) -> Listed {
+pub(crate) fn listed_of(path: &Path, node: &Node) -> Listed {
     let kind = match node.node_type {
         NodeType::File => FileKind::File,
         NodeType::Dir => FileKind::Dir,

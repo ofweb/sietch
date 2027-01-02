@@ -247,3 +247,63 @@ esac"#,
     assert_eq!(inspect_json["missing_providers"], serde_json::json!(["op"]));
     assert_eq!(inspect_json["destinations"][0]["needs_sign_in"], true);
 }
+
+#[test]
+fn desktop_invite_checks_are_live_and_incomplete_plugins_fail_closed() {
+    let sandbox = Sandbox::new();
+    let bin = sandbox.root().join("bin");
+    write_fake(
+        &bin,
+        "op",
+        r#"
+[ "$1" = "read" ] || exit 1
+[ -f "$HOME/approved" ] || { echo "approval required" >&2; exit 1; }
+[ "$3" = "op://sietch/drive/client-secret" ] || exit 1
+printf 'fixture-from-authorized-session'
+"#,
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let env = [("PATH", path.as_str()), ("OP_SERVICE_ACCOUNT_TOKEN", "")];
+    let daemon = sandbox.daemon(&env);
+    let invite = sandbox.root().join("setup.toml");
+    let header = format!(
+        "sietch_invite = 2\ndevice = 'desk'\nfrom = 'laptop'\nfrom_signing_key = '{}'\nfrom_encryption_key = '{}'\nsecret = '{}'\n[destination.cloud]\n",
+        "00".repeat(32),
+        "11".repeat(32),
+        "22".repeat(32)
+    );
+    fs::write(&invite,format!("{header}plugin = 'gdrive'\nclient_id = 'id'\nclient_secret = 'op://sietch/drive/client-secret'\n")).unwrap();
+    let inspect = || sandbox.sietch(&["join", invite.to_str().unwrap(), "--inspect", "--json"]);
+    let report = || {
+        let out = inspect();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(!stdout(&out).contains("fixture-from-authorized-session"));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(report()["missing_providers"], serde_json::json!(["op"]));
+    let setup = sandbox.sietch(&[
+        "secrets",
+        "setup",
+        "1password",
+        "--vault",
+        "sietch",
+        "--json",
+    ]);
+    assert!(setup.status.success(), "{}", stderr(&setup));
+    assert_eq!(report()["checks"][0]["resolvable"], false);
+    let approval = sandbox.root().join("home/approved");
+    fs::write(&approval, "").unwrap();
+    assert_eq!(report()["checks"][0]["resolvable"], true);
+    fs::remove_file(approval).unwrap();
+    assert_eq!(report()["checks"][0]["resolvable"], false);
+    drop(daemon);
+    let _daemon = sandbox.daemon(&env);
+    assert_eq!(report()["checks"][0]["provider_configured"], true);
+    assert_eq!(report()["checks"][0]["resolvable"], false);
+    fs::write(
+        invite.as_path(),
+        format!("{header}plugin = 'missing-storage'\n"),
+    )
+    .unwrap();
+    assert!(!inspect().status.success());
+}

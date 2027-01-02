@@ -50,6 +50,9 @@ pub struct RuleSpec {
     pub to_add: Vec<PlanId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to_remove: Vec<PlanId>,
+    /// Apply this routing edit only to paths currently routed to this plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_routed_to: Option<PlanId>,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
 }
@@ -68,6 +71,7 @@ impl RuleSpec {
             to: None,
             to_add: Vec::new(),
             to_remove: Vec::new(),
+            if_routed_to: None,
             enabled: true,
         }
     }

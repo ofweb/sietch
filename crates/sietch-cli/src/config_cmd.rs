@@ -36,6 +36,9 @@ pub struct HistoryArgs {
 
 #[derive(Debug, Args)]
 pub struct RevertArgs {
+    /// Refuse if anything has changed since this edit.
+    #[arg(long)]
+    pub latest_only: bool,
     /// The change to undo, as `sietch config history` numbers it; changes
     /// after it are undone too.
     pub change: u64,
@@ -99,6 +102,7 @@ impl ConfigCommand {
             Self::History(_) => Request::ConfigHistory,
             Self::Revert(args) => Request::ConfigRevert {
                 change: args.change,
+                latest_only: Some(args.latest_only),
             },
         })
     }

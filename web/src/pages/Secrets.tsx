@@ -135,7 +135,7 @@ export function OnePasswordSetup({
           hint={
             existing?.has_token
               ? `Currently sealed as ${existing.token_ref}. Leave blank to keep it, or paste a new ops_… token to replace it.`
-              : "Paste your ops_… token. Sietch seals it in this computer's credential store and never writes plaintext to config."
+              : "Leave blank to try an authorized 1Password CLI session. For unattended access, paste a read-only service account token. Sietch seals it on this computer."
           }
         >
           {(id) => (
@@ -178,7 +178,7 @@ export function OnePasswordSetup({
             kind="primary"
             type="submit"
             busy={act.isPending && !testing}
-            disabled={!existing && !token.trim()}
+            disabled={!existing && !token.trim() && !view.one_password_cli.found}
           >
             {submitLabel}
           </Button>
@@ -421,7 +421,7 @@ export function Secrets() {
             <OnePasswordSetup
               view={data}
               onSaved={() => setAdding(false)}
-              submitLabel="Save & seal token"
+              submitLabel="Save connection"
             />
           </div>
         </section>
@@ -503,7 +503,7 @@ export function Secrets() {
                       >
                         {health.status === "connected" && health.vaults.length > 0 && (
                           <div className="row" style={{ marginTop: 6 }}>
-                            <span className="small">Vaults accessible to this token:</span>
+                            <span className="small">Accessible vaults:</span>
                             {health.vaults.map((v) => (
                               <Chip key={v.id || v.name} tone="info">
                                 {v.name}

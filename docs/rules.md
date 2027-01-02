@@ -99,7 +99,8 @@ Plans:   nas-hourly (#1 documents), usb-daily (#1 documents)
 first wildcard of each include rule's glob: `~/Documents` for
 `glob:~/Documents/**`, `~/Pictures` for `glob:~/Pictures/**/*.jpg`. An include
 rule that can match anywhere, like `name:*.pdf`, only applies inside those
-folders, or inside a path you give to `sietch preview`.
+folders, or inside a path you give to `sietch preview`. An include rule with
+`path:` also starts a walk at that exact file or folder.
 
 ## Where rules live
 
@@ -131,6 +132,7 @@ error: the config has problems:
 | [`to`](#to) | no | The plans included paths go to. |
 | [`to_add`](#to_add) | no | Plans to add to the list. |
 | [`to_remove`](#to_remove) | no | Plans to take off the list. |
+| [`if_routed_to`](#if_routed_to) | no | Only adjust paths already routed to this plan. |
 | [`enabled`](#enabled) | no | `false` turns the rule off without moving it. |
 
 ### `name`
@@ -263,6 +265,30 @@ expect = "include"
 to     = ["usb-daily"]
 ```
 
+### `if_routed_to`
+
+A routing rule can require that the named plan is already in the list at
+this point in rule order. This lets a drive split move only the original
+plan’s paths. A rule with this condition cannot set an `action`.
+
+```toml
+[[rule]]
+match = "path:/media/Camera"
+action = "include"
+to = ["nas-hourly"]
+
+[[rule]]
+match = "path:/media/Camera"
+if_routed_to = "nas-hourly"
+to_remove = ["nas-hourly"]
+to_add = ["usb-daily"]
+
+[[test]]
+path = "/media/Camera/holiday.jpg"
+expect = "include"
+to = ["usb-daily"]
+```
+
 ### `enabled`
 
 `enabled = false` turns a rule off. It keeps its position, so the numbers of
@@ -294,6 +320,7 @@ that combines matchers (`{ all = [...] }`, `{ any = [...] }`, `{ not = ... }`).
 
 | Matcher | Matches | Folders? |
 |---|---|---|
+| [`path:`](#path) | the literal absolute path, including any wildcard characters | yes |
 | [`glob:`](#glob) | the absolute path, with wildcards | yes |
 | [`re:`](#re) | the absolute path, with a regular expression | yes |
 | [`name:`](#name-1) | the last part of the path, with wildcards | yes |
@@ -310,6 +337,24 @@ that combines matchers (`{ all = [...] }`, `{ any = [...] }`, `{ not = ... }`).
 path at a time. A folder's size and age say little about its files, so
 otherwise `size<1M` or `older:30d` would sweep in whole folders through rule 3
 above.
+
+### `path:`
+
+Use a normalized absolute path or a path starting with `~/`. A directory
+match is inherited by its children. For one regular file, add the type
+condition so a future directory with the same name cannot match it.
+
+```toml
+[[rule]]
+match = { all = ["path:~/Travel/[final].pdf", "type:file"] }
+action = "include"
+to = ["nas-hourly"]
+
+[[test]]
+path = "~/Travel/[final].pdf"
+expect = "include"
+to = ["nas-hourly"]
+```
 
 ### `glob:`
 

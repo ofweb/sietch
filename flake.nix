@@ -57,6 +57,7 @@
             (pkgs.pnpm_10.override { nodejs-slim = pkgs.nodejs-slim_22; })
             pkgs.restic
             pkgs.cmake
+            pkgs.rustPlatform.bindgenHook
             pkgs.perl
             pkgs.playwright-driver.browsers
           ];

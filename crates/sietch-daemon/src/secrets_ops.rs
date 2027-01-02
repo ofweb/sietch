@@ -402,7 +402,7 @@ pub fn health(
                     })
                     .collect();
                 let summary = if vaults.is_empty() {
-                    "Connected to 1Password (authenticated; 0 vaults currently visible to this service account).".to_owned()
+                    "Connected to 1Password (authenticated; 0 vaults currently visible).".to_owned()
                 } else {
                     let names: Vec<&str> = vaults.iter().map(|v| v.name.as_str()).collect();
                     format!(

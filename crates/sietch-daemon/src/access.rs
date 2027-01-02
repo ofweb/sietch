@@ -50,9 +50,19 @@ pub fn place(
     data_dir: &Path,
     secret: SecretLookup<'_>,
 ) -> Result<Destination, Failure> {
+    crate::volume::require(dest.volume.as_ref())?;
     let storage = dest
         .storage(home)
         .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}")))?;
+    if let (Storage::Local { path }, Some(volume)) = (&storage, &dest.volume) {
+        let (handle, root) =
+            sietch_os::pin_volume(&volume.mount, &volume.uuid, path).map_err(|err| {
+                crate::failure(format!("Cannot open removable destination {id}"), &err)
+            })?;
+        return Ok(Destination::new(std::sync::Arc::new(
+            sietch_repo::LocalStorage::pinned(root, handle, path.clone()),
+        )));
+    }
     match &storage {
         Storage::Local { .. } => Destination::from_config(&storage, secret)
             .map_err(|problem| Failure::new(format!("destination `{id}`: {problem}"))),

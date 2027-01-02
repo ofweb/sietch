@@ -101,7 +101,7 @@ fn plans_value(plans: &[sietch_types::PlanId]) -> Value {
 
 /// A rule's keys in the order people write them, each with its value, or
 /// `None` where the rule leaves it out.
-fn rule_keys(rule: &RuleSpec) -> [(&'static str, Option<Value>); 7] {
+fn rule_keys(rule: &RuleSpec) -> [(&'static str, Option<Value>); 8] {
     [
         ("name", rule.name.as_ref().map(|n| Value::from(n.as_str()))),
         ("match", Some(matcher_value(&rule.matcher))),
@@ -114,6 +114,12 @@ fn rule_keys(rule: &RuleSpec) -> [(&'static str, Option<Value>); 7] {
         (
             "to_remove",
             (!rule.to_remove.is_empty()).then(|| plans_value(&rule.to_remove)),
+        ),
+        (
+            "if_routed_to",
+            rule.if_routed_to
+                .as_ref()
+                .map(|plan| Value::from(plan.as_str())),
         ),
         ("enabled", (!rule.enabled).then(|| Value::from(false))),
     ]
@@ -704,6 +710,51 @@ pub fn remove_plugin(text: &str, id: &str) -> Result<String, EditError> {
     if plugins.is_empty() {
         doc.remove("plugin");
     }
+    Ok(doc.to_string())
+}
+
+/// Associate a plan source or destination with a filesystem. When splitting
+/// a plan, keep its schedule and retention but never duplicate health pings.
+pub fn enroll_volume(
+    text: &str,
+    id: &str,
+    destination: bool,
+    split: Option<&str>,
+    volume: &crate::Volume,
+) -> Result<String, EditError> {
+    let mut doc = parse(text)?;
+    let section = if destination { "destination" } else { "plan" };
+    let table = doc
+        .get_mut(section)
+        .and_then(toml_edit::Item::as_table_mut)
+        .ok_or_else(|| EditError::Parse(format!("Missing {section} table")))?;
+    let mut item = table
+        .get(id)
+        .and_then(toml_edit::Item::as_table)
+        .cloned()
+        .ok_or_else(|| EditError::Parse(format!("Missing {section} {id}")))?;
+    let key = if destination {
+        "volume"
+    } else {
+        "source_volume"
+    };
+    if item.contains_key(key) {
+        return Err(EditError::Parse(format!(
+            "{id} already has an enrolled drive"
+        )));
+    }
+    if let Some(new) = split {
+        if destination || table.contains_key(new) {
+            return Err(EditError::PlanExists(new.to_owned()));
+        }
+        item.remove("ping");
+        item.decor_mut().set_prefix("\n");
+    }
+    let mut fields = InlineTable::new();
+    fields.insert("mount", volume.mount.as_str().into());
+    fields.insert("uuid", volume.uuid.as_str().into());
+    item.insert(key, value(fields));
+    table.insert(split.unwrap_or(id), toml_edit::Item::Table(item));
     Ok(doc.to_string())
 }
 

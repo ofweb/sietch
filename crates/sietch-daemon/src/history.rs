@@ -32,6 +32,15 @@ struct Entry {
     change: ConfigChange,
     /// Every config file as it was before the change, by name.
     before: BTreeMap<String, String>,
+    #[serde(default)]
+    after_revision: Option<u64>,
+}
+
+fn revision(files: &BTreeMap<String, String>) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    files.hash(&mut hash);
+    hash.finish()
 }
 
 fn folder(dir: &Path) -> PathBuf {
@@ -85,10 +94,27 @@ pub fn save(
     summary: String,
     now: UnixTime,
 ) -> Result<Option<ConfigChange>, Failure> {
+    save_checked(dir, home, writes, summary, now, None)
+}
+
+/// Compare the reviewed configuration again under the daemon's write lock.
+pub fn save_checked(
+    dir: &Path,
+    home: &str,
+    writes: Vec<Write>,
+    summary: String,
+    now: UnixTime,
+    expected: Option<&BTreeMap<String, String>>,
+) -> Result<Option<ConfigChange>, Failure> {
     let _writing = WRITING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let before = settings::local_files(dir, home)?;
+    if expected.is_some_and(|files| files != &before) {
+        return Err(Failure::new(
+            "Configuration changed. Review the proposed change again.",
+        ));
+    }
     let writes: Vec<Write> = writes
         .into_iter()
         .filter(|(name, text)| before.get(name) != text.as_ref())
@@ -104,6 +130,7 @@ pub fn save(
     };
     let entry = Entry {
         change: change.clone(),
+        after_revision: Some(revision(&after(&before, &writes))),
         before,
     };
     let text = serde_json::to_string_pretty(&entry)
@@ -148,9 +175,20 @@ pub fn list(dir: &Path) -> Result<Vec<ConfigChange>, Failure> {
 /// What putting the config back as it was before change `id` writes: each
 /// file as it was then, and `conf.d` files that didn't exist then removed.
 /// The change it describes and its writes.
-pub fn reverting(dir: &Path, home: &str, id: u64) -> Result<(ConfigChange, Vec<Write>), Failure> {
+pub fn reverting(
+    dir: &Path,
+    home: &str,
+    id: u64,
+    latest_only: bool,
+) -> Result<(ConfigChange, Vec<Write>), Failure> {
     let entry = read(dir, id)?;
     let now = settings::local_files(dir, home)?;
+    if latest_only && (ids(dir).last() != Some(&id) || entry.after_revision != Some(revision(&now)))
+    {
+        return Err(Failure::new(
+            "More settings have changed. Review configuration history before reverting.",
+        ));
+    }
     let mut writes: Vec<Write> = now
         .keys()
         .filter(|name| !entry.before.contains_key(*name) && *name != settings::MAIN)

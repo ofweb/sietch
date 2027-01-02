@@ -44,7 +44,7 @@ pub fn typescript() -> String {
         out.push('\n');
         out.push_str("export ");
         // JSON numbers: the UI's counts and times fit in a double.
-        out.push_str(&decl.replace("bigint", "number"));
+        out.push_str(&decl.replace("bigint", "number").replace(" \n", "\n"));
         out.push('\n');
     }
     out

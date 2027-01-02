@@ -31,6 +31,7 @@ import {
 import { Link } from "../router";
 
 const states: Record<string, { tone: Tone; text: string }> = {
+  disconnected: { tone: "info", text: "Disconnected" },
   ready: { tone: "ok", text: "Ready" },
   empty: { tone: "warn", text: "No repository yet" },
   unreachable: { tone: "bad", text: "Can't be reached" },

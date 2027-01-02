@@ -55,6 +55,14 @@ CREATE TABLE settings (
 -- Plans' history moved to shared.db, so it survives a rebuild.
 DROP TABLE plans;
 ",
+    r"
+CREATE TABLE file_comparison (
+    device TEXT NOT NULL, plan TEXT NOT NULL, path TEXT NOT NULL,
+    destination TEXT NOT NULL, since_run INTEGER NOT NULL,
+    stamp TEXT NOT NULL, equal INTEGER NOT NULL,
+    PRIMARY KEY (device, plan, path)
+);
+",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -231,6 +239,54 @@ impl Store {
             tx.commit()?;
         }
         Ok(Self { conn })
+    }
+
+    /// Local observations stay out of shared records and are disposable.
+    pub fn record_comparison(
+        &self,
+        device: &sietch_types::DeviceId,
+        entry: &sietch_proto::FileVersion,
+        stamp: &str,
+        equal: bool,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO file_comparison
+            (device,plan,path,destination,since_run,stamp,equal) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                device.as_str(),
+                entry.plan.as_str(),
+                entry.path,
+                entry.destination.as_str(),
+                entry.since_run as i64,
+                stamp,
+                equal
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn comparison(
+        &self,
+        device: &sietch_types::DeviceId,
+        entry: &sietch_proto::CatalogEntry,
+    ) -> Result<Option<(String, bool)>, StoreError> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT stamp,equal FROM file_comparison
+            WHERE device=?1 AND plan=?2 AND path=?3 AND destination=?4 AND since_run=?5",
+            )?
+            .query_row(
+                params![
+                    device.as_str(),
+                    entry.plan.as_str(),
+                    entry.path,
+                    entry.destination.as_str(),
+                    entry.since_run as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Adds a waiting job at the end of the stored order; the caller puts it

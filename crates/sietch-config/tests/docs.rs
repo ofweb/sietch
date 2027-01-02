@@ -62,3 +62,37 @@ fn every_example_loads_and_its_tests_pass() {
     }
     assert!(tests > 20, "ran only {tests} tests");
 }
+
+#[test]
+fn split_volume_keeps_schedule_and_retention_but_not_ping() {
+    let original = r#"[destination.nas]
+plugin="local"
+path="/mnt/nas"
+
+[plan.daily]
+destination="nas"
+schedule="daily 03:00"
+ping="https://example.com/health"
+retention={last=3}
+"#;
+    let edited = sietch_config::enroll_volume(
+        original,
+        "daily",
+        false,
+        Some("camera"),
+        &sietch_config::Volume {
+            mount: "/media/Card".to_owned(),
+            uuid: "ABCD-1234".to_owned(),
+        },
+    )
+    .unwrap();
+    let config = edited.parse::<toml::Table>().unwrap();
+    let old = &config["plan"]["daily"];
+    let new = &config["plan"]["camera"];
+    assert_eq!(old["schedule"], new["schedule"]);
+    assert_eq!(old["retention"], new["retention"]);
+    assert!(old.get("ping").is_some());
+    assert!(new.get("ping").is_none());
+    assert_eq!(new["source_volume"]["uuid"].as_str(), Some("ABCD-1234"));
+    assert!(old.get("source_volume").is_none());
+}

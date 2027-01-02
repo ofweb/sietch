@@ -346,3 +346,147 @@ fn restic_check(repo: &Path, password: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn one_provider_setup_opens_a_peer_file_and_backs_up_after_restart() {
+    use std::{
+        io::Write,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, Instant},
+    };
+    let drive = FakeDrive::start();
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let fake = |name: &str, body: &str| {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    fake(
+        "op",
+        r#"
+[ "$OP_SERVICE_ACCOUNT_TOKEN" = "ops_test" ] || exit 1
+[ "$1" = "read" ] || exit 1
+case "$3" in
+  op://sietch/drive/client-secret) printf '%s' "$DRIVE_CLIENT_SECRET" ;;
+  op://sietch/drive/token) printf '%s' "$DRIVE_TOKEN" ;;
+  *) exit 1 ;;
+esac"#,
+    );
+    // Stand-in only. Never invoke the host's credential store.
+    fake(
+        "systemd-creds",
+        r#"
+case "$1" in
+  encrypt) if [ "$5" = "-" ]; then tr 'a-z' 'n-za-m'; else tr 'a-z' 'n-za-m' > "$5"; fi ;;
+  decrypt) tr 'a-z' 'n-za-m' < "$4" ;;
+  *) exit 1 ;;
+esac"#,
+    );
+    let daemon = |device: &Device, token: &str| {
+        common::Daemon::start(&device.root.join("run/sietch/sietch.sock"), |command| {
+            device.environment(command);
+            command
+                .env(
+                    "PATH",
+                    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+                )
+                .env("OP_SERVICE_ACCOUNT_TOKEN", token);
+        })
+    };
+    let config = format!(
+        "{}\n[destination.drive]\nplugin='gdrive'\nclient_id='{CLIENT_ID}'\nclient_secret='op://sietch/drive/client-secret'\ntoken='op://sietch/drive/token'\n",
+        config("laptop")
+    );
+    let laptop = Device::new(dir.path().join("laptop"), &config, &drive);
+    let first = daemon(&laptop, "ops_test");
+    laptop.sietch(&["dest", "init", "drive"]);
+    laptop.write("trip.pdf", "original from laptop");
+    laptop.sietch(&["run", "docs", "--wait"]);
+    laptop.sync();
+    let invite = dir.path().join("desk.toml");
+    let file = invite.to_str().unwrap();
+    laptop.sietch(&["invite", "desk", "--out", file]);
+    let desk = Device::new(dir.path().join("desk"), "# fresh computer\n", &drive);
+    let second = daemon(&desk, "");
+    let inspect = || desk.json(&["join", file, "--inspect"]);
+    assert_eq!(inspect()["missing_providers"], serde_json::json!(["op"]));
+    let mut setup = desk
+        .command(&[
+            "secrets",
+            "setup",
+            "1password",
+            "--token-stdin",
+            "--vault",
+            "sietch",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    setup
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"ops_test\n")
+        .unwrap();
+    assert!(setup.wait().unwrap().success());
+    let report = inspect();
+    let checks = report["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 2);
+    assert!(checks.iter().all(|c| c["resolvable"] == true), "{report}");
+    desk.sietch(&["join", file]);
+    desk.sietch(&["dest", "init", "drive"]);
+    desk.try_sietch(&["sync"]);
+    laptop.sync();
+    desk.sync();
+    drop(first);
+    let to = dir.path().join("restored");
+    desk.sietch(&[
+        "restore",
+        "latest",
+        "--device",
+        "laptop",
+        "--dest",
+        "drive",
+        "--to",
+        to.to_str().unwrap(),
+        "--wait",
+    ]);
+    assert_eq!(
+        fs::read_to_string(
+            to.join(laptop.documents().trim_start_matches('/'))
+                .join("trip.pdf")
+        )
+        .unwrap(),
+        "original from laptop"
+    );
+    drop(second);
+    let joined = fs::read_to_string(desk.config_file()).unwrap();
+    assert!(
+        !joined.contains("ops_test")
+            && !joined.contains(REFRESH_TOKEN)
+            && !joined.contains(CLIENT_SECRET)
+    );
+    desk.write("after.txt", "scheduled on desk");
+    fs::write(desk.config_file(),format!("{joined}\n[plan.here]\ndestination='drive'\nschedule='hourly'\n[[rule]]\nmatch='path:~/Documents'\naction='include'\nto=['here']\n")).unwrap();
+    desk.set_clock(65);
+    let _after = daemon(&desk, "");
+    let limit = Instant::now() + Duration::from_secs(30);
+    loop {
+        let status = desk.json(&["status"]);
+        if status["plans"][0]["last_success"].is_number() {
+            break;
+        }
+        assert!(Instant::now() < limit, "{status}");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert_eq!(
+        desk.json(&["history", "~/Documents/after.txt"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

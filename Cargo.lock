@@ -3563,6 +3563,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sietch-reader"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "secrecy",
+ "sietch-catalog",
+ "sietch-proto",
+ "sietch-repo",
+ "sietch-store",
+ "sietch-types",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "sietch-repo"
 version = "0.1.0"
 dependencies = [

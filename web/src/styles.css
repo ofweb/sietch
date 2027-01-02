@@ -2017,3 +2017,33 @@ table.changes thead th {
   flex-direction: column;
   gap: 4px;
 }
+
+.local-entries { list-style: none; padding: 0; }
+.local-entries li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.local-path {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 220px;
+  text-align: left;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  border: none;
+  padding: 4px 0;
+  font: inherit;
+}
+.local-path:hover { color: var(--accent-fg); }
+.local-path, .local-detail { overflow-wrap: anywhere; min-width: 0; }
+.local-path .icon { flex-shrink: 0; color: var(--accent-fg); }
+@media (max-width: 620px) {
+  .local-path { flex-basis: 100%; }
+  .local-entries .chip { margin-right: auto; }
+}

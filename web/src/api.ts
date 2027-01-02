@@ -28,12 +28,13 @@ export class ApiError extends Error {
 }
 
 /** Sends `request` and returns the answer, which must be of kind `expect`. */
-export async function ask<K extends Name>(request: Request, expect: K): Promise<Answer<K>> {
+export async function ask<K extends Name>(request: Request, expect: K, signal?: AbortSignal): Promise<Answer<K>> {
   const envelope: Envelope = { protocol: PROTOCOL, request };
   let res: globalThis.Response;
   try {
     res = await fetch("/api/request", {
       method: "POST",
+      signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(envelope),
       credentials: "same-origin",

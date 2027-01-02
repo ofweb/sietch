@@ -1028,6 +1028,17 @@ impl Shared {
         Ok(rows)
     }
 
+    /// Latest committed file observations for the local change scan.
+    pub fn live_baseline(&self) -> Result<Vec<CatalogEntry>, SharedError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{ENTRY_COLUMNS} WHERE f.device = ?1 AND f.until_run IS NULL ORDER BY f.path, f.plan"
+        ))?;
+        let rows = stmt
+            .query_map([self.device.as_str()], catalog_entry)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// What the latest runs of `device` hold directly inside `folder`,
     /// sorted by path, then plan.
     pub fn ls(

@@ -144,6 +144,9 @@ pub fn run(env: &Env, args: &StatusArgs) -> ErResult<(), CliError> {
                 None => "running".to_owned(),
             },
             Some(job) => waiting_because(job),
+            None if plan.disconnected && plan.last_error.is_none() => {
+                "drive disconnected".to_owned()
+            }
             None if plan.stale && plan.last_error.is_none() => {
                 "stale: no backup for over a day past due".to_owned()
             }

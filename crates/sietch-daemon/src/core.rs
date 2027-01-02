@@ -29,6 +29,7 @@ use crate::runner::{Runner, WorkOrder};
 use crate::web::UiAuth;
 use crate::{Paths, config};
 
+mod protect;
 mod receiving;
 mod safety;
 mod setup;
@@ -525,6 +526,23 @@ impl<H: Host, R: Runner> Core<H, R> {
     }
 
     fn unmet_for(loaded: Option<&Loaded>, conditions: Conditions, job: &Job) -> Option<Unmet> {
+        if let Some(l) = loaded {
+            let waiting = match &job.kind {
+                JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => {
+                    crate::volume::plan_waits(&l.config, plan)
+                }
+                JobKind::Check { destination, .. } => l
+                    .config
+                    .destination
+                    .get(destination)
+                    .and_then(|d| d.volume.as_ref())
+                    .is_some_and(crate::volume::absent),
+                _ => false,
+            };
+            if waiting {
+                return Some(Unmet::Disconnected);
+            }
+        }
         match &job.kind {
             JobKind::Run { plan } | JobKind::Cleanup { plan, .. } => loaded
                 .and_then(|l| l.config.plan.get(plan))
@@ -857,7 +875,9 @@ impl<H: Host, R: Runner> Core<H, R> {
                     None => None,
                 };
                 let last_error = record.error.clone();
+                let disconnected = crate::volume::plan_waits(&loaded.config, plan);
                 plans.push(PlanView {
+                    disconnected,
                     plan: plan.clone(),
                     destination: config.destination.clone(),
                     schedule: config.schedule.to_string(),
@@ -867,7 +887,8 @@ impl<H: Host, R: Runner> Core<H, R> {
                     next: next_run(config.schedule, record.history, &tz),
                     job,
                     last_error,
-                    stale: plan_is_stale(config.schedule, record.last_success, &tz, now),
+                    stale: !disconnected
+                        && plan_is_stale(config.schedule, record.last_success, &tz, now),
                 });
             }
         }
@@ -1273,7 +1294,60 @@ impl<H: Host, R: Runner> Core<H, R> {
             Request::ConfigSet { files, summary } => self.config_set(files, summary).map(Some),
             Request::ConfigHistory => crate::history::list(&self.paths.config_dir)
                 .map(|changes| Some(Response::ConfigHistory { changes })),
-            Request::ConfigRevert { change } => self.config_revert(change).map(Some),
+            Request::ConfigRevert {
+                change,
+                latest_only,
+            } => self
+                .config_revert(change, latest_only.unwrap_or(false))
+                .map(Some),
+            Request::Protect {
+                path,
+                new_destination,
+                schedule,
+                plan,
+                revision,
+            } => self.protect(
+                reply,
+                &path,
+                &plan,
+                new_destination.as_ref(),
+                schedule.as_deref(),
+                revision.as_deref(),
+            ),
+            Request::Changes { offset, filter } => {
+                let now = self.host.now();
+                let client = reply.clone();
+                self.off_core(reply, move |paths| {
+                    ops::local::changes(paths, offset, filter, &|| client.is_closed(), now)
+                })
+            }
+            Request::VerifyFile { path, plan } => {
+                let secrets = Arc::clone(&self.secrets);
+                self.off_core(reply, move |paths| {
+                    ops::local::verify(paths, &secrets, &path, &plan)
+                })
+            }
+            Request::EnrollDrive {
+                mount,
+                target,
+                destination,
+                split,
+                revision,
+            } => self
+                .enroll_drive(
+                    &mount,
+                    &target,
+                    destination,
+                    split.as_ref(),
+                    revision.as_deref(),
+                )
+                .map(Some),
+            Request::LocalFiles { folder, offset } => {
+                let now = self.host.now();
+                self.off_core(reply, move |paths| {
+                    ops::local::list(paths, &folder, offset, now)
+                })
+            }
             Request::Preview { paths, plan, files } => {
                 let ctx = sietch_rules::EvalContext {
                     now: self.host.now(),
@@ -1692,7 +1766,14 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::Retry { .. }
         | Request::Pause
         | Request::Resume => &[Change::Queue, Change::Status],
-        Request::Join { .. } | Request::ConfigSet { .. } | Request::ConfigRevert { .. } => &[
+        Request::EnrollDrive { revision: None, .. } | Request::Protect { revision: None, .. } => {
+            &[]
+        }
+        Request::EnrollDrive { .. }
+        | Request::Protect { .. }
+        | Request::Join { .. }
+        | Request::ConfigSet { .. }
+        | Request::ConfigRevert { .. } => &[
             Change::Config,
             Change::Status,
             Change::Devices,
@@ -1718,6 +1799,9 @@ fn request_changes(request: &Request) -> &'static [Change] {
         | Request::Devices
         | Request::ConfigShow { .. }
         | Request::ConfigHistory
+        | Request::Changes { .. }
+        | Request::VerifyFile { .. }
+        | Request::LocalFiles { .. }
         | Request::Preview { .. }
         | Request::Explain { .. }
         | Request::PlanAdd { .. }

@@ -113,6 +113,7 @@ function verb(spec: RuleSpec): { label: string; tone?: Tone } {
 
 function routing(spec: RuleSpec): string | null {
   const parts: string[] = [];
+  if (spec.if_routed_to) parts.push(`Only from ${spec.if_routed_to}`);
   if (spec.to) parts.push(spec.to.length ? `→ ${spec.to.join(", ")}` : "→ no plan");
   if (spec.to_add?.length) parts.push(`+ ${spec.to_add.join(", ")}`);
   if (spec.to_remove?.length) parts.push(`− ${spec.to_remove.join(", ")}`);
@@ -204,7 +205,10 @@ export function Rules() {
   const [removing, setRemoving] = useState<RuleRow | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [saved, setSaved] = useState<ConfigChange | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<number | null>(() => {
+    const match = /^#rule-(\d+)$/.exec(window.location.hash);
+    return match ? Number(match[1]) : null;
+  });
   const [plan, setPlan] = useState<PlanId | null>(null);
 
   const home = config.data?.home ?? "";
@@ -230,6 +234,12 @@ export function Rules() {
     () => (engine && config.data ? check(engine, current, home) : null),
     [engine, config.data, current, home],
   );
+
+  useEffect(() => {
+    if (checked && selected && window.location.hash === `#rule-${selected}`) {
+      document.getElementById(`rule-${selected}`)?.scrollIntoView({block: "center"});
+    }
+  }, [checked, selected]);
 
   // The preview follows edits a moment after they stop.
   const previewFiles = useDebounced(dirty ? changed : NOTHING_STAGED, 400);
@@ -489,7 +499,7 @@ function RuleItem({
   const first = row.index === 0;
   const last = row.index === lastIndex;
   return (
-    <li data-testid={`rule-${row.position}`} data-selected={selected || undefined} data-off={!spec.enabled || undefined}>
+    <li id={`rule-${row.position}`} data-testid={`rule-${row.position}`} data-selected={selected || undefined} data-off={!spec.enabled || undefined}>
       <Menu label={`Position of ${title}`} button={`#${row.position}`}>
         {(close) => (
           <>
@@ -621,6 +631,7 @@ function specOf(draft: Draft, original: RuleSpec): RuleSpec {
     to: routes ? draft.to : null,
     to_add: routes ? original.to_add : [],
     to_remove: routes ? original.to_remove : [],
+    if_routed_to: routes ? original.if_routed_to : null,
   };
 }
 

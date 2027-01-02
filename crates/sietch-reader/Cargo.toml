@@ -1,0 +1,24 @@
+[package]
+name = "sietch-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sietch-types.workspace = true
+sietch-catalog.workspace = true
+sietch-repo.workspace = true
+sietch-store.workspace = true
+sietch-proto.workspace = true
+secrecy.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+sietch-repo = { workspace = true, features = ["fake-gdrive"] }

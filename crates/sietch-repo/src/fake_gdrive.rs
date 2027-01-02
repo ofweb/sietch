@@ -52,6 +52,7 @@ struct State {
     uploads: HashMap<String, Upload>,
     next: u64,
     revoked: bool,
+    reader_revoked: bool,
     /// Bytes still allowed in, when limited.
     upload_budget: Option<u64>,
     uploaded: u64,
@@ -109,6 +110,17 @@ impl FakeDrive {
             refresh_token: secrecy::SecretString::from(REFRESH_TOKEN),
             endpoints: DriveEndpoints::at(&self.url),
         }
+    }
+
+    pub fn reader_settings(&self, folder: &str) -> DriveSettings {
+        DriveSettings {
+            refresh_token: secrecy::SecretString::from("fixture-reader"),
+            ..self.settings(folder)
+        }
+    }
+
+    pub fn revoke_reader(&self) {
+        self.state().reader_revoked = true;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -271,6 +283,15 @@ fn answer(
     let authorized = headers
         .get("authorization")
         .is_some_and(|value| value.starts_with("Bearer access-"));
+    let reader = headers
+        .get("authorization")
+        .is_some_and(|s| s == "Bearer access-reader");
+    if reader && state.reader_revoked {
+        return error(401, "authError", "Reader revoked");
+    }
+    if reader && method != &Method::Get {
+        return error(403, "insufficientPermissions", "Read only");
+    }
     if !authorized || state.revoked {
         return error(401, "authError", "Invalid Credentials");
     }
@@ -444,6 +465,12 @@ fn token(state: &mut State, body: &[u8]) -> Answer {
         return json_answer(401, &json!({"error": "invalid_client"}));
     }
     match field("grant_type") {
+        "refresh_token" if field("refresh_token") == "fixture-reader" && !state.reader_revoked => {
+            json_answer(
+                200,
+                &json!({"access_token": "access-reader", "expires_in": 3599}),
+            )
+        }
         "refresh_token" if field("refresh_token") == REFRESH_TOKEN && !state.revoked => {
             state.next += 1;
             json_answer(

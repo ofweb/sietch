@@ -2,6 +2,8 @@
 //! the device's state is unknown and the service hooks do nothing, so the
 //! rest of sietch builds and runs unchanged.
 
+mod volume;
+pub use volume::{VolumeState, pin_volume, volume_state, volume_uuid};
 mod power;
 mod systemd;
 
@@ -220,5 +222,54 @@ mod linux {
             2 | 4 => Some(false),
             _ => None,
         }
+    }
+}
+
+/// Catch replacement and in-place edits while a file is being compared.
+pub fn unchanged(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (
+            before.dev(),
+            before.ino(),
+            before.ctime(),
+            before.ctime_nsec(),
+        ) != (after.dev(), after.ino(), after.ctime(), after.ctime_nsec())
+        {
+            return false;
+        }
+    }
+    before.is_file()
+        && after.is_file()
+        && before.len() == after.len()
+        && before
+            .modified()
+            .is_ok_and(|t| after.modified().is_ok_and(|other| t == other))
+}
+
+/// Only reuse an explicit content comparison for the same filesystem object
+/// and change time. Platforms without a change indicator verify on demand.
+pub fn file_stamp(meta: &std::fs::Metadata) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        meta.is_file().then(|| {
+            format!(
+                "{}:{}:{}:{}:{}:{}:{}",
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+                meta.ctime(),
+                meta.ctime_nsec()
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
     }
 }

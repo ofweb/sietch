@@ -411,3 +411,297 @@ fn a_device_rebuilds_its_catalog_from_the_destinations() {
         restic_check(&mnt.join("usb").join(device), "usb pw");
     }
 }
+
+#[test]
+fn live_files_distinguish_coverage_from_saved_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let mnt = dir.path().join("mnt");
+    fs::create_dir_all(mnt.join("nas")).unwrap();
+    fs::create_dir_all(mnt.join("usb")).unwrap();
+    let mut text = config("laptop", &mnt, true);
+    text.push_str(
+        r#"
+[[rule]]
+match = "name:*.pdf"
+action = "include"
+to = ["docs"]
+[[rule]]
+match = "name:*.tmp"
+action = "exclude"
+"#,
+    );
+    let laptop = Device::new(dir.path().join("laptop"), &text);
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas"]);
+    laptop.sietch(&["dest", "init", "usb"]);
+    laptop.write("a.txt", "first");
+    laptop.write("b.tmp", "excluded");
+    fs::write(laptop.home().join("outside.pdf"), "unreachable").unwrap();
+    let home = laptop.json(&["files"]);
+    let outside = home["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["explanation"]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("/outside.pdf")
+        })
+        .unwrap();
+    assert_eq!(outside["state"], "outside_roots");
+    let rows = || laptop.json(&["files", "~/Documents"])["entries"].clone();
+    assert_eq!(rows()[0]["state"], "new");
+    assert_eq!(rows()[1]["state"], "excluded");
+    laptop.sietch(&["run", "docs", "--wait"]);
+    assert_eq!(rows()[0]["state"], "partial");
+    laptop.sietch(&["run", "docs-usb", "--wait"]);
+    assert_eq!(rows()[0]["state"], "no_change_detected");
+    laptop.write("a.txt", "revised and longer");
+    assert_eq!(rows()[0]["state"], "changed");
+    assert_eq!(rows()[0]["saved"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn absent_media_waits_without_stopping_other_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let mnt = dir.path().join("mnt");
+    fs::create_dir_all(mnt.join("nas")).unwrap();
+    fs::create_dir_all(mnt.join("usb")).unwrap();
+    let text = config("laptop", &mnt, true).replace(
+        "[destination.usb]",
+        &format!(
+            "[destination.usb]\nvolume = {{mount = \"{}\", uuid = \"ABCD-1234\"}}",
+            mnt.join("usb").display()
+        ),
+    );
+    let laptop = Device::new(dir.path().join("laptop"), &text);
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas", "--new-chunker-params"]);
+    laptop.write("a.txt", "local");
+    laptop.sietch(&["run", "docs-usb"]);
+    laptop.sietch(&["run", "docs", "--wait"]);
+    let status = laptop.json(&["status"]);
+    let usb = &status["plans"][1];
+    assert_eq!(usb["disconnected"], true);
+    assert_eq!(usb["failures"], 0);
+    assert_eq!(usb["job"]["state"], "waiting");
+    assert_eq!(fs::read_dir(mnt.join("usb")).unwrap().count(), 0);
+    assert!(!laptop.try_sietch(&["dest", "init", "usb"]).status.success());
+}
+
+#[test]
+fn protect_one_literal_file_and_track_pending_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mnt = dir.path().join("mnt");
+    fs::create_dir_all(mnt.join("nas")).unwrap();
+    fs::create_dir_all(mnt.join("usb")).unwrap();
+    let laptop = Device::new(dir.path().join("laptop"), &config("laptop", &mnt, true));
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas"]);
+    laptop.write("keep.txt", "unrelated");
+    let file = laptop.home().join("[a]*?.txt");
+    fs::write(&file, "first").unwrap();
+    fs::write(laptop.home().join("abc.txt"), "sibling").unwrap();
+    let args = ["protect", "~/[a]*?.txt", "--plan", "docs"];
+    let config_file = laptop.root.join("config/sietch.toml");
+    let before = fs::read(&config_file).unwrap();
+    laptop.sietch(&args);
+    assert_eq!(fs::read(&config_file).unwrap(), before);
+    laptop.sietch(&["protect", "~/[a]*?.txt", "--plan", "docs", "--apply"]);
+    laptop.sietch(&["run", "docs", "--wait"]);
+    assert!(
+        laptop
+            .json(&["history", "~/abc.txt"])
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let verify = ["verify-file", "~/[a]*?.txt", "--plan", "docs"];
+    laptop.sietch(&verify);
+    let state = || {
+        laptop.json(&["files"])["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["explanation"]["path"] == file.to_str().unwrap())
+            .unwrap()["state"]
+            .clone()
+    };
+    assert_eq!(state(), "verified");
+    let time = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::write(&file, "other").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    assert_ne!(state(), "verified");
+    assert_eq!(laptop.try_sietch(&verify).status.code(), Some(3));
+    assert_eq!(state(), "changed");
+    fs::write(&file, "new contents").unwrap();
+    let pending = || {
+        laptop.json(&["changes"])["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["explanation"]["path"] == file.to_str().unwrap())
+            .map(|r| r["state"].clone())
+    };
+    assert_eq!(pending(), Some(Value::from("changed")));
+    laptop.sietch(&["run", "docs", "--wait"]);
+    assert_eq!(pending(), None);
+    fs::remove_file(&file).unwrap();
+    let scan = laptop.json(&["changes"]);
+    assert!(
+        !scan["warnings"].as_array().unwrap().is_empty(),
+        "missing scan root is uncertain"
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn absent_source_never_backs_up_the_underlying_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mnt = dir.path().join("mnt");
+    fs::create_dir_all(mnt.join("nas")).unwrap();
+    fs::create_dir_all(mnt.join("usb")).unwrap();
+    let root = dir.path().join("laptop");
+    let mount = root.join("home/Documents/camera");
+    let text = config("laptop", &mnt, true).replace(
+        "[plan.docs-usb]",
+        &format!(
+            "[plan.docs-usb]\nsource_volume = {{mount = \"{}\", uuid = \"ABCD-1234\"}}",
+            mount.display()
+        ),
+    );
+    let laptop = Device::new(root, &text);
+    laptop.write("camera/underlying.txt", "never back this up");
+    laptop.write("internal.txt", "ok");
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas", "--new-chunker-params"]);
+    laptop.sietch(&["run", "docs-usb"]);
+    laptop.sietch(&["run", "docs", "--wait"]);
+    assert_eq!(
+        laptop.json(&["status"])["plans"][1]["job"]["state"],
+        "waiting"
+    );
+    assert_eq!(
+        laptop.json(&["files", "~/Documents"])["entries"][0]["state"],
+        "disconnected"
+    );
+    assert!(
+        !laptop
+            .try_sietch(&["files", "~/Documents/camera"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        laptop.json(&["history", "~/Documents/camera/underlying.txt"]),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        laptop
+            .json(&["history", "~/Documents/internal.txt"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::remove_dir_all(&mount).unwrap();
+    assert_eq!(
+        laptop.json(&["files", "~/Documents"])["entries"][0]["state"],
+        "disconnected"
+    );
+    laptop.write("new.txt", "new");
+    let scan = laptop.json(&["changes", "--filter", "new"]);
+    assert_eq!(scan["total"], 1);
+    assert!(!scan["warnings"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn folder_preview_preserves_exclusions_and_undo_refuses_later_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mnt = dir.path().join("mnt");
+    fs::create_dir_all(mnt.join("nas")).unwrap();
+    fs::create_dir_all(mnt.join("usb")).unwrap();
+    let text =
+        config("laptop", &mnt, true) + "\n[[rule]]\nmatch = 'name:*.tmp'\naction = 'exclude'\n";
+    let laptop = Device::new(dir.path().join("laptop"), &text);
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas"]);
+    let folder = laptop.home().join("Travel");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("trip.pdf"), "yes").unwrap();
+    fs::write(folder.join("cache.tmp"), "no").unwrap();
+    let mut args = vec![
+        "protect",
+        "~/Travel",
+        "--plan",
+        "travel",
+        "--new-destination",
+        "nas",
+    ];
+    let preview = String::from_utf8(laptop.sietch(&args).stdout).unwrap();
+    assert!(
+        preview.contains("/Travel/trip.pdf") && !preview.contains("cache.tmp"),
+        "{preview}"
+    );
+    args.push("--apply");
+    laptop.sietch(&args);
+    laptop.sietch(&["run", "travel", "--wait"]);
+    assert_eq!(
+        laptop.json(&["history", "~/Travel/cache.tmp"]),
+        serde_json::json!([])
+    );
+    let history = laptop.json(&["config", "history"]);
+    let id = history[0]["id"].to_string();
+    let config_file = laptop.root.join("config/sietch.toml");
+    let after = fs::read_to_string(&config_file).unwrap();
+    fs::write(&config_file, format!("{after}\n# later edit\n")).unwrap();
+    let undo = ["config", "revert", &id, "--latest-only"];
+    assert!(!laptop.try_sietch(&undo).status.success());
+    fs::write(&config_file, after).unwrap();
+    laptop.sietch(&undo);
+    assert_eq!(fs::read_to_string(config_file).unwrap(), text);
+    assert_eq!(
+        laptop
+            .json(&["history", "~/Travel/trip.pdf"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn protecting_another_copy_preserves_existing_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let mnt = dir.path().join("mnt");
+    fs::create_dir_all(mnt.join("nas")).unwrap();
+    fs::create_dir_all(mnt.join("usb")).unwrap();
+    let laptop = Device::new(dir.path().join("laptop"), &config("laptop", &mnt, true));
+    laptop.write("trip.pdf", "itinerary");
+    let _daemon = laptop.daemon();
+    laptop.sietch(&["dest", "init", "nas"]);
+    laptop.sietch(&[
+        "protect",
+        "~/Documents/trip.pdf",
+        "--plan",
+        "travel",
+        "--new-destination",
+        "nas",
+        "--apply",
+    ]);
+    let listing = laptop.json(&["files", "~/Documents"]);
+    let mut plans: Vec<_> = listing["entries"][0]["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|location| location["plan"].as_str().unwrap())
+        .collect();
+    plans.sort();
+    assert_eq!(plans, ["docs", "docs-usb", "travel"]);
+}

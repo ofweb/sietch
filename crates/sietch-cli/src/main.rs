@@ -62,6 +62,16 @@ enum Command {
     /// Show every rule that matches a path, the one that decides, and the
     /// plans it goes to.
     Explain(explain_cmd::ExplainArgs),
+    /// Browse live files and see which plans cover them.
+    Files(ui_cmd::FilesArgs),
+    /// Enroll a removable source or destination by its filesystem UUID.
+    Drive(ui_cmd::DriveArgs),
+    /// Compare a local file with its saved bytes.
+    VerifyFile(ui_cmd::VerifyArgs),
+    /// Show local changes waiting for backup.
+    Changes(ui_cmd::ChangesArgs),
+    /// Preview a path rule. Pass --apply to save it and queue the plan.
+    Protect(ui_cmd::ProtectArgs),
     /// Apply the rules to your files and show the result as a tree.
     Preview(preview_cmd::PreviewArgs),
     /// List and change rules.
@@ -163,6 +173,11 @@ impl Command {
             Self::Plans(command) => command.request(),
             Self::Receive(args) => args.request(home)?,
             Self::Copy(args) => args.test_request(home)?,
+            Self::Protect(args) => args.request(home)?,
+            Self::Changes(args) => args.request(),
+            Self::VerifyFile(args) => args.request(home)?,
+            Self::Drive(args) => args.request(),
+            Self::Files(args) => args.request(home)?,
             Self::Explain(args) => args.request(home)?,
             Self::Preview(args) => args.request(home)?,
             Self::Daemon(_) | Self::Rules(_) | Self::Worker => return Ok(None),
@@ -242,6 +257,12 @@ fn run(cli: Cli) -> ErResult<ExitCode, CliError> {
             jobs::queue(&env, args.request(), args.json)
         }
         Command::Dest(command) => dest_cmd::run(&env, &command).map(|()| ExitCode::SUCCESS),
+        Command::Protect(args) => ui_cmd::protect(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Changes(args) => ui_cmd::list_files(&env, args.request(), args.json, args.offset)
+            .map(|()| ExitCode::SUCCESS),
+        Command::VerifyFile(args) => ui_cmd::verify(&env, &args),
+        Command::Drive(args) => ui_cmd::drive(&env, &args).map(|()| ExitCode::SUCCESS),
+        Command::Files(args) => ui_cmd::files(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Explain(args) => explain_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Preview(args) => preview_cmd::run(&env, &args).map(|()| ExitCode::SUCCESS),
         Command::Rules(command) => rules_cmd::run(&env, command),
@@ -360,6 +381,11 @@ mod tests {
             "config set sietch.toml --text x -m why",
             "config history",
             "config revert 3",
+            "protect ~/docs/a.txt --plan docs",
+            "changes",
+            "verify-file ~/docs/a.txt --plan docs",
+            "drive /mnt/card --plan docs",
+            "files ~/docs",
             "preview ~/docs --plan docs",
             "explain ~/docs/a.txt",
             "plans add docs --dest usb --schedule hourly --folder ~/Documents",

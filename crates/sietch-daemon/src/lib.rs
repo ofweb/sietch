@@ -20,6 +20,7 @@ pub mod secrets_ops;
 mod server;
 mod service;
 mod settings;
+mod volume;
 mod web;
 mod work;
 mod worker;

@@ -73,6 +73,17 @@ impl Shared {
         Ok(run.map(from_sql_u64))
     }
 
+    /// The original saved path for a received file on this computer.
+    pub fn copy_source(&self, target: &str) -> Result<Option<(DeviceId, String)>, SharedError> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT device, source FROM received WHERE target = ?1")?
+            .query_row([target], |row| {
+                Ok((id(&row.get::<_, String>(0)?)?, row.get(1)?))
+            })
+            .optional()?)
+    }
+
     /// The copies `receive` holds.
     pub fn copies(&self, receive: &str) -> Result<Vec<Held>, SharedError> {
         let mut stmt = self.conn.prepare(
@@ -277,7 +288,13 @@ mod tests {
                 .unwrap()
                 .contains("/home/u/Photos/a.jpg")
         );
-        shared.forget_copy("/home/u/Photos/a.jpg").unwrap();
+        let target = "/home/u/Photos/a.jpg";
+        assert_eq!(
+            shared.copy_source(target).unwrap(),
+            Some((desk.clone(), held("a.jpg", 3).source))
+        );
+        shared.forget_copy(target).unwrap();
+        assert_eq!(shared.copy_source(target).unwrap(), None);
         assert_eq!(
             shared
                 .receive_names()

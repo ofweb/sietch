@@ -20,10 +20,10 @@ use sietch_types::{DestinationId, DeviceId, PlanId, PluginId, Retention, SecretR
 
 pub use edit::{
     EditError, PasswordEdit, add_destination, add_plan, add_receive, defines_destination,
-    defines_plan, defines_plugin, defines_receive, defines_secret_provider, insert_rule, move_rule,
-    remove_destination, remove_plugin, remove_receive, remove_rule, remove_secret_provider,
-    replace_rule, set_plugin_enabled, set_rule_enabled, set_secret_default, update_destination,
-    upsert_plugin, upsert_secret_provider,
+    defines_plan, defines_plugin, defines_receive, defines_secret_provider, enroll_volume,
+    insert_rule, move_rule, remove_destination, remove_plugin, remove_receive, remove_rule,
+    remove_secret_provider, replace_rule, set_plugin_enabled, set_rule_enabled, set_secret_default,
+    update_destination, upsert_plugin, upsert_secret_provider,
 };
 pub use invite::{INVITE_VERSION, Invite, join_config};
 pub use receive::{Receive, ReceiveSpec};
@@ -264,6 +264,8 @@ pub struct DeviceConfig {
 /// Where backups are stored: a storage plugin and that plugin's settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DestinationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<Volume>,
     pub plugin: PluginId,
     /// Where the repository's password comes from. Without it, the device
     /// derives a password of its own from its key
@@ -488,9 +490,31 @@ impl DestinationConfig {
     }
 }
 
+/// A removable Linux filesystem and its exact, absolute mount point.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    pub mount: String,
+    pub uuid: String,
+}
+
+impl Volume {
+    fn valid(&self) -> bool {
+        self.mount != "/"
+            && sietch_rules::normalize(&self.mount).as_ref() == Some(&self.mount)
+            && !self.uuid.is_empty()
+            && self
+                .uuid
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    }
+}
+
 /// Recurring backup plan configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_volume: Option<Volume>,
     pub destination: DestinationId,
     pub schedule: Schedule,
     /// Conditions the plan waits for.
@@ -849,6 +873,20 @@ impl Config {
         }
 
         for (id, dest) in &config.destination {
+            if let Some(volume) = &dest.volume
+                && (!volume.valid()
+                    || !matches!(
+                        dest.storage(home),
+                        Ok(Storage::Local { path }) if sietch_rules::is_within(&path, &volume.mount)
+                    ))
+            {
+                problems.push(Diagnostic {
+                    origin: None,
+                    message: format!(
+                        "destination `{id}` needs a valid filesystem UUID and a local path inside its mount"
+                    ),
+                });
+            }
             let p = dest.plugin.as_str();
             if !matches!(p, "local" | "gdrive" | "b2") && !config.plugin.contains_key(&dest.plugin)
             {
@@ -863,6 +901,14 @@ impl Config {
         }
 
         for (id, plan) in &config.plan {
+            if plan.source_volume.as_ref().is_some_and(|v| !v.valid()) {
+                problems.push(Diagnostic {
+                    origin: None,
+                    message: format!(
+                        "plan `{id}` needs a valid source filesystem UUID and absolute mount"
+                    ),
+                });
+            }
             if !config.destination.contains_key(&plan.destination) {
                 problems.push(Diagnostic {
                     origin: None,

@@ -1,6 +1,8 @@
 //! Requests about destinations and the config, answered off the core: they
 //! read disks and password managers, which can be slow.
 
+pub(crate) mod local;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -91,6 +93,16 @@ pub fn dest_list(paths: &Paths, secrets: &Resolver) -> Result<Response, Failure>
         // One that can't be reached, signed in or not, is still listed.
         let placed = place(id, dest, &config, &paths.home, &paths.data_dir, &secret);
         let (location, state, problem, add_only, add_only_warning) = match placed {
+            Err(_) if dest.volume.as_ref().is_some_and(crate::volume::absent) => (
+                dest.volume
+                    .as_ref()
+                    .map(|v| v.mount.clone())
+                    .unwrap_or_default(),
+                "disconnected",
+                None,
+                None,
+                None,
+            ),
             Err(failure) => (
                 dest.plugin.to_string(),
                 "unreachable",
@@ -623,7 +635,7 @@ fn staged(paths: &Paths, staged: &[ConfigText]) -> Result<Loaded, Failure> {
 }
 
 /// A path the daemon can look at: absolute, or below `~/`.
-fn absolute(path: &str, home: &str) -> Result<String, Failure> {
+pub(crate) fn absolute(path: &str, home: &str) -> Result<String, Failure> {
     sietch_rules::normalize(&sietch_rules::expand_home(path, home))
         .filter(|path| path.starts_with('/'))
         .ok_or_else(|| Failure::new(format!("`{path}` isn't a path; start it with `/` or `~/`")))
@@ -663,7 +675,10 @@ pub fn preview(
         }
         outer
     };
-    let preview = Walker::new(engine, *ctx, plan).preview(&roots);
+    let skipped = crate::volume::unavailable_sources(&loaded.config);
+    let preview = Walker::new(engine, *ctx, plan)
+        .skipping(&skipped)
+        .preview(&roots);
     Ok(Response::Preview(preview.view(engine)))
 }
 

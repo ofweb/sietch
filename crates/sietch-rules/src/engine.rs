@@ -91,6 +91,10 @@ impl PlanMask {
         self.0 == 0
     }
 
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -163,6 +167,7 @@ struct CompiledRule {
     to: Option<PlanMask>,
     to_add: PlanMask,
     to_remove: PlanMask,
+    if_routed_to: Option<usize>,
 }
 
 /// Folders to start a walk from, from the include rules.
@@ -226,6 +231,9 @@ impl Engine {
                 fail("the rule does nothing: give it an `action` or plans".into());
             }
 
+            if spec.if_routed_to.is_some() && spec.action.is_some() {
+                fail("if_routed_to is only valid on routing rules".into());
+            }
             let mut mask = |list: &[PlanId]| {
                 let mut mask = PlanMask::EMPTY;
                 for plan in list {
@@ -242,6 +250,10 @@ impl Engine {
             let to = spec.to.as_deref().map(&mut mask);
             let to_add = mask(&spec.to_add);
             let to_remove = mask(&spec.to_remove);
+            let if_routed_to = spec
+                .if_routed_to
+                .as_ref()
+                .and_then(|id| mask(std::slice::from_ref(id)).indices().next());
 
             match Matcher::compile(&spec.matcher, &mut ctx) {
                 Ok(matcher) => compiled.push(CompiledRule {
@@ -250,6 +262,7 @@ impl Engine {
                     to,
                     to_add,
                     to_remove,
+                    if_routed_to,
                 }),
                 Err(err) => diagnostics.push(RuleDiagnostic {
                     rule: idx,
@@ -351,7 +364,7 @@ impl Engine {
     fn fold(&self, mut covered: impl FnMut(usize) -> bool) -> Outcome {
         let mut out = Outcome::NOT_SELECTED;
         for (idx, rule) in self.rules.iter().enumerate() {
-            if !covered(idx) {
+            if !covered(idx) || rule.if_routed_to.is_some_and(|p| !out.plans.contains(p)) {
                 continue;
             }
             if let Some(action) = rule.spec.action {
@@ -442,6 +455,13 @@ impl Engine {
         let outcome = self.fold(|idx| covered[idx]);
         let mut plans: Vec<(usize, RuleIdx)> = Vec::new();
         for (idx, rule) in self.rules.iter().enumerate().filter(|(i, _)| covered[*i]) {
+            if rule
+                .if_routed_to
+                .is_some_and(|p| !plans.iter().any(|(q, _)| *q == p))
+            {
+                matches.retain(|m| m.rule.position != idx + 1);
+                continue;
+            }
             let by = RuleIdx(idx as u32);
             if let Some(to) = rule.to {
                 plans = to.indices().map(|p| (p, by)).collect();

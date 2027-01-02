@@ -639,8 +639,8 @@ impl Resolver {
     }
 
     /// Verifies `op` availability and runs `op vault list --format=json` using
-    /// either `token_ref` (if configured) or `OP_SERVICE_ACCOUNT_TOKEN` from
-    /// the environment, returning accessible vaults and full redacted traces.
+    /// the same credentials as reads. Without a configured or inherited token,
+    /// the CLI can request approval through its desktop integration.
     pub fn check_1password_health(&self, token_ref: Option<&SecretRef>) -> OnePasswordHealth {
         let mut traces = Vec::new();
         let Some(op_path) = self.env.find_on_path("op") else {
@@ -726,22 +726,17 @@ impl Resolver {
                     };
                 }
             }
-        } else if let Some(env_token) = self.env.var("OP_SERVICE_ACCOUNT_TOKEN") {
-            let len = env_token.len();
+        } else if let Some(env_token) = self.env.var("OP_SERVICE_ACCOUNT_TOKEN")
+            && !env_token.is_empty()
+        {
             env_meta.push(RedactedEnvVar {
                 name: "OP_SERVICE_ACCOUNT_TOKEN".to_owned(),
-                redacted: format!("[redacted, {len} bytes from env]"),
+                redacted: format!("[redacted, {} bytes from env]", env_token.len()),
             });
-        } else {
-            return OnePasswordHealth {
-                status: OnePasswordStatus::Failed {
-                    error: "no 1Password service account token is configured yet. Paste your `ops_...` token to connect."
-                        .to_owned(),
-                },
-                op_path: Some(op_path_str),
-                op_version,
-                traces,
-            };
+            extra_env.push((
+                "OP_SERVICE_ACCOUNT_TOKEN",
+                SecretString::from(env_token.to_string_lossy().into_owned()),
+            ));
         }
 
         let extra_refs: Vec<(&str, &str)> = extra_env
@@ -943,7 +938,12 @@ impl Resolver {
                     extra_env_owned.push(("OP_SERVICE_ACCOUNT_TOKEN", token.to_secret_string()));
                 } else if scheme == "op"
                     && let Some(val) = self.env.var("OP_SERVICE_ACCOUNT_TOKEN")
+                    && !val.is_empty()
                 {
+                    extra_env_owned.push((
+                        "OP_SERVICE_ACCOUNT_TOKEN",
+                        SecretString::from(val.to_string_lossy().into_owned()),
+                    ));
                     env_meta.push(RedactedEnvVar {
                         name: "OP_SERVICE_ACCOUNT_TOKEN".to_owned(),
                         redacted: format!("[redacted, {} bytes from env]", val.len()),

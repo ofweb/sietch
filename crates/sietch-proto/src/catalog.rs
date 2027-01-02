@@ -156,3 +156,54 @@ pub struct DeviceSync {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored: Option<String>,
 }
+
+/// Live observations never leave this computer's administrative session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LocalFiles {
+    pub folder: String,
+    pub scanned: UnixTime,
+    pub warnings: Vec<String>,
+    pub total: usize,
+    pub entries: Vec<LocalEntry>,
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LocalEntry {
+    pub original: Option<(DeviceId, String)>,
+    pub explanation: sietch_rules::Explanation,
+    pub state: LocalState,
+    pub locations: Vec<LocationStatus>,
+    pub saved: Vec<CatalogEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LocationStatus {
+    pub retention: String,
+    pub plan: PlanId,
+    pub destination: DestinationId,
+    pub state: LocalState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LocalState {
+    Verified,
+    Disconnected,
+    Deleted,
+    NoRule,
+    Excluded,
+    OutsideRoots,
+    Received,
+    Unreadable,
+    Folder,
+    New,
+    Changed,
+    NoChangeDetected,
+    Unknown,
+    Partial,
+}

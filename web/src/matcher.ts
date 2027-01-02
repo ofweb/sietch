@@ -6,6 +6,7 @@ import type { MatcherSpec } from "./api.generated";
 
 export type Kind =
   | "glob"
+  | "path"
   | "re"
   | "name"
   | "size>"
@@ -18,6 +19,7 @@ export type Kind =
   | "plugin";
 
 export const kinds: { kind: Kind; label: string; placeholder: string }[] = [
+  { kind: "path", label: "Exact path", placeholder: "~/Documents/trip.pdf" },
   { kind: "glob", label: "Path matches", placeholder: "~/Documents/**" },
   { kind: "name", label: "Name matches", placeholder: "*.pdf" },
   { kind: "re", label: "Path matches regex", placeholder: "/(node_modules|target)(/|$)" },
@@ -37,6 +39,7 @@ export type Built = { join: Join; conditions: Condition[] };
 
 const prefixes: [string, Kind][] = [
   ["glob:", "glob"],
+  ["path:", "path"],
   ["re:", "re"],
   ["name:", "name"],
   ["size>", "size>"],
@@ -57,6 +60,7 @@ function parse(expr: string): Omit<Condition, "not"> | null {
 }
 
 export function expression(condition: Condition): string {
+  if (condition.kind === "path") return `path:${condition.value}`;
   if (condition.kind === "gitignored") return "gitignored";
   const prefix = prefixes.find(([, kind]) => kind === condition.kind)?.[0] ?? "";
   return `${prefix}${condition.value.trim()}`;
